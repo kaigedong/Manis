@@ -1,8 +1,9 @@
+#[cfg(not(windows))]
+use super::super::NODE_SELECTION_PREFERENCES_FILE;
 use super::super::{
     BTreeMap, LEGACY_RELAY_NODE_SELECTION_PREFERENCES_VERSION, MAX_NODE_SELECTION_FILE_BYTES,
-    MAX_NODE_SELECTION_POLICY_TARGETS, NODE_SELECTION_PREFERENCES_FILE,
-    NODE_SELECTION_PREFERENCES_VERSION, Name, NodeIdentity, Path, SubscriptionStoreError,
-    decode_hex, encode_hex, storage_version_supported,
+    MAX_NODE_SELECTION_POLICY_TARGETS, NODE_SELECTION_PREFERENCES_VERSION, Name, NodeIdentity,
+    Path, SubscriptionStoreError, decode_hex, encode_hex, storage_version_supported,
 };
 #[cfg(not(windows))]
 use super::{require_clean_absolute_store, write_config_entry_bytes};

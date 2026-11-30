@@ -452,6 +452,7 @@ pub(crate) fn validate_subscription_source_name(
     Ok(name.to_owned())
 }
 
+#[cfg(not(windows))]
 pub(crate) fn normalize_qx_rule_source_name(
     name: &str,
 ) -> Result<Option<String>, SubscriptionStoreError> {

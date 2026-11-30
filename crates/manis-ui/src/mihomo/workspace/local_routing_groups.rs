@@ -1,14 +1,15 @@
 use std::collections::BTreeSet;
 
 use super::{
-    LOCAL_ROUTING_RULE_GROUP_PREFIX, LOCAL_ROUTING_RULE_GROUPS_FILE,
-    LOCAL_ROUTING_RULE_GROUPS_VERSION, MAX_LOCAL_ROUTING_RULE_GROUP_RULES,
-    MAX_LOCAL_ROUTING_RULE_GROUPS_FILE_BYTES, MAX_ROUTING_RULE_GROUPS, Name, Path,
-    SubscriptionStoreError, next_stored_source_id, valid_stored_id,
-    validate_subscription_source_name,
+    LOCAL_ROUTING_RULE_GROUP_PREFIX, LOCAL_ROUTING_RULE_GROUPS_VERSION,
+    MAX_LOCAL_ROUTING_RULE_GROUP_RULES, MAX_LOCAL_ROUTING_RULE_GROUPS_FILE_BYTES,
+    MAX_ROUTING_RULE_GROUPS, Name, Path, SubscriptionStoreError, next_stored_source_id,
+    valid_stored_id, validate_subscription_source_name,
 };
 #[cfg(not(windows))]
-use super::{require_clean_absolute_store, write_config_entry_bytes};
+use super::{
+    LOCAL_ROUTING_RULE_GROUPS_FILE, require_clean_absolute_store, write_config_entry_bytes,
+};
 use crate::manual_rule::{ManualRule, ManualRuleKind};
 
 /// A local routing rule group: a name, one target policy and its own rules, stored without a URL.

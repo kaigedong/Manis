@@ -11,19 +11,19 @@ pub(crate) use node_selection::{
     save_node_selection_preferences_in,
 };
 
+#[cfg(not(windows))]
 use super::{
-    BTreeMap, BTreeSet, HashMap, LEGACY_MANAGED_POLICY_PREFIX, LEGACY_MANAGED_POLICY_SUFFIX,
-    LEGACY_MANIS_MANAGED_POLICY_VERSION, LEGACY_RELAY_MANAGED_POLICY_VERSION, LoadError,
-    MANAGED_POLICY_PREFIX, MANAGED_POLICY_SUFFIX, MANAGED_POLICY_VERSION, MANIS_GLOBAL_GROUP_NAME,
-    MAX_MANAGED_POLICIES, MAX_SUBSCRIPTION_FILE_BYTES, Name, NodeIdentity, Path,
+    BTreeMap, LEGACY_MANAGED_POLICY_SUFFIX, MANAGED_POLICY_SUFFIX, MAX_MANAGED_POLICIES,
+    private_store_entries, read_private_source_allow_empty, remove_private_source,
+    require_clean_absolute_store,
+};
+use super::{
+    BTreeSet, HashMap, LEGACY_MANAGED_POLICY_PREFIX, LEGACY_MANIS_MANAGED_POLICY_VERSION,
+    LEGACY_RELAY_MANAGED_POLICY_VERSION, LoadError, MANAGED_POLICY_PREFIX, MANAGED_POLICY_VERSION,
+    MANIS_GLOBAL_GROUP_NAME, MAX_SUBSCRIPTION_FILE_BYTES, Name, NodeIdentity, Path,
     PolicyCandidateMatcher, PolicyRef, StoredSingleNode, SubscriptionStoreError, UserPolicyGroup,
     UserPolicyGroupKind, VlessProxy, decode_hex, encode_hex, next_stored_source_id,
     valid_stored_id,
-};
-#[cfg(not(windows))]
-use super::{
-    private_store_entries, read_private_source_allow_empty, remove_private_source,
-    require_clean_absolute_store,
 };
 use manis_core::{ManagedPolicyGroup, ManagedPolicyIcon, ManagedPolicyStrategy};
 

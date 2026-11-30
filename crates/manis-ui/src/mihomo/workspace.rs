@@ -1,24 +1,26 @@
 use std::fs;
 
+#[cfg(not(windows))]
 use super::{
-    CUSTOM_PROXY_DNS_FILE, CUSTOM_PROXY_DNS_VERSION, Error, IMPORTED_SUBSCRIPTION_FILE,
-    LEGACY_GENERATED_PROXY_GROUP_NAME, LEGACY_MANIS_QX_RULE_SOURCE_VERSION,
+    CUSTOM_PROXY_DNS_FILE, CUSTOM_PROXY_DNS_VERSION, LEGACY_MANIS_QX_RULE_SOURCE_VERSION,
     LEGACY_MANIS_QX_RULE_SOURCE_VERSION_V2, LEGACY_MANIS_STORED_SUBSCRIPTION_VERSION,
     LEGACY_MANIS_STORED_SUBSCRIPTION_VERSION_V2, LEGACY_RELAY_QX_RULE_SOURCE_VERSION,
     LEGACY_RELAY_STORED_SUBSCRIPTION_VERSION, LEGACY_SAVED_SINGLE_NODE_VERSION,
-    LOCAL_ROUTING_RULE_GROUP_PREFIX, LOCAL_ROUTING_RULE_GROUPS_FILE,
-    LOCAL_ROUTING_RULE_GROUPS_VERSION, LoadError, MANIS_GLOBAL_GROUP_NAME,
-    MAX_CUSTOM_PROXY_DNS_FILE_BYTES, MAX_LOCAL_ROUTING_RULE_GROUP_RULES,
+    LOCAL_ROUTING_RULE_GROUPS_FILE, MAX_CUSTOM_PROXY_DNS_FILE_BYTES, MAX_QX_RULE_SOURCE_FILE_BYTES,
+    MAX_STORED_SUBSCRIPTION_FILE_BYTES, MAX_SUBSCRIPTION_PROXY_DNS_SERVERS, QX_RULE_SOURCE_PREFIX,
+    QX_RULE_SOURCE_SUFFIX, QX_RULE_SOURCE_VERSION, ROUTING_MODE_FILE, SAVED_SINGLE_NODE_PREFIX,
+    SAVED_SINGLE_NODE_SUFFIX, SAVED_SINGLE_NODE_VERSION, STORED_SUBSCRIPTION_PREFIX,
+    STORED_SUBSCRIPTION_SUFFIX, STORED_SUBSCRIPTION_VERSION, WORKSPACE_STATE_FILE,
+};
+use super::{
+    Error, IMPORTED_SUBSCRIPTION_FILE, LEGACY_GENERATED_PROXY_GROUP_NAME,
+    LOCAL_ROUTING_RULE_GROUP_PREFIX, LOCAL_ROUTING_RULE_GROUPS_VERSION, LoadError,
+    MANIS_GLOBAL_GROUP_NAME, MAX_LOCAL_ROUTING_RULE_GROUP_RULES,
     MAX_LOCAL_ROUTING_RULE_GROUPS_FILE_BYTES, MAX_QX_RULE_SOURCE_CONTENT_BYTES,
-    MAX_QX_RULE_SOURCE_FILE_BYTES, MAX_ROUTING_RULE_GROUPS, MAX_STORED_SUBSCRIPTION_FILE_BYTES,
-    MAX_SUBSCRIPTION_FILE_BYTES, MAX_SUBSCRIPTION_PROXY_DNS_SERVERS,
-    MAX_SUBSCRIPTION_SOURCE_NAME_BYTES, NEXT_STORED_SOURCE, Name, Ordering, Path, PathBuf,
-    PolicyRef, Profile, ProfileMode, ProxyDnsServer, QX_RULE_SOURCE_PREFIX, QX_RULE_SOURCE_SUFFIX,
-    QX_RULE_SOURCE_VERSION, QxRuleList, ROUTING_MODE_FILE, RoutingMode, Rule,
-    SAVED_SINGLE_NODE_PREFIX, SAVED_SINGLE_NODE_SUFFIX, SAVED_SINGLE_NODE_VERSION,
-    STORED_SUBSCRIPTION_PREFIX, STORED_SUBSCRIPTION_SUFFIX, STORED_SUBSCRIPTION_VERSION, SecretUrl,
-    SingleNodeSource, SystemTime, UNIX_EPOCH, WORKSPACE_STATE_FILE, brand, fmt,
-    has_only_clean_components,
+    MAX_ROUTING_RULE_GROUPS, MAX_SUBSCRIPTION_FILE_BYTES, MAX_SUBSCRIPTION_SOURCE_NAME_BYTES,
+    NEXT_STORED_SOURCE, Name, Ordering, Path, PathBuf, PolicyRef, Profile, ProfileMode,
+    ProxyDnsServer, QxRuleList, RoutingMode, Rule, SecretUrl, SingleNodeSource, SystemTime,
+    UNIX_EPOCH, brand, fmt, has_only_clean_components,
 };
 #[cfg(any(windows, test))]
 mod imported_subscription;
@@ -54,9 +56,11 @@ pub(crate) use qx_rule_sources::{
 };
 #[cfg(all(not(windows), test))]
 pub(crate) use single_node_sources::save_single_node_source_in;
+#[cfg(all(windows, test))]
+pub(crate) use single_node_sources::save_single_node_source_in;
 #[cfg(windows)]
 pub(crate) use single_node_sources::{
-    load_single_node_sources_in, remove_single_node_source_in, save_single_node_source_in,
+    load_single_node_sources_in, remove_single_node_source_in,
     save_single_node_source_with_options_in, update_single_node_source_enabled_in,
     update_single_node_source_in,
 };
@@ -66,10 +70,13 @@ pub(crate) use single_node_sources::{
     save_single_node_source_with_options_in, update_single_node_source_enabled_in,
     update_single_node_source_in,
 };
+#[cfg(not(windows))]
+pub(super) use subscription_sources::normalize_qx_rule_source_name;
 #[cfg(all(windows, test))]
 pub(crate) use subscription_sources::save_subscription_source_in;
 #[cfg(all(windows, test))]
 pub(crate) use subscription_sources::update_subscription_source_refresh_interval_in;
+pub(super) use subscription_sources::validate_subscription_source_name;
 #[cfg(windows)]
 pub(crate) use subscription_sources::{
     imported_subscription_store_dir, load_subscription_sources_in,
@@ -83,9 +90,6 @@ pub(crate) use subscription_sources::{
     mark_subscription_source_update_success_in, remove_subscription_source_in,
     save_subscription_source_with_options_in, update_subscription_source_enabled_in,
     update_subscription_source_in, update_subscription_source_proxy_nameservers_in,
-};
-pub(super) use subscription_sources::{
-    normalize_qx_rule_source_name, validate_subscription_source_name,
 };
 #[cfg(all(not(windows), test))]
 pub(crate) use subscription_sources::{
@@ -378,6 +382,7 @@ pub(super) fn valid_stored_id(id: &str, prefix: &str) -> bool {
     })
 }
 
+#[cfg(not(windows))]
 fn valid_workspace_group_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 160
@@ -386,6 +391,7 @@ fn valid_workspace_group_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'-' | b'_'))
 }
 
+#[cfg(not(windows))]
 pub(super) fn private_store_entries(
     directory: &Path,
 ) -> Result<Option<Vec<PathBuf>>, SubscriptionStoreError> {
@@ -395,12 +401,14 @@ pub(super) fn private_store_entries(
     Ok((!entries.is_empty()).then(|| entries.keys().map(|name| directory.join(name)).collect()))
 }
 
+#[cfg(not(windows))]
 pub(super) fn read_private_source_allow_empty(
     path: &Path,
 ) -> Result<String, SubscriptionStoreError> {
     read_private_source_allow_empty_max(path, MAX_SUBSCRIPTION_FILE_BYTES)
 }
 
+#[cfg(not(windows))]
 pub(super) fn read_private_source_allow_empty_max(
     path: &Path,
     max_bytes: u64,
@@ -417,6 +425,7 @@ pub(super) fn read_private_source_allow_empty_max(
         .ok_or(SubscriptionStoreError::StoredSourceUnavailable)
 }
 
+#[cfg(not(windows))]
 pub(super) fn remove_private_source(path: &Path) -> Result<(), SubscriptionStoreError> {
     let directory = path
         .parent()
@@ -445,6 +454,8 @@ pub(super) fn require_clean_absolute_store(directory: &Path) -> Result<(), Subsc
                     return Err(SubscriptionStoreError::StoredSourceUnavailable);
                 }
             }
+            #[cfg(not(unix))]
+            let _ = metadata;
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -452,6 +463,7 @@ pub(super) fn require_clean_absolute_store(directory: &Path) -> Result<(), Subsc
     }
 }
 
+#[cfg(any(not(windows), test))]
 pub(super) fn write_config_entry_bytes(
     directory: &Path,
     file_name: &str,

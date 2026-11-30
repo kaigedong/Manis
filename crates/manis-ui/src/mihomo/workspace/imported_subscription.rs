@@ -1,8 +1,10 @@
 #[cfg(not(windows))]
 use super::subscription_sources::decode_subscription_source;
+#[cfg(test)]
+use super::write_config_entry_bytes;
 use super::{
     IMPORTED_SUBSCRIPTION_FILE, MAX_SUBSCRIPTION_FILE_BYTES, Path, SecretUrl,
-    SubscriptionStoreError, require_clean_absolute_store, write_config_entry_bytes,
+    SubscriptionStoreError, require_clean_absolute_store,
 };
 
 #[cfg(test)]

@@ -2,15 +2,16 @@ use super::{
     LEGACY_GENERATED_PROXY_GROUP_NAME, LoadError, MANIS_GLOBAL_GROUP_NAME,
     MAX_QX_RULE_SOURCE_CONTENT_BYTES, Name, Path, PolicyRef, Profile, QxRuleList,
     RemoteSourceRefreshInterval, Rule, SaveQxRuleSourceOutcome, StoredQxRuleSource,
-    SubscriptionStoreError, normalize_qx_rule_source_name, validate_subscription_source_name,
+    SubscriptionStoreError,
 };
 #[cfg(not(windows))]
 use super::{
     LEGACY_MANIS_QX_RULE_SOURCE_VERSION, LEGACY_MANIS_QX_RULE_SOURCE_VERSION_V2,
     LEGACY_RELAY_QX_RULE_SOURCE_VERSION, MAX_QX_RULE_SOURCE_FILE_BYTES, QX_RULE_SOURCE_PREFIX,
     QX_RULE_SOURCE_SUFFIX, QX_RULE_SOURCE_VERSION, SecretUrl, current_unix_secs, decode_hex,
-    encode_hex, next_stored_source_id, private_store_entries, read_private_source_allow_empty_max,
-    remove_private_source, require_clean_absolute_store, valid_stored_id, write_config_entry_bytes,
+    encode_hex, next_stored_source_id, normalize_qx_rule_source_name, private_store_entries,
+    read_private_source_allow_empty_max, remove_private_source, require_clean_absolute_store,
+    valid_stored_id, validate_subscription_source_name, write_config_entry_bytes,
 };
 
 #[cfg(all(not(windows), test))]

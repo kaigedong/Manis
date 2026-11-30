@@ -1,11 +1,10 @@
+#[cfg(not(windows))]
 use super::{
     CUSTOM_PROXY_DNS_FILE, CUSTOM_PROXY_DNS_VERSION, MAX_CUSTOM_PROXY_DNS_FILE_BYTES,
-    MAX_SUBSCRIPTION_PROXY_DNS_SERVERS, Path, ProfileMode, ProxyDnsServer, ROUTING_MODE_FILE,
-    RoutingMode, SubscriptionStoreError, WORKSPACE_STATE_FILE, decode_hex, encode_hex,
-    valid_workspace_group_id,
+    MAX_SUBSCRIPTION_PROXY_DNS_SERVERS, ROUTING_MODE_FILE, WORKSPACE_STATE_FILE, decode_hex,
+    encode_hex, require_clean_absolute_store, valid_workspace_group_id, write_config_entry_bytes,
 };
-#[cfg(not(windows))]
-use super::{require_clean_absolute_store, write_config_entry_bytes};
+use super::{Path, ProfileMode, ProxyDnsServer, RoutingMode, SubscriptionStoreError};
 
 #[cfg(not(windows))]
 pub(crate) fn save_collapsed_groups_in<'a>(

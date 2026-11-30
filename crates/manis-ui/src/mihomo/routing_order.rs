@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-#[cfg(not(windows))]
-use super::require_clean_absolute_store;
 use super::{
     LOCAL_ROUTING_RULE_GROUP_PREFIX, LocalRoutingRuleGroup, MANUAL_ROUTING_RULE_GROUP_ID,
-    MAX_ROUTING_RULE_GROUP_ORDER_FILE_BYTES, MAX_ROUTING_RULE_GROUPS, QX_RULE_SOURCE_PREFIX,
-    ROUTING_RULE_GROUP_ORDER_FILE, ROUTING_RULE_GROUP_ORDER_VERSION, StoredQxRuleSource,
-    SubscriptionStoreError, valid_stored_id,
+    QX_RULE_SOURCE_PREFIX, StoredQxRuleSource, SubscriptionStoreError, valid_stored_id,
+};
+#[cfg(not(windows))]
+use super::{
+    MAX_ROUTING_RULE_GROUP_ORDER_FILE_BYTES, MAX_ROUTING_RULE_GROUPS,
+    ROUTING_RULE_GROUP_ORDER_FILE, ROUTING_RULE_GROUP_ORDER_VERSION, require_clean_absolute_store,
 };
 
 #[cfg(not(windows))]

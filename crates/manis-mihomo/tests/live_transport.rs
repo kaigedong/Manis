@@ -146,6 +146,8 @@ fn response_header_deadline_does_not_wait_for_idle_server_to_close() {
         LiveController::LoopbackHttp(config) => config,
         #[cfg(unix)]
         LiveController::UnixSocket { .. } => unreachable!(),
+        #[cfg(windows)]
+        LiveController::NamedPipe { .. } => unreachable!(),
     };
     assert!(
         manis_mihomo::MihomoClient::new(config, manis_mihomo::StdHttpTransport::default())

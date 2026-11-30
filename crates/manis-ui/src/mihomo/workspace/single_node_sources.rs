@@ -51,7 +51,7 @@ pub(crate) fn save_single_node_source_with_options_in(
     })
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) fn save_single_node_source_in(
     _directory: &Path,
     _input: &str,

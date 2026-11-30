@@ -5,6 +5,7 @@
 //! repairing a missing login item does not require a second preference file.
 
 use std::fmt;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 use std::fs;
 use std::path::{Path, PathBuf};
 

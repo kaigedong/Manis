@@ -179,6 +179,13 @@ fn create_private_temp(runtime_dir: &Path, file_name: &str) -> Result<(PathBuf, 
     )))
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "Unix implementation returns I/O errors from file permission hardening"
+    )
+)]
 fn harden_file(path: &Path) -> Result<(), WriteError> {
     #[cfg(unix)]
     {
@@ -215,6 +222,10 @@ fn sync_runtime_dir(path: &Path) -> Result<(), WriteError> {
 }
 
 #[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Matches the Unix sync_runtime_dir signature that returns I/O errors"
+)]
 fn sync_runtime_dir(_path: &Path) -> Result<(), WriteError> {
     Ok(())
 }
