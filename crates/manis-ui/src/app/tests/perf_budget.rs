@@ -28,18 +28,18 @@ const BUDGET_120HZ_US: u128 = 8_333;
 const WARMUP_FRAMES: usize = 3;
 const MEASURED_FRAMES: usize = 15;
 
-fn build_heavy_fixture_app() -> ManisApp {
+fn build_heavy_fixture_app(node_count: usize) -> ManisApp {
     let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:1");
-    populate_fixture_nodes(&mut app);
+    populate_fixture_nodes(&mut app, node_count);
     populate_fixture_rules(&mut app);
-    populate_fixture_activity_and_logs(&mut app);
+    populate_fixture_activity_and_logs(&mut app, node_count);
     app
 }
 
-fn populate_fixture_nodes(app: &mut ManisApp) {
-    let mut nodes = Vec::with_capacity(100);
-    let mut provider_nodes = Vec::with_capacity(100);
-    for idx in 0..100 {
+fn populate_fixture_nodes(app: &mut ManisApp, node_count: usize) {
+    let mut nodes = Vec::with_capacity(node_count);
+    let mut provider_nodes = Vec::with_capacity(node_count);
+    for idx in 0..node_count {
         let name = format!("HK-{idx:03} Premium Node");
         nodes.push(PolicyNode {
             id: ProxyId::new(name.clone()),
@@ -129,7 +129,8 @@ fn populate_fixture_rules(app: &mut ManisApp) {
         .collect();
 }
 
-fn populate_fixture_activity_and_logs(app: &mut ManisApp) {
+fn populate_fixture_activity_and_logs(app: &mut ManisApp, node_count: usize) {
+    let denom = node_count.max(1);
     app.active_connections = (0..200)
         .map(|idx| Connection {
             id: Some(format!("conn-{idx}")),
@@ -146,7 +147,7 @@ fn populate_fixture_activity_and_logs(app: &mut ManisApp) {
             download: u64::try_from(idx * 4096 + 2048).unwrap_or(0),
             start: Some("2026-11-30T10:00:00Z".to_owned()),
             chains: vec![
-                format!("HK-{:03} Premium Node", idx % 100),
+                format!("HK-{:03} Premium Node", idx % denom),
                 "Proxy".to_owned(),
                 "__MANIS_GLOBAL__".to_owned(),
             ],
@@ -157,6 +158,7 @@ fn populate_fixture_activity_and_logs(app: &mut ManisApp) {
         .collect();
 
     app.kernel_logs.clear();
+    let denom_u64 = u64::try_from(denom).unwrap_or(1);
     for idx in 0..500_u64 {
         app.kernel_logs.push_back(KernelLogEntry {
             sequence: idx + 1,
@@ -164,7 +166,7 @@ fn populate_fixture_activity_and_logs(app: &mut ManisApp) {
             payload: format!(
                 "[TCP] 198.18.0.1:{} --> api-{idx}.example.com:443 match DomainSuffix using Proxy[HK-{:03} Premium Node]",
                 50_000 + (idx % 10_000),
-                idx % 100
+                idx % denom_u64
             ),
             timestamp_ms: 1_760_000_000_000 + u128::from(idx) * 100,
         });
@@ -217,6 +219,71 @@ fn format_ms(duration: Duration) -> String {
     format!("{}.{:02} ms", micros / 1_000, (micros % 1_000) / 10)
 }
 
+const DEFAULT_SCENARIOS: [(
+    &str,
+    PrimaryWorkspace,
+    WorkspaceViewMode,
+    WorkspaceViewMode,
+    bool,
+); 8] = [
+    (
+        "Nodes (Tree, 100 nodes / 6 groups)",
+        PrimaryWorkspace::Nodes,
+        WorkspaceViewMode::Tree,
+        WorkspaceViewMode::Tree,
+        false,
+    ),
+    (
+        "Nodes (List, 100 nodes / 6 groups)",
+        PrimaryWorkspace::Nodes,
+        WorkspaceViewMode::List,
+        WorkspaceViewMode::Tree,
+        false,
+    ),
+    (
+        "Rules (Tree, 10k remote + 30 manual)",
+        PrimaryWorkspace::RoutingRules,
+        WorkspaceViewMode::Tree,
+        WorkspaceViewMode::Tree,
+        false,
+    ),
+    (
+        "Rules (List, 10k remote collapsed)",
+        PrimaryWorkspace::RoutingRules,
+        WorkspaceViewMode::Tree,
+        WorkspaceViewMode::List,
+        false,
+    ),
+    (
+        "Rules (List, 10k remote EXPANDED)",
+        PrimaryWorkspace::RoutingRules,
+        WorkspaceViewMode::Tree,
+        WorkspaceViewMode::List,
+        true,
+    ),
+    (
+        "Activity (200 conns + 10k remote rules)",
+        PrimaryWorkspace::Activity,
+        WorkspaceViewMode::Tree,
+        WorkspaceViewMode::Tree,
+        false,
+    ),
+    (
+        "Logs (500 kernel + UI logs)",
+        PrimaryWorkspace::Logs,
+        WorkspaceViewMode::Tree,
+        WorkspaceViewMode::Tree,
+        false,
+    ),
+    (
+        "Configuration (Settings page)",
+        PrimaryWorkspace::Configuration,
+        WorkspaceViewMode::Tree,
+        WorkspaceViewMode::Tree,
+        false,
+    ),
+];
+
 #[gpui::test]
 #[ignore = "performance benchmark; run explicitly in --release with --ignored --nocapture"]
 fn perf_120hz_frame_budget_report(cx: &mut gpui::TestAppContext) {
@@ -225,50 +292,11 @@ fn perf_120hz_frame_budget_report(cx: &mut gpui::TestAppContext) {
 
     let mut app = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let entity = cx.new(|_| build_heavy_fixture_app());
+        let entity = cx.new(|_| build_heavy_fixture_app(100));
         app = Some(entity.clone());
         crate::root(entity, window, cx)
     });
     let app = app.expect("heavy fixture app");
-
-    let scenarios = [
-        (
-            "Nodes (Tree, 100 nodes / 6 groups)",
-            PrimaryWorkspace::Nodes,
-            WorkspaceViewMode::Tree,
-            WorkspaceViewMode::Tree,
-        ),
-        (
-            "Nodes (List, 100 nodes / 6 groups)",
-            PrimaryWorkspace::Nodes,
-            WorkspaceViewMode::List,
-            WorkspaceViewMode::Tree,
-        ),
-        (
-            "Rules (Tree, 10k remote + 30 manual)",
-            PrimaryWorkspace::RoutingRules,
-            WorkspaceViewMode::Tree,
-            WorkspaceViewMode::Tree,
-        ),
-        (
-            "Rules (List, 10k remote + 30 manual)",
-            PrimaryWorkspace::RoutingRules,
-            WorkspaceViewMode::Tree,
-            WorkspaceViewMode::List,
-        ),
-        (
-            "Activity (200 conns + 10k remote rules)",
-            PrimaryWorkspace::Activity,
-            WorkspaceViewMode::Tree,
-            WorkspaceViewMode::Tree,
-        ),
-        (
-            "Logs (500 kernel + UI logs)",
-            PrimaryWorkspace::Logs,
-            WorkspaceViewMode::Tree,
-            WorkspaceViewMode::Tree,
-        ),
-    ];
 
     println!("\n=== Manis 120Hz Frame Budget Report (target: <= 8.33 ms / frame) ===");
     println!(
@@ -277,23 +305,41 @@ fn perf_120hz_frame_budget_report(cx: &mut gpui::TestAppContext) {
     );
     println!("{}", "-".repeat(90));
 
-    for (label, workspace, nodes_view, rules_view) in scenarios {
+    for (label, workspace, nodes_view, rules_view, expand_remote) in DEFAULT_SCENARIOS {
+        if expand_remote {
+            app.update(cx, |app, _cx| {
+                let key = "routing-rule-source:qx-bench-0";
+                if app.node_workspace.is_group_collapsed(key) {
+                    app.node_workspace.toggle_group(key);
+                }
+            });
+        }
         let samples = measure_workspace_draws(cx, &app, workspace, nodes_view, rules_view);
-        let p50 = samples[samples.len() / 2];
-        let p95 = samples[(samples.len() * 95) / 100];
-        let max = *samples.last().expect("non-empty samples");
-        let late = samples
-            .iter()
-            .filter(|d| d.as_micros() > BUDGET_120HZ_US)
-            .count();
-        println!(
-            "{label:<42} | {:>9} | {:>9} | {:>9} | {:>4}/{:<5}",
-            format_ms(p50),
-            format_ms(p95),
-            format_ms(max),
-            late,
-            samples.len(),
+        print_scenario_row(label, &samples);
+    }
+
+    app.update(cx, |app, cx| {
+        populate_fixture_nodes(app, 300);
+        cx.notify();
+    });
+    for (label, nodes_view) in [
+        (
+            "Stress: Nodes Tree (300 nodes / 6 grps)",
+            WorkspaceViewMode::Tree,
+        ),
+        (
+            "Stress: Nodes List (300 nodes / 6 grps)",
+            WorkspaceViewMode::List,
+        ),
+    ] {
+        let samples = measure_workspace_draws(
+            cx,
+            &app,
+            PrimaryWorkspace::Nodes,
+            nodes_view,
+            WorkspaceViewMode::Tree,
         );
+        print_scenario_row(label, &samples);
     }
 
     let mem_after = crate::memory::sample_ui_memory_bytes();
@@ -313,5 +359,23 @@ fn perf_120hz_frame_budget_report(cx: &mut gpui::TestAppContext) {
         "\nProcess physical footprint: before={}  after={}",
         fmt_mib(mem_before),
         fmt_mib(mem_after),
+    );
+}
+
+fn print_scenario_row(label: &str, samples: &[Duration]) {
+    let p50 = samples[samples.len() / 2];
+    let p95 = samples[(samples.len() * 95) / 100];
+    let max = *samples.last().expect("non-empty samples");
+    let late = samples
+        .iter()
+        .filter(|d| d.as_micros() > BUDGET_120HZ_US)
+        .count();
+    println!(
+        "{label:<42} | {:>9} | {:>9} | {:>9} | {:>4}/{:<5}",
+        format_ms(p50),
+        format_ms(p95),
+        format_ms(max),
+        late,
+        samples.len(),
     );
 }

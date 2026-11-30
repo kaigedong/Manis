@@ -18,7 +18,7 @@ const LOCK_FILE: &str = "instance.lock";
 const REQUEST_PREFIX: &str = "activate-";
 const REQUEST_SUFFIX: &str = ".request";
 const TEMPORARY_SUFFIX: &str = ".tmp";
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const SECONDARY_RECHECK_DELAY: Duration = Duration::from_millis(100);
 const SECONDARY_RECHECK_ATTEMPTS: u8 = 5;
 
@@ -52,11 +52,15 @@ impl SingleInstance {
             return;
         };
         cx.set_global(InstanceLock { _file: lock });
-        let timer = cx.background_executor().clone();
+        let executor = cx.background_executor().clone();
         cx.spawn(async move |cx| {
             loop {
-                timer.timer(POLL_INTERVAL).await;
-                if take_activation_request(&directory) {
+                executor.timer(POLL_INTERVAL).await;
+                let directory_for_check = directory.clone();
+                let activated = executor
+                    .spawn(async move { take_activation_request(&directory_for_check) })
+                    .await;
+                if activated {
                     cx.update(crate::tray::show_or_open_window);
                 }
             }

@@ -52,8 +52,11 @@ impl ManisApp {
             .map_or((None, None), |node| {
                 self.resolved_policy_exit_latency(&node.name, node.latency_ms.map(u64::from))
             });
-        let members =
-            self.policy_list_members(&view, selected_node, benchmark, language, theme, cx);
+        let members = if view.expanded {
+            self.policy_list_members(&view, selected_node, benchmark, language, theme, cx)
+        } else {
+            Vec::new()
+        };
         let feedback = benchmark
             .and_then(|state| {
                 Self::policy_group_benchmark_feedback(language, state, view.item.nodes.len(), theme)

@@ -122,7 +122,9 @@ impl ManisApp {
         let mut changed = self.live_status != update.status;
         self.live_status = update.status;
         if !update.logs.is_empty() {
-            changed = true;
+            if self.primary_workspace == manis_core::PrimaryWorkspace::Logs {
+                changed = true;
+            }
             for entry in update.logs {
                 if self.kernel_logs.len() == 500 {
                     self.kernel_logs.pop_front();
@@ -151,16 +153,18 @@ impl ManisApp {
                 _ => None,
             };
             let next_count = connections.connections.len();
-            let same_summary = previous_snapshot
-                == Some((
-                    next_count,
-                    connections.download_total,
-                    connections.upload_total,
-                ));
-            if self.primary_workspace == manis_core::PrimaryWorkspace::Activity
-                || !same_summary
-                || self.active_connections != connections.connections
-            {
+            let visible_summary_changed =
+                previous_snapshot.is_none_or(|(prev_count, prev_download, prev_upload)| {
+                    prev_count != next_count
+                        || crate::app::format_bytes(prev_download)
+                            != crate::app::format_bytes(connections.download_total)
+                        || crate::app::format_bytes(prev_upload)
+                            != crate::app::format_bytes(connections.upload_total)
+                });
+            let activity_visible_changed = self.primary_workspace
+                == manis_core::PrimaryWorkspace::Activity
+                && self.active_connections != connections.connections;
+            if visible_summary_changed || activity_visible_changed {
                 changed = true;
             }
             self.active_connections = connections.connections;

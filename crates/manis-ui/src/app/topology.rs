@@ -723,6 +723,50 @@ pub(super) fn scrollable_tree_column(
         )
 }
 
+/// Virtualized variant of `scrollable_tree_column` whose body is already a self-scrolling
+/// `uniform_list` element so large node sets stay within the 120Hz frame budget.
+pub(super) fn scrollable_virtual_tree_column(
+    column_key: String,
+    header: AnyElement,
+    body: AnyElement,
+    registry: LayoutRegistry,
+    min_width: Option<Pixels>,
+    theme: Theme,
+) -> Div {
+    let left_pad = px(TREE_COL_LEFT_PAD);
+    let right_pad = px(TREE_COL_RIGHT_PAD);
+    div()
+        .relative()
+        .flex_1()
+        .min_w(min_width.unwrap_or(px(0.0)))
+        .h_full()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_shrink_0()
+                .pl(left_pad)
+                .pr(right_pad)
+                .pb(px(8.0))
+                .border_b_1()
+                .border_color(theme.outline_subtle)
+                .flex()
+                .flex_col()
+                .child(header),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .pt(px(6.0))
+                .child(column_viewport_tracker(registry, column_key))
+                .child(body),
+        )
+}
+
 /// Small solid line swatch used in the inspector legend.
 pub(super) fn legend_entry(color: Rgba, label: &'static str, text_color: Rgba) -> Div {
     div()

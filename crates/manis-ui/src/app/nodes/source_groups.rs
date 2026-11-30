@@ -40,7 +40,9 @@ impl ManisApp {
         } = view;
         let presentation = self.source_group_presentation(group, language);
         let header = Self::source_group_header(group, &presentation, view, cx);
-        let content = if presentation.total_nodes == 0 {
+        let content = if presentation.collapsed {
+            div().into_any_element()
+        } else if presentation.total_nodes == 0 {
             div()
                 .px(Space::Lg.px())
                 .pb(Space::Lg.px())
@@ -323,8 +325,20 @@ impl ManisApp {
         view: NodeWorkspaceView,
         cx: &mut Context<Self>,
     ) -> Div {
+        const SOURCE_GROUP_VIRTUAL_THRESHOLD: usize = 24;
+
         let NodeWorkspaceView { theme, .. } = view;
+        let total_rows = group
+            .providers
+            .iter()
+            .map(|provider| provider.nodes.len())
+            .sum::<usize>()
+            + group.saved_nodes.len();
         let mut table = div().border_t_1().border_color(theme.outline_subtle);
+        if total_rows > SOURCE_GROUP_VIRTUAL_THRESHOLD {
+            return Self::source_group_virtual_table(table, group, total_rows, view, cx);
+        }
+
         for (provider_index, provider) in group.providers.iter().enumerate() {
             for (node_index, node) in provider.nodes.iter().enumerate() {
                 table = table.child(self.workspace_node_row(
@@ -362,6 +376,76 @@ impl ManisApp {
             ));
         }
         table
+    }
+
+    fn source_group_virtual_table(
+        table: Div,
+        group: &NodeSourceGroup<'_>,
+        total_rows: usize,
+        view: NodeWorkspaceView,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut rows = Vec::with_capacity(total_rows);
+        for (provider_index, provider) in group.providers.iter().enumerate() {
+            for (node_index, node) in provider.nodes.iter().enumerate() {
+                rows.push((
+                    format!("node-row-{}-{provider_index}-{node_index}", group.id),
+                    node.clone(),
+                ));
+            }
+        }
+        for (node_index, node) in group.saved_nodes.iter().enumerate() {
+            rows.push((
+                format!(
+                    "node-row-{}-{}-{node_index}",
+                    group.id,
+                    group.providers.len()
+                ),
+                LoadedProviderNode {
+                    name: node.name.clone(),
+                    protocol: node.protocol.to_owned(),
+                    latency_label: None,
+                    alive: None,
+                },
+            ));
+        }
+        let source_id = group.id.clone();
+        let benchmark_key = Self::source_group_benchmark_key(&group.id);
+        let list_id = gpui::SharedString::from(format!("source-group-virtual-{}", group.id));
+        let row_height = if view.compact { 56.0 } else { 44.0 };
+        let viewport_height = px(row_height * 10.0);
+        table.child(
+            gpui::uniform_list(
+                list_id,
+                rows.len(),
+                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                    let live_benchmark = this
+                        .managed_policies
+                        .benchmarks
+                        .get(&benchmark_key)
+                        .unwrap_or(&GroupBenchmarkState::Idle);
+                    let mut rendered = Vec::with_capacity(range.len());
+                    for row_index in range {
+                        let Some((row_id, node)) = rows.get(row_index) else {
+                            continue;
+                        };
+                        rendered.push(this.workspace_node_row(
+                            node,
+                            live_benchmark,
+                            WorkspaceNodeRowContext {
+                                row_id: row_id.clone(),
+                                source_id: source_id.clone(),
+                                view,
+                            },
+                            cx,
+                        ));
+                    }
+                    rendered
+                }),
+            )
+            .w_full()
+            .h(viewport_height),
+        )
     }
 
     fn resolved_source_node_latency(

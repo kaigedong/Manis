@@ -75,7 +75,11 @@ impl ManisApp {
             .map_or((None, None), |node| {
                 self.resolved_policy_exit_latency(&node.name, node.latency_ms.map(u64::from))
             });
-        let members = self.offline_policy_members(&view, benchmark, language, theme, cx);
+        let members = if view.expanded {
+            self.offline_policy_members(&view, benchmark, language, theme, cx)
+        } else {
+            Vec::new()
+        };
         card::policy_card(
             PolicyCardContent {
                 card_id: format!("saved-policy-card-{}", view.policy.id),

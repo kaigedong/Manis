@@ -14,7 +14,7 @@ use super::{
     PolicyMemberEditOp, PortSide, TREE_COL_LEFT_PAD, TREE_COL_RIGHT_PAD,
     build_column_auto_scroll_track, card_port_tracker, col_tag, compact_protocol_label,
     legend_entry, new_layout_registry, paint_edges_canvas, port_dot, scrollable_tree_column,
-    with_alpha,
+    scrollable_virtual_tree_column, with_alpha,
 };
 use crate::{
     app::{
@@ -30,6 +30,8 @@ use crate::{
     mihomo::ControllerState,
     theme::{MONO_FAMILY, Space, Theme},
 };
+
+const NODES_TREE_VIRTUAL_THRESHOLD: usize = 64;
 
 struct TreePolicyData {
     id: String,
@@ -311,44 +313,11 @@ impl ManisApp {
         flow_inner = flow_inner.child(div().w(bay_width).flex_shrink_0());
 
         let nodes_col_key = "col:nodes".to_owned();
-        let node_cards: Vec<AnyElement> = if visible_nodes.is_empty() {
-            vec![
-                div()
-                    .pl(px(TREE_COL_LEFT_PAD))
-                    .pr(px(TREE_COL_RIGHT_PAD))
-                    .py(Space::Lg.px())
-                    .child(Self::node_empty_state(compact, language, theme, cx))
-                    .into_any_element(),
-            ]
-        } else {
-            visible_nodes
-                .iter()
-                .enumerate()
-                .map(|(index, node)| {
-                    Self::nodes_tree_node_card(
-                        index,
-                        node,
-                        &policies,
-                        focus.as_ref(),
-                        &highlight,
-                        pinned_policy_id.as_deref(),
-                        hovered_target,
-                        pending_edit,
-                        editing_enabled,
-                        nodes_col_key.clone(),
-                        registry.clone(),
-                        language,
-                        theme,
-                        cx,
-                    )
-                })
-                .collect()
-        };
-
+        let visible_count = visible_nodes.len();
         let nodes_col_number = policy_layer_count + 1;
         let nodes_col_header = Self::nodes_tree_nodes_col_header(
             nodes_col_number,
-            visible_nodes.len(),
+            visible_count,
             all_nodes.len(),
             &source_chips,
             active_filter,
@@ -358,8 +327,95 @@ impl ManisApp {
         )
         .into_any_element();
 
-        flow_inner = flow_inner
-            .child(scrollable_tree_column(
+        let nodes_column = if visible_count > NODES_TREE_VIRTUAL_THRESHOLD {
+            let filter_id = active_filter.map(str::to_owned);
+            drop(visible_nodes);
+            let owned_visible_nodes: Vec<TreeNodeData> = match filter_id.as_deref() {
+                Some(filter_id) => all_nodes
+                    .into_iter()
+                    .filter(|node| node.source_id == filter_id)
+                    .collect(),
+                None => all_nodes,
+            };
+            let nodes_col_key_for_list = nodes_col_key.clone();
+            let registry_for_list = registry.clone();
+            let virtual_body = gpui::uniform_list(
+                "nodes-tree-col-nodes-scroll",
+                owned_visible_nodes.len(),
+                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                    let hovered_live = this.topology.hovered_member_target.as_deref();
+                    let pending_live = this.topology.pending_member_edit.as_ref();
+                    let mut items = Vec::with_capacity(range.len());
+                    for index in range {
+                        let Some(node) = owned_visible_nodes.get(index) else {
+                            continue;
+                        };
+                        items.push(div().w_full().pb(px(5.0)).child(Self::nodes_tree_node_card(
+                            index,
+                            node,
+                            &policies,
+                            focus.as_ref(),
+                            &highlight,
+                            pinned_policy_id.as_deref(),
+                            hovered_live,
+                            pending_live,
+                            editing_enabled,
+                            nodes_col_key_for_list.clone(),
+                            registry_for_list.clone(),
+                            language,
+                            theme,
+                            cx,
+                        )));
+                    }
+                    items
+                }),
+            )
+            .debug_selector(|| "nodes-tree-col-nodes-scroll".to_owned())
+            .size_full()
+            .into_any_element();
+            scrollable_virtual_tree_column(
+                nodes_col_key,
+                nodes_col_header,
+                virtual_body,
+                registry.clone(),
+                col_min_width,
+                theme,
+            )
+        } else {
+            let node_cards: Vec<AnyElement> = if visible_nodes.is_empty() {
+                vec![
+                    div()
+                        .pl(px(TREE_COL_LEFT_PAD))
+                        .pr(px(TREE_COL_RIGHT_PAD))
+                        .py(Space::Lg.px())
+                        .child(Self::node_empty_state(compact, language, theme, cx))
+                        .into_any_element(),
+                ]
+            } else {
+                visible_nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, node)| {
+                        Self::nodes_tree_node_card(
+                            index,
+                            node,
+                            &policies,
+                            focus.as_ref(),
+                            &highlight,
+                            pinned_policy_id.as_deref(),
+                            hovered_target,
+                            pending_edit,
+                            editing_enabled,
+                            nodes_col_key.clone(),
+                            registry.clone(),
+                            language,
+                            theme,
+                            cx,
+                        )
+                    })
+                    .collect()
+            };
+            scrollable_tree_column(
                 "nodes-tree-col-nodes-scroll",
                 "nodes-tree-col-nodes-scroll".to_owned(),
                 nodes_col_key,
@@ -371,7 +427,11 @@ impl ManisApp {
                 col_min_width,
                 false,
                 theme,
-            ))
+            )
+        };
+
+        flow_inner = flow_inner
+            .child(nodes_column)
             // Skip-layer highlighted edges render in a click-through overlay so multi-column links
             // remain legible across intermediate policy tiers.
             .when(!fg_edges.is_empty(), |inner| {
