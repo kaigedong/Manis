@@ -11,10 +11,12 @@ impl ManisApp {
     pub(in crate::app) fn imported_subscription_cards(
         &self,
         theme: Theme,
+        round_last: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let language = self.language();
         let now = mihomo::current_unix_secs();
+        let total = self.imported_subscriptions.len();
         let mut list = div().flex().flex_col();
         for (index, subscription) in self.imported_subscriptions.iter().enumerate() {
             if index > 0 {
@@ -24,6 +26,7 @@ impl ManisApp {
             list = list.child(Self::imported_subscription_card(
                 subscription,
                 &presentation,
+                round_last && index + 1 == total,
                 language,
                 theme,
                 cx,
@@ -96,6 +99,7 @@ impl ManisApp {
     fn imported_subscription_card(
         subscription: &crate::app::ImportedSubscription,
         presentation: &SubscriptionCardPresentation,
+        round_bottom: bool,
         language: Language,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -137,6 +141,7 @@ impl ManisApp {
             .flex()
             .items_center()
             .gap(px(12.0))
+            .when(round_bottom, |card| card.rounded_b(px(13.0)))
             .when(controls_enabled, |card| {
                 card.hover(move |card| card.bg(theme.surface_low))
             })
@@ -318,6 +323,7 @@ impl ManisApp {
             self.proxy_source_editor.feedback,
             SubscriptionFeedback::Importing(_)
         ) && !self.source_refresh_busy();
+        let total = self.saved_single_nodes.len();
         let mut list = div().flex().flex_col();
         for (index, saved) in self.saved_single_nodes.iter().enumerate() {
             if index > 0 {
@@ -326,6 +332,7 @@ impl ManisApp {
             list = list.child(Self::saved_single_node_card(
                 saved,
                 controls_enabled,
+                index + 1 == total,
                 language,
                 theme,
                 cx,
@@ -337,6 +344,7 @@ impl ManisApp {
     pub(in crate::app) fn saved_single_node_card(
         saved: &mihomo::StoredSingleNode,
         controls_enabled: bool,
+        round_bottom: bool,
         language: Language,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -365,6 +373,7 @@ impl ManisApp {
             .flex()
             .items_center()
             .gap(px(12.0))
+            .when(round_bottom, |card| card.rounded_b(px(13.0)))
             .when(controls_enabled, |card| {
                 card.hover(move |card| card.bg(theme.surface_low))
             })

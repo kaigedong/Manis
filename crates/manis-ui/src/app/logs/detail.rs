@@ -37,6 +37,7 @@ pub(super) fn log_detail_drawer(
         .w_full()
         .px(Space::Lg.px())
         .py(Space::Md.px())
+        .rounded_b(Radius::Card.px() - px(1.0))
         .bg(theme.surface_low)
         .border_t_1()
         .border_color(theme.outline_subtle)

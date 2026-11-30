@@ -566,6 +566,7 @@ impl ManisApp {
         } else {
             self.activity_row_table(connection, &chain, row_ctx)
         };
+        let inner_radius = Radius::Card.px() - px(1.0);
         let mut row = div()
             .id(gpui::ElementId::Name(
                 format!("activity-connection-{index}").into(),
@@ -577,6 +578,8 @@ impl ManisApp {
             .px(Space::Lg.px())
             .flex()
             .items_center()
+            .when(compact && index == 0, |row| row.rounded_t(inner_radius))
+            .when(is_last, |row| row.rounded_b(inner_radius))
             .when(!is_last, |row| {
                 row.border_b_1().border_color(theme.outline_subtle)
             })
@@ -894,6 +897,7 @@ fn activity_table_header(language: Language, theme: Theme) -> Div {
         .h(px(32.0))
         .flex_shrink_0()
         .px(Space::Lg.px())
+        .rounded_t(Radius::Card.px() - px(1.0))
         .bg(theme.surface_low)
         .border_b_1()
         .border_color(theme.outline_subtle)

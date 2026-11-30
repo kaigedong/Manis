@@ -171,23 +171,25 @@ pub(crate) fn surface_dialog(dialog: Dialog, theme: Theme, window: &Window) -> D
 }
 
 pub(crate) fn dialog_header_surface(theme: Theme) -> Div {
+    // GPUI's `overflow_hidden` clips to a rectangle, not border-radius; `surface_dialog`
+    // and `AuxiliaryView` already paint `surface_overlay`, so keep this band transparent.
     div()
         .flex_shrink_0()
         .px_5()
         .py_4()
         .border_b_1()
         .border_color(theme.outline_subtle)
-        .bg(theme.surface_overlay)
 }
 
 pub(crate) fn dialog_footer_surface(theme: Theme) -> Div {
+    // Same as `dialog_header_surface`: omit the redundant opaque fill so square corners
+    // cannot bleed across the 16px rounded dialog border.
     div()
         .flex_shrink_0()
         .px_5()
         .py_3()
         .border_t_1()
         .border_color(theme.outline_subtle)
-        .bg(theme.surface_overlay)
         .flex()
         .items_center()
         .justify_end()

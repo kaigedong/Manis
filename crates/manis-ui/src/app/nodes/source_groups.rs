@@ -10,7 +10,7 @@ use super::{
 use crate::components::{
     StatusTone, card_surface, latency_pill_with_tooltip, mono_text, region_code_badge, status_badge,
 };
-use crate::theme::MONO_FAMILY;
+use crate::theme::{MONO_FAMILY, Radius};
 use gpui_component::IconName;
 
 impl ManisApp {
@@ -157,6 +157,7 @@ impl ManisApp {
         let benchmark_id = group.id.clone();
         let benchmark_name = group.name.clone();
         let delay_targets = group.delay_targets();
+        let inner_radius = Radius::Card.px() - px(1.0);
         div()
             .id(format!("source-group-surface-{}", group.id))
             .min_h(px(58.0))
@@ -165,7 +166,10 @@ impl ManisApp {
             .flex()
             .items_center()
             .gap(Space::Sm.px())
-            .bg(theme.surface_elevated)
+            .rounded_t(inner_radius)
+            .when(presentation.collapsed, |header| {
+                header.rounded_b(inner_radius)
+            })
             .hover(move |header| header.bg(theme.surface_low))
             .child(trigger)
             .child(Self::source_group_refresh_button(group, view, cx))
@@ -339,14 +343,17 @@ impl ManisApp {
             return Self::source_group_virtual_table(table, group, total_rows, view, cx);
         }
 
+        let mut flat_index = 0;
         for (provider_index, provider) in group.providers.iter().enumerate() {
             for (node_index, node) in provider.nodes.iter().enumerate() {
+                flat_index += 1;
                 table = table.child(self.workspace_node_row(
                     node,
                     benchmark,
                     WorkspaceNodeRowContext {
                         row_id: format!("node-row-{}-{provider_index}-{node_index}", group.id),
                         source_id: group.id.clone(),
+                        is_last: flat_index == total_rows,
                         view,
                     },
                     cx,
@@ -354,6 +361,7 @@ impl ManisApp {
             }
         }
         for (node_index, node) in group.saved_nodes.iter().enumerate() {
+            flat_index += 1;
             let loaded = LoadedProviderNode {
                 name: node.name.clone(),
                 protocol: node.protocol.to_owned(),
@@ -370,6 +378,7 @@ impl ManisApp {
                         group.providers.len()
                     ),
                     source_id: group.id.clone(),
+                    is_last: flat_index == total_rows,
                     view,
                 },
                 cx,
@@ -425,6 +434,7 @@ impl ManisApp {
                         .get(&benchmark_key)
                         .unwrap_or(&GroupBenchmarkState::Idle);
                     let mut rendered = Vec::with_capacity(range.len());
+                    let total_virtual = rows.len();
                     for row_index in range {
                         let Some((row_id, node)) = rows.get(row_index) else {
                             continue;
@@ -435,6 +445,7 @@ impl ManisApp {
                             WorkspaceNodeRowContext {
                                 row_id: row_id.clone(),
                                 source_id: source_id.clone(),
+                                is_last: row_index + 1 == total_virtual,
                                 view,
                             },
                             cx,
@@ -488,6 +499,7 @@ impl ManisApp {
         let WorkspaceNodeRowContext {
             row_id,
             source_id,
+            is_last,
             view,
         } = context;
         let NodeWorkspaceView {
@@ -532,11 +544,8 @@ impl ManisApp {
             .gap(Space::Sm.px())
             .border_t_1()
             .border_color(theme.outline_subtle)
-            .bg(if global_selected {
-                theme.action_soft
-            } else {
-                theme.surface_elevated
-            })
+            .when(is_last, |row| row.rounded_b(Radius::Card.px() - px(1.0)))
+            .when(global_selected, |row| row.bg(theme.action_soft))
             .hover(move |row| {
                 row.bg(if global_selected {
                     theme.action_soft

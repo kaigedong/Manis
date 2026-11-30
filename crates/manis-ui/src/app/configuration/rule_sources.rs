@@ -93,11 +93,19 @@ impl ManisApp {
                         )),
                     );
                 } else {
+                    let total = self.rule_sources.sources.len();
                     for (index, source) in self.rule_sources.sources.iter().enumerate() {
                         if index > 0 {
                             list = list.child(settings_inset_divider(theme, 44.0));
                         }
-                        list = list.child(self.rule_source_card(index, source, busy, theme, cx));
+                        list = list.child(self.rule_source_card(
+                            index,
+                            source,
+                            busy,
+                            index + 1 == total,
+                            theme,
+                            cx,
+                        ));
                     }
                 }
                 list.into_any_element()
@@ -484,6 +492,7 @@ impl ManisApp {
         index: usize,
         source: &mihomo::StoredQxRuleSource,
         busy: bool,
+        round_bottom: bool,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -516,6 +525,7 @@ impl ManisApp {
             .min_h(px(62.0))
             .px(px(16.0))
             .py(px(12.0))
+            .when(round_bottom, |row| row.rounded_b(px(13.0)))
             .when(presentation.duplicate, |row| {
                 row.bg(theme.status_warning_soft)
             })

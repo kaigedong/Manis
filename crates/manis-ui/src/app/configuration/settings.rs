@@ -211,6 +211,8 @@ impl ManisApp {
             .min_h(px(54.0))
             .px(px(16.0))
             .py(px(11.0))
+            .rounded_t(px(13.0))
+            .when(!expanded, |row| row.rounded_b(px(13.0)))
             .hover(move |row| row.bg(theme.surface_low))
             .focus_visible(move |row| row.bg(theme.surface_low))
             .flex()

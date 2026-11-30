@@ -534,7 +534,12 @@ impl ManisApp {
             .h_auto()
             .px(if compact { px(12.0) } else { px(14.0) })
             .py(px(12.0))
-            // The card beneath owns the fill; the header stays a transparent hit area.
+            // The card beneath owns the fill; the header stays a transparent hit area,
+            // and its hover highlight follows the card's inner corner radius.
+            .rounded_t(Radius::Card.px() - px(1.0))
+            .when(!open, |button| {
+                button.rounded_b(Radius::Card.px() - px(1.0))
+            })
             .bg(gpui::rgba(0x0000_0000))
             .child(
                 div()

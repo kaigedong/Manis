@@ -147,7 +147,7 @@ impl ManisApp {
                 )))
             })
             .when(has_subscriptions, |panel| {
-                panel.child(self.imported_subscription_cards(theme, cx))
+                panel.child(self.imported_subscription_cards(theme, !has_single_nodes, cx))
             })
             .when(has_subscriptions && has_single_nodes, |panel| {
                 panel.child(settings_inset_divider(theme, 44.0))

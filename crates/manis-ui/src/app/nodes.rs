@@ -66,6 +66,7 @@ struct NodeWorkspaceView {
 struct WorkspaceNodeRowContext {
     row_id: String,
     source_id: String,
+    is_last: bool,
     view: NodeWorkspaceView,
 }
 

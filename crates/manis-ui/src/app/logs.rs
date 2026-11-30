@@ -364,59 +364,26 @@ impl ManisApp {
         let rows_ref = view.rows;
         let ui_logs = view.ui_logs;
         let selected_id = self.logs_state.selected;
+        let has_detail_drawer = selected_detail.is_some();
         let last_index = total.saturating_sub(1);
         let list = gpui::uniform_list(
             "logs-scroll",
             total,
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                let mut rendered = Vec::with_capacity(range.len());
-                for visible_idx in range {
-                    let is_last = visible_idx == last_index;
-                    match rows_ref[visible_idx] {
-                        LogRowRef::LiveKernel(idx) => {
-                            if let Some(entry) = this.kernel_logs.get(idx) {
-                                rendered.push(render_kernel_row(
-                                    entry,
-                                    visible_idx,
-                                    selected_id == Some(LogEntryId::Kernel(entry.sequence)),
-                                    is_last,
-                                    row_ctx,
-                                    cx,
-                                ));
-                            }
-                        }
-                        LogRowRef::LiveUi(idx) => {
-                            if let Some(entry) = ui_logs.get(idx) {
-                                rendered.push(render_ui_row(
-                                    entry,
-                                    visible_idx,
-                                    selected_id == Some(LogEntryId::Ui(entry.sequence)),
-                                    is_last,
-                                    row_ctx,
-                                    cx,
-                                ));
-                            }
-                        }
-                        LogRowRef::Paused(idx) => {
-                            if let Some(entry) = this
-                                .logs_state
-                                .paused
-                                .as_ref()
-                                .and_then(|snap| snap.entries.get(idx))
-                            {
-                                rendered.push(render_detail_row(
-                                    entry,
-                                    visible_idx,
-                                    selected_id == Some(entry.id()),
-                                    is_last,
-                                    row_ctx,
-                                    cx,
-                                ));
-                            }
-                        }
-                    }
-                }
-                rendered
+                range
+                    .filter_map(|visible_idx| {
+                        this.render_visible_log_row(
+                            rows_ref[visible_idx],
+                            &ui_logs,
+                            visible_idx,
+                            last_index,
+                            selected_id,
+                            has_detail_drawer,
+                            row_ctx,
+                            cx,
+                        )
+                    })
+                    .collect()
             }),
         )
         .flex_1()
@@ -450,6 +417,58 @@ impl ManisApp {
             .flex()
             .flex_col()
             .child(card)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_visible_log_row(
+        &self,
+        row_ref: LogRowRef,
+        ui_logs: &[UiLogEntry],
+        visible_idx: usize,
+        last_index: usize,
+        selected_id: Option<LogEntryId>,
+        has_detail_drawer: bool,
+        row_ctx: LogRowContext,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let is_last = visible_idx == last_index;
+        let corners = LogRowCorners::from_edges(
+            row_ctx.compact && visible_idx == 0,
+            is_last && !has_detail_drawer,
+        );
+        let base_flags = LogRowFlags {
+            selected: false,
+            last: is_last,
+            corners,
+        };
+        match row_ref {
+            LogRowRef::LiveKernel(idx) => self.kernel_logs.get(idx).map(|entry| {
+                let flags = LogRowFlags {
+                    selected: selected_id == Some(LogEntryId::Kernel(entry.sequence)),
+                    ..base_flags
+                };
+                render_kernel_row(entry, visible_idx, flags, row_ctx, cx)
+            }),
+            LogRowRef::LiveUi(idx) => ui_logs.get(idx).map(|entry| {
+                let flags = LogRowFlags {
+                    selected: selected_id == Some(LogEntryId::Ui(entry.sequence)),
+                    ..base_flags
+                };
+                render_ui_row(entry, visible_idx, flags, row_ctx, cx)
+            }),
+            LogRowRef::Paused(idx) => self
+                .logs_state
+                .paused
+                .as_ref()
+                .and_then(|snap| snap.entries.get(idx))
+                .map(|entry| {
+                    let flags = LogRowFlags {
+                        selected: selected_id == Some(entry.id()),
+                        ..base_flags
+                    };
+                    render_detail_row(entry, visible_idx, flags, row_ctx, cx)
+                }),
+        }
     }
 
     fn build_logs_view(
@@ -1070,6 +1089,7 @@ fn logs_table_header(language: Language, theme: Theme) -> Div {
         .h(px(32.0))
         .flex_shrink_0()
         .px(Space::Lg.px())
+        .rounded_t(Radius::Card.px() - px(1.0))
         .bg(theme.surface_low)
         .border_b_1()
         .border_color(theme.outline_subtle)
@@ -1107,27 +1127,57 @@ fn logs_empty_state(language: Language, no_logs_yet: bool, theme: Theme) -> Div 
     empty_state(title, detail, None, theme)
 }
 
+#[derive(Clone, Copy)]
+enum LogRowCorners {
+    None,
+    Top,
+    Bottom,
+    Both,
+}
+
+impl LogRowCorners {
+    const fn from_edges(top: bool, bottom: bool) -> Self {
+        match (top, bottom) {
+            (true, true) => Self::Both,
+            (true, false) => Self::Top,
+            (false, true) => Self::Bottom,
+            (false, false) => Self::None,
+        }
+    }
+
+    const fn round_top(self) -> bool {
+        matches!(self, Self::Top | Self::Both)
+    }
+
+    const fn round_bottom(self) -> bool {
+        matches!(self, Self::Bottom | Self::Both)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LogRowFlags {
+    selected: bool,
+    last: bool,
+    corners: LogRowCorners,
+}
+
 fn render_detail_row(
     entry: &LogEntryDetail,
     visible_idx: usize,
-    selected: bool,
-    last: bool,
+    flags: LogRowFlags,
     ctx: LogRowContext,
     cx: &mut gpui::Context<ManisApp>,
 ) -> gpui::Stateful<Div> {
     match entry {
-        LogEntryDetail::Kernel(kernel) => {
-            render_kernel_row(kernel, visible_idx, selected, last, ctx, cx)
-        }
-        LogEntryDetail::Ui(ui) => render_ui_row(ui, visible_idx, selected, last, ctx, cx),
+        LogEntryDetail::Kernel(kernel) => render_kernel_row(kernel, visible_idx, flags, ctx, cx),
+        LogEntryDetail::Ui(ui) => render_ui_row(ui, visible_idx, flags, ctx, cx),
     }
 }
 
 fn render_kernel_row(
     entry: &KernelLogEntry,
     visible_idx: usize,
-    selected: bool,
-    last: bool,
+    flags: LogRowFlags,
     ctx: LogRowContext,
     cx: &mut gpui::Context<ManisApp>,
 ) -> gpui::Stateful<Div> {
@@ -1149,8 +1199,7 @@ fn render_kernel_row(
         &entry.level,
         format_local_time(entry.timestamp_ms, ctx.offset_seconds),
         columns,
-        selected,
-        last,
+        flags,
         ctx.theme,
         cx,
     )
@@ -1159,8 +1208,7 @@ fn render_kernel_row(
 fn render_ui_row(
     entry: &UiLogEntry,
     visible_idx: usize,
-    selected: bool,
-    last: bool,
+    flags: LogRowFlags,
     ctx: LogRowContext,
     cx: &mut gpui::Context<ManisApp>,
 ) -> gpui::Stateful<Div> {
@@ -1188,8 +1236,7 @@ fn render_ui_row(
         &entry.level,
         format_local_time(entry.timestamp_ms, ctx.offset_seconds),
         columns,
-        selected,
-        last,
+        flags,
         ctx.theme,
         cx,
     )
@@ -1202,12 +1249,12 @@ fn log_row_shell(
     level: &str,
     timestamp: String,
     columns: Div,
-    selected: bool,
-    last: bool,
+    flags: LogRowFlags,
     theme: Theme,
     cx: &mut gpui::Context<ManisApp>,
 ) -> gpui::Stateful<Div> {
     let selected_bg = theme.surface_base.blend(theme.action_primary.opacity(0.08));
+    let inner_radius = Radius::Card.px() - px(1.0);
     div()
         .id(gpui::ElementId::Name(
             format!("log-row-{visible_idx}").into(),
@@ -1220,11 +1267,15 @@ fn log_row_shell(
         .items_center()
         .gap(Space::Md.px())
         .cursor_pointer()
-        .when(selected, |row| row.bg(selected_bg))
-        .when(!selected, |row| {
+        .when(flags.corners.round_top(), |row| row.rounded_t(inner_radius))
+        .when(flags.corners.round_bottom(), |row| {
+            row.rounded_b(inner_radius)
+        })
+        .when(flags.selected, |row| row.bg(selected_bg))
+        .when(!flags.selected, |row| {
             row.hover(move |style| style.bg(theme.surface_low))
         })
-        .when(!last, |row| {
+        .when(!flags.last, |row| {
             row.border_b_1().border_color(theme.outline_subtle)
         })
         .on_click(cx.listener(move |this, _, _, cx| {
