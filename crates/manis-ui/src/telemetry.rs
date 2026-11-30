@@ -25,6 +25,7 @@ const TELEMETRY_SUBDIR: &str = "telemetry";
 
 struct CollectorState {
     ledger: TrafficLedger,
+    billing_reset_day: Option<u8>,
     store: Option<TelemetryStore>,
     dirty_days: BTreeSet<u64>,
     archive_dirty: bool,
@@ -58,6 +59,7 @@ impl TrafficCollector {
         Self {
             state: Arc::new(Mutex::new(CollectorState {
                 ledger: TrafficLedger::default(),
+                billing_reset_day: None,
                 store: None,
                 dirty_days: BTreeSet::new(),
                 archive_dirty: false,
@@ -75,6 +77,7 @@ impl TrafficCollector {
         };
         let store = TelemetryStore::new(root);
         let settings = store.load_settings();
+        let billing_reset_day = settings.billing_reset_day.map(|day| day.clamp(1, 31));
         let mut ledger = TrafficLedger::new(settings.record_domains);
         ledger.load_hourly_buckets(store.load_hourly_buckets());
         ledger.load_daily_archive(store.load_archive());
@@ -93,6 +96,7 @@ impl TrafficCollector {
         Self {
             state: Arc::new(Mutex::new(CollectorState {
                 ledger,
+                billing_reset_day,
                 store: Some(store),
                 dirty_days: BTreeSet::new(),
                 archive_dirty: false,
@@ -188,17 +192,51 @@ impl TrafficCollector {
 
     /// Toggles root-domain recording and persists the preference.
     pub(crate) fn set_record_domains(&self, enabled: bool) {
-        let store = {
+        let (store, settings) = {
             let Ok(mut guard) = self.state.lock() else {
                 return;
             };
             guard.ledger.set_record_domains(enabled);
-            guard.store.clone()
+            (
+                guard.store.clone(),
+                TelemetrySettings {
+                    record_domains: enabled,
+                    billing_reset_day: guard.billing_reset_day,
+                },
+            )
         };
         if let Some(store) = store {
-            store.save_settings(TelemetrySettings {
-                record_domains: enabled,
-            });
+            store.save_settings(settings);
+        }
+    }
+
+    /// Configured monthly billing reset day (`1..=31`), if any.
+    #[must_use]
+    pub(crate) fn billing_reset_day(&self) -> Option<u8> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|guard| guard.billing_reset_day)
+    }
+
+    /// Sets or clears the monthly billing reset day (`1..=31`) and persists the preference.
+    pub(crate) fn set_billing_reset_day(&self, reset_day: Option<u8>) {
+        let normalized = reset_day.map(|day| day.clamp(1, 31));
+        let (store, settings) = {
+            let Ok(mut guard) = self.state.lock() else {
+                return;
+            };
+            guard.billing_reset_day = normalized;
+            (
+                guard.store.clone(),
+                TelemetrySettings {
+                    record_domains: guard.ledger.record_domains(),
+                    billing_reset_day: normalized,
+                },
+            )
+        };
+        if let Some(store) = store {
+            store.save_settings(settings);
         }
     }
 

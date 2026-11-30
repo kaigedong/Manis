@@ -82,6 +82,10 @@ pub enum TrafficTimeRange {
     Last24Hours,
     Last7Days,
     Last30Days,
+    /// Monthly billing cycle starting on `reset_day` (`1..=31`, clamped to shorter months).
+    BillingCycle {
+        reset_day: u8,
+    },
     All,
 }
 
@@ -878,6 +882,19 @@ impl TimeWindow {
                     end_slot: local_day,
                 }
             }
+            TrafficTimeRange::BillingCycle { reset_day } => {
+                let start_slot = billing_cycle_start_day(local_day, reset_day);
+                let start_local_secs = start_slot.saturating_mul(86_400);
+                let start_utc = u64::try_from(start_local_secs.saturating_sub(tz_offset_secs))
+                    .unwrap_or_default();
+                Self {
+                    hourly: false,
+                    start_utc_secs: Some(start_utc),
+                    end_utc_secs: now_secs,
+                    start_slot: Some(start_slot),
+                    end_slot: local_day,
+                }
+            }
             TrafficTimeRange::All => Self {
                 hourly: false,
                 start_utc_secs: None,
@@ -1282,6 +1299,75 @@ const fn is_fake_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Converts Unix epoch days (0 = 1970-01-01) to proleptic Gregorian `(year, month, day)`.
+#[must_use]
+pub const fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097).cast_unsigned();
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe.cast_signed() + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    #[allow(clippy::cast_possible_truncation)]
+    (year, m as u32, d as u32)
+}
+
+/// Converts proleptic Gregorian `(year, month, day)` to Unix epoch days (0 = 1970-01-01).
+#[must_use]
+pub const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400).cast_unsigned();
+    let m = month as u64;
+    let d = day as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe.cast_signed() - 719_468
+}
+
+/// Returns the number of calendar days in `(year, month)` (`month` in `1..=12`).
+#[must_use]
+pub const fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Computes the local Unix epoch day on which the active monthly billing cycle started.
+///
+/// `reset_day` is clamped into `1..=31`, and automatically clamps to the last day of shorter
+/// months (for example, `reset_day = 31` resets on Feb 28 in non-leap years and Feb 29 in leap
+/// years).
+#[must_use]
+pub fn billing_cycle_start_day(local_day: i64, reset_day: u8) -> i64 {
+    let target_day = u32::from(reset_day.clamp(1, 31));
+    let (year, month, day) = civil_from_days(local_day);
+    let this_month_reset = target_day.min(days_in_month(year, month));
+    if day >= this_month_reset {
+        days_from_civil(year, month, this_month_reset)
+    } else {
+        let (prev_year, prev_month) = if month == 1 {
+            (year - 1, 12)
+        } else {
+            (year, month - 1)
+        };
+        let prev_reset = target_day.min(days_in_month(prev_year, prev_month));
+        days_from_civil(prev_year, prev_month, prev_reset)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1526,5 +1612,71 @@ mod tests {
         );
         assert_eq!(extract_root_domain("198.18.0.1:443"), None);
         assert_eq!(extract_root_domain("[2001:db8::1]:443"), None);
+    }
+
+    #[test]
+    fn billing_cycle_handles_mid_month_year_wrap_and_february_clamping() {
+        // Round-trip sanity on epoch and leap day.
+        assert_eq!(civil_from_days(days_from_civil(1970, 1, 1)), (1970, 1, 1));
+        assert_eq!(civil_from_days(days_from_civil(2024, 2, 29)), (2024, 2, 29));
+        assert_eq!(
+            civil_from_days(days_from_civil(2026, 11, 30)),
+            (2026, 11, 30)
+        );
+
+        // On 2026-11-30 with reset day 15 -> cycle began 2026-11-15.
+        let nov_30 = days_from_civil(2026, 11, 30);
+        assert_eq!(
+            civil_from_days(billing_cycle_start_day(nov_30, 15)),
+            (2026, 11, 15)
+        );
+        // On 2026-01-10 with reset day 15 -> wraps to 2025-12-15.
+        let jan_10 = days_from_civil(2026, 1, 10);
+        assert_eq!(
+            civil_from_days(billing_cycle_start_day(jan_10, 15)),
+            (2025, 12, 15)
+        );
+        // On 2026-03-30 with reset day 31 -> clamps previous month to 2026-02-28.
+        let mar_30_2026 = days_from_civil(2026, 3, 30);
+        assert_eq!(
+            civil_from_days(billing_cycle_start_day(mar_30_2026, 31)),
+            (2026, 2, 28)
+        );
+        // On 2024-03-30 (leap year) with reset day 31 -> clamps previous month to 2024-02-29.
+        let mar_30_2024 = days_from_civil(2024, 3, 30);
+        assert_eq!(
+            civil_from_days(billing_cycle_start_day(mar_30_2024, 31)),
+            (2024, 2, 29)
+        );
+        // On 2026-02-28 with reset day 31 -> cycle resets today (2026-02-28).
+        let feb_28_2026 = days_from_civil(2026, 2, 28);
+        assert_eq!(
+            civil_from_days(billing_cycle_start_day(feb_28_2026, 31)),
+            (2026, 2, 28)
+        );
+
+        // Query filtering honors billing cycle start boundary.
+        let mut ledger = TrafficLedger::default();
+        let before_cycle_day = u64::try_from(days_from_civil(2026, 11, 14)).expect("day");
+        let in_cycle_day = u64::try_from(days_from_civil(2026, 11, 16)).expect("day");
+        let mut old_bucket = HourlyTrafficBucket::new(before_cycle_day * 24 + 12);
+        old_bucket.total_download = 9_000;
+        let mut current_bucket = HourlyTrafficBucket::new(in_cycle_day * 24 + 12);
+        current_bucket.total_download = 2_500;
+        ledger.load_hourly_buckets([old_bucket, current_bucket]);
+
+        let now_secs = u64::try_from(days_from_civil(2026, 11, 30)).expect("day") * SECS_PER_DAY
+            + 12 * SECS_PER_HOUR;
+        let report = ledger.query(&TrafficQuery {
+            range: TrafficTimeRange::BillingCycle { reset_day: 15 },
+            dimension: TrafficDimension::Node,
+            now_secs,
+            tz_offset_secs: 0,
+            selected_slot: None,
+            selected_key: None,
+        });
+        assert!(!report.hourly_granularity);
+        assert_eq!(report.total_download, 2_500);
+        assert_eq!(report.series.len(), 16); // Nov 15..=Nov 30
     }
 }

@@ -8,12 +8,31 @@ pub(crate) enum ControlRequest {
     Status,
     Policies,
     Connections(ConnectionsFilter),
+    Traffic(TrafficParams),
     Rules,
     Explain(ExplainParams),
     SelectPolicy(SelectPolicyParams),
     SetRoutingMode(SetRoutingModeParams),
     ConfigSummary,
     ValidateConfig(ValidateConfigParams),
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct TrafficParams {
+    #[serde(default)]
+    pub(crate) range: Option<String>,
+    #[serde(default)]
+    pub(crate) group_by: Option<String>,
+    #[serde(default)]
+    pub(crate) node: Option<String>,
+    #[serde(default)]
+    pub(crate) app: Option<String>,
+    #[serde(default)]
+    pub(crate) reset_day: Option<u8>,
+    #[serde(default)]
+    pub(crate) limit: Option<usize>,
+    #[serde(default)]
+    pub(crate) include_series: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
@@ -287,4 +306,73 @@ pub(crate) struct ValidateConfigData {
     pub(crate) rule_sources: usize,
     pub(crate) manual_rules: usize,
     pub(crate) local_rule_groups: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct TrafficData {
+    pub(crate) range: String,
+    pub(crate) group_by: String,
+    pub(crate) hourly_granularity: bool,
+    pub(crate) record_domains: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) billing_reset_day: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cycle_start_date: Option<String>,
+    pub(crate) totals: TrafficTotalsData,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) current_rate: Option<TrafficRateData>,
+    pub(crate) rankings: Vec<TrafficRankingRowData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cross_dimension: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cross_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) cross_breakdown: Vec<TrafficRankingRowData>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) series: Vec<TrafficSeriesPointData>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct TrafficTotalsData {
+    pub(crate) total_bytes: u64,
+    pub(crate) download_bytes: u64,
+    pub(crate) upload_bytes: u64,
+    pub(crate) proxy_bytes: u64,
+    pub(crate) proxy_download_bytes: u64,
+    pub(crate) proxy_upload_bytes: u64,
+    pub(crate) direct_bytes: u64,
+    pub(crate) direct_download_bytes: u64,
+    pub(crate) direct_upload_bytes: u64,
+    pub(crate) unattributed_bytes: u64,
+    pub(crate) attribution_bps: u16,
+    pub(crate) connections: u64,
+    pub(crate) rejected_connections: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct TrafficRateData {
+    pub(crate) upload_bps: u64,
+    pub(crate) download_bps: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct TrafficRankingRowData {
+    pub(crate) key: String,
+    pub(crate) total_bytes: u64,
+    pub(crate) download_bytes: u64,
+    pub(crate) upload_bytes: u64,
+    pub(crate) connections: u64,
+    pub(crate) share_bps: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct TrafficSeriesPointData {
+    pub(crate) slot_key: i64,
+    pub(crate) label: String,
+    pub(crate) total_bytes: u64,
+    pub(crate) download_bytes: u64,
+    pub(crate) upload_bytes: u64,
+    pub(crate) proxy_bytes: u64,
+    pub(crate) direct_bytes: u64,
+    pub(crate) unattributed_bytes: u64,
 }

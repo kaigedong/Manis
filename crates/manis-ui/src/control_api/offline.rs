@@ -10,8 +10,9 @@ use super::protocol::{
     ConfigSummaryData, ControlRequest, ControlResponse, LocalRuleGroupData, ManualRuleData,
     PoliciesData, PolicyCandidateData, PolicyGroupData, ProxyDnsEntryData, RedactedSingleNodeData,
     RedactedSubscriptionData, RemoteRuleSourceData, ResponseSource, RulesData, SelectPolicyData,
-    SetRoutingModeData, StatusData, ValidateConfigData,
+    SetRoutingModeData, StatusData, TrafficParams, ValidateConfigData,
 };
+use super::traffic::build_traffic_data;
 
 pub(crate) fn execute_offline(store_dir: &Path, request: &ControlRequest) -> ControlResponse {
     match request {
@@ -22,6 +23,7 @@ pub(crate) fn execute_offline(store_dir: &Path, request: &ControlRequest) -> Con
             "daemon_not_running",
             "live connections require the Manis desktop app to be running",
         ),
+        ControlRequest::Traffic(params) => offline_traffic(store_dir, params),
         ControlRequest::Rules => offline_rules(store_dir),
         ControlRequest::Explain(params) => offline_explain(store_dir, params),
         ControlRequest::SelectPolicy(params) => {
@@ -30,6 +32,14 @@ pub(crate) fn execute_offline(store_dir: &Path, request: &ControlRequest) -> Con
         ControlRequest::SetRoutingMode(params) => offline_set_routing_mode(store_dir, &params.mode),
         ControlRequest::ConfigSummary => offline_config_summary(store_dir),
         ControlRequest::ValidateConfig(params) => validate_config(&params.content),
+    }
+}
+
+fn offline_traffic(store_dir: &Path, params: &TrafficParams) -> ControlResponse {
+    let collector = crate::telemetry::TrafficCollector::open(Some(store_dir.to_path_buf()));
+    match build_traffic_data(&collector, params, false) {
+        Ok(data) => ControlResponse::ok(ResponseSource::OfflineStore, &data),
+        Err((code, message)) => ControlResponse::err(ResponseSource::OfflineStore, code, message),
     }
 }
 

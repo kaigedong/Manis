@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::control_api::{
     self, ConnectionsFilter, ControlRequest, ExplainParams, SelectPolicyParams,
-    SetRoutingModeParams, ValidateConfigParams,
+    SetRoutingModeParams, TrafficParams, ValidateConfigParams,
 };
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -183,6 +183,11 @@ fn parse_tool_request(name: &str, args: &Value) -> Result<ControlRequest, String
                 .map_err(|error| format!("invalid arguments for {name}: {error}"))?;
             Ok(ControlRequest::Connections(filter))
         }
+        "manis_get_traffic_stats" => {
+            let params: TrafficParams = serde_json::from_value(args.clone())
+                .map_err(|error| format!("invalid arguments for {name}: {error}"))?;
+            Ok(ControlRequest::Traffic(params))
+        }
         "manis_list_rules" => Ok(ControlRequest::Rules),
         "manis_explain_route" => {
             let params: ExplainParams = serde_json::from_value(args.clone())
@@ -253,6 +258,55 @@ fn tool_definitions() -> Value {
                     "process": { "type": "string", "description": "Case-insensitive substring match against process name or path" },
                     "policy": { "type": "string", "description": "Case-insensitive substring match against policy/exit chain" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum connections to return (default 50)" }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true
+            }
+        },
+        {
+            "name": "manis_get_traffic_stats",
+            "description": "Query time-bucketed traffic statistics (exact global totals, proxy/direct split, attribution coverage, time series, and rankings by exit node, app, rule, or root domain) with optional Node<->App cross-breakdown and billing-cycle windows. Works live or offline from persisted telemetry.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "range": {
+                        "type": "string",
+                        "enum": ["today", "24h", "7d", "30d", "cycle", "all"],
+                        "description": "Time window to aggregate (default '24h')"
+                    },
+                    "group_by": {
+                        "type": "string",
+                        "enum": ["node", "app", "rule", "domain"],
+                        "description": "Primary ranking dimension (default 'node', or 'app' when 'app' filter is set)"
+                    },
+                    "node": {
+                        "type": "string",
+                        "description": "Optional exit node name to return its app cross-breakdown"
+                    },
+                    "app": {
+                        "type": "string",
+                        "description": "Optional application name to return its exit-node cross-breakdown"
+                    },
+                    "reset_day": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 31,
+                        "description": "Optional monthly billing reset day override when range='cycle'"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "description": "Maximum ranking rows to return (default 20)"
+                    },
+                    "include_series": {
+                        "type": "boolean",
+                        "description": "Whether to include hourly/daily time-series buckets (default true)"
+                    }
                 },
                 "additionalProperties": false
             },
@@ -374,6 +428,44 @@ mod tests {
     use manis_core::{ManagedPolicyGroup, ManagedPolicyStrategy};
 
     #[cfg(not(windows))]
+    fn seed_sample_traffic(store: &Path) {
+        let collector = crate::telemetry::TrafficCollector::open(Some(store.to_path_buf()));
+        let now_ms = crate::telemetry::now_unix_secs() * 1_000;
+        let conn = |upload, download| manis_mihomo::Connection {
+            id: Some("conn-1".to_owned()),
+            metadata: manis_mihomo::ConnectionMetadata {
+                host: Some("api.github.com".to_owned()),
+                process: Some("Cursor".to_owned()),
+                ..manis_mihomo::ConnectionMetadata::default()
+            },
+            upload,
+            download,
+            start: None,
+            chains: vec!["HK-01".to_owned(), "Proxy".to_owned()],
+            provider_chains: Vec::new(),
+            rule: Some("DOMAIN-SUFFIX".to_owned()),
+            rule_payload: Some("github.com".to_owned()),
+        };
+        collector.ingest_mihomo_at(
+            now_ms,
+            &manis_mihomo::ConnectionsState {
+                download_total: 100,
+                upload_total: 50,
+                connections: vec![conn(50, 100)],
+            },
+        );
+        collector.ingest_mihomo_at(
+            now_ms + 1_000,
+            &manis_mihomo::ConnectionsState {
+                download_total: 4_100,
+                upload_total: 1_050,
+                connections: vec![conn(1_050, 4_100)],
+            },
+        );
+        collector.flush();
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn mcp_initialize_list_and_call_tools_end_to_end() {
         let store = std::env::temp_dir().join(format!("manis-mcp-test-{}", std::process::id()));
@@ -418,7 +510,23 @@ mod tests {
         let tools = list_json["result"]["tools"]
             .as_array()
             .expect("tools array");
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
+
+        // Seed persisted traffic telemetry and query via manis_get_traffic_stats
+        seed_sample_traffic(&store);
+
+        let traffic_reply = handle_jsonrpc_line(
+            Some(&store),
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"manis_get_traffic_stats","arguments":{"range":"24h","node":"HK-01","include_series":false}}}"#,
+        )
+        .expect("traffic reply");
+        let traffic_json: Value = serde_json::from_str(&traffic_reply).expect("parse traffic");
+        assert_eq!(traffic_json["result"]["isError"], false);
+        let traffic_text = traffic_json["result"]["content"][0]["text"]
+            .as_str()
+            .expect("traffic text");
+        assert!(traffic_text.contains("\"total_bytes\": 5000"));
+        assert!(traffic_text.contains("\"Cursor\""));
 
         // Call manis_select_policy + manis_status
         let select_reply = handle_jsonrpc_line(

@@ -21,12 +21,15 @@ const MAX_SHARD_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TelemetrySettings {
     pub record_domains: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_reset_day: Option<u8>,
 }
 
 impl Default for TelemetrySettings {
     fn default() -> Self {
         Self {
             record_domains: true,
+            billing_reset_day: None,
         }
     }
 }
@@ -401,10 +404,14 @@ mod tests {
         let store = TelemetryStore::new(dir.clone());
 
         assert!(store.load_settings().record_domains);
+        assert_eq!(store.load_settings().billing_reset_day, None);
         store.save_settings(TelemetrySettings {
             record_domains: false,
+            billing_reset_day: Some(15),
         });
-        assert!(!store.load_settings().record_domains);
+        let loaded_settings = store.load_settings();
+        assert!(!loaded_settings.record_domains);
+        assert_eq!(loaded_settings.billing_reset_day, Some(15));
 
         let day = 20_500_u64;
         let mut bucket = HourlyTrafficBucket::new(day * 24 + 5);

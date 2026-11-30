@@ -11,6 +11,7 @@ mod explain;
 mod offline;
 pub(crate) mod protocol;
 mod server;
+mod traffic;
 
 pub(crate) use explain::{ExplainContext, explain_route};
 pub(crate) use offline::{
@@ -21,9 +22,10 @@ pub(crate) use protocol::{
     ConnectionData, ConnectionsData, ConnectionsFilter, ControlRequest, ControlResponse,
     ExplainParams, PoliciesData, PolicyCandidateData, PolicyGroupData, RedactedSubscriptionData,
     ResponseSource, RulesData, SelectPolicyData, SelectPolicyParams, SetRoutingModeData,
-    SetRoutingModeParams, StatusData, ValidateConfigParams,
+    SetRoutingModeParams, StatusData, TrafficData, TrafficParams, ValidateConfigParams,
 };
 pub(crate) use server::install_in;
+pub(crate) use traffic::build_traffic_data;
 
 pub(crate) fn default_store_dir() -> Option<PathBuf> {
     crate::brand::data_dir()

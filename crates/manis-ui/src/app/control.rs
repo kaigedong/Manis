@@ -9,9 +9,9 @@ use crate::{
         ConnectionsFilter, ControlRequest, ControlResponse, ExplainContext, ExplainParams,
         PoliciesData, PolicyCandidateData, PolicyGroupData, RedactedSubscriptionData,
         ResponseSource, SelectPolicyData, SelectPolicyParams, SetRoutingModeData,
-        SetRoutingModeParams, StatusData, build_config_summary, build_rules_data, explain_route,
-        filter_connections, parse_routing_mode, redact_url_host, strategy_wire_name,
-        validate_config,
+        SetRoutingModeParams, StatusData, TrafficParams, build_config_summary, build_rules_data,
+        build_traffic_data, explain_route, filter_connections, parse_routing_mode, redact_url_host,
+        strategy_wire_name, validate_config,
     },
     mihomo::{self, ControllerState},
 };
@@ -29,12 +29,20 @@ impl ManisApp {
             ControlRequest::Status => self.control_status(),
             ControlRequest::Policies => self.control_policies(),
             ControlRequest::Connections(filter) => self.control_connections(&filter),
+            ControlRequest::Traffic(params) => self.control_traffic(&params),
             ControlRequest::Rules => self.control_rules(),
             ControlRequest::Explain(params) => self.control_explain(&params),
             ControlRequest::SelectPolicy(params) => self.control_select_policy(params, cx),
             ControlRequest::SetRoutingMode(params) => self.control_set_routing_mode(&params, cx),
             ControlRequest::ConfigSummary => self.control_config_summary(),
             ControlRequest::ValidateConfig(params) => validate_config(&params.content),
+        }
+    }
+
+    fn control_traffic(&self, params: &TrafficParams) -> ControlResponse {
+        match build_traffic_data(&self.traffic_collector, params, true) {
+            Ok(data) => ControlResponse::ok(ResponseSource::LiveDaemon, &data),
+            Err((code, message)) => ControlResponse::err(ResponseSource::LiveDaemon, code, message),
         }
     }
 

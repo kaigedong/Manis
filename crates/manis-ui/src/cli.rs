@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use crate::control_api::{
     self, ConnectionsData, ConnectionsFilter, ControlRequest, ControlResponse, ExplainParams,
     PoliciesData, ResponseSource, RulesData, SelectPolicyParams, SetRoutingModeParams, StatusData,
-    ValidateConfigParams, protocol,
+    TrafficData, TrafficParams, ValidateConfigParams, protocol,
 };
 use crate::mcp;
 
@@ -27,6 +27,7 @@ COMMANDS:
   status                                 Show runtime, version, proxy/routing mode, traffic
   policies                               List policy groups, current exits, and candidates
   connections                            List active live connections (requires running app)
+  traffic                                Show aggregated traffic statistics by node/app/rule/domain
   rules                                  List ordered manual rules, groups, and fallback
   explain <target>                       Trace rule -> policy group -> exit for host/IP
   select <group> <node>                  Switch a manual policy group's target node
@@ -50,7 +51,16 @@ CONNECTIONS OPTIONS:
   --host <substr>                        Filter by host or destination IP
   --process <substr>                     Filter by process name or path
   --policy <substr>                      Filter by policy or exit chain
-  --limit <n>                            Maximum rows to return (default 50, max 500)";
+  --limit <n>                            Maximum rows to return (default 50, max 500)
+
+TRAFFIC OPTIONS:
+  --range <today|24h|7d|30d|cycle|all>   Time window (default 24h)
+  --by <node|app|rule|domain>            Ranking dimension (default node)
+  --node <name>                          Show app breakdown for a specific exit node
+  --app <name>                           Show node breakdown for a specific app
+  --reset-day <1-31>                     Billing reset day override for --range cycle
+  --limit <n>                            Maximum ranking rows (default 20, max 200)
+  --no-series                            Omit time-series buckets from JSON output";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum CliAction {
@@ -131,6 +141,7 @@ fn parse_args(args: &[&str]) -> Result<CliAction, String> {
         "policies" => parse_simple_command(ControlRequest::Policies, rest),
         "rules" => parse_simple_command(ControlRequest::Rules, rest),
         "connections" => parse_connections_args(rest),
+        "traffic" => parse_traffic_args(rest),
         "explain" => parse_explain_args(rest),
         "select" => parse_select_args(rest),
         "routing-mode" => parse_routing_mode_args(rest),
@@ -213,6 +224,56 @@ fn parse_connections_args(args: &[&str]) -> Result<CliAction, String> {
     }
     Ok(CliAction::Control {
         request: ControlRequest::Connections(filter),
+        json,
+        store_dir,
+    })
+}
+
+fn parse_traffic_args(args: &[&str]) -> Result<CliAction, String> {
+    let mut params = TrafficParams::default();
+    let mut json = false;
+    let mut store_dir = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index] {
+            "--json" => json = true,
+            "--store-dir" => {
+                store_dir = Some(PathBuf::from(next_arg(args, &mut index, "--store-dir")?));
+            }
+            "--range" => {
+                params.range = Some(next_arg(args, &mut index, "--range")?.to_owned());
+            }
+            flag @ ("--by" | "--group-by") => {
+                params.group_by = Some(next_arg(args, &mut index, flag)?.to_owned());
+            }
+            "--node" => {
+                params.node = Some(next_arg(args, &mut index, "--node")?.to_owned());
+            }
+            "--app" => {
+                params.app = Some(next_arg(args, &mut index, "--app")?.to_owned());
+            }
+            "--reset-day" => {
+                let raw = next_arg(args, &mut index, "--reset-day")?;
+                let parsed = raw
+                    .parse::<u8>()
+                    .map_err(|_| format!("invalid --reset-day '{raw}'"))?;
+                params.reset_day = Some(parsed);
+            }
+            "--limit" => {
+                let raw = next_arg(args, &mut index, "--limit")?;
+                let parsed = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --limit '{raw}'"))?;
+                params.limit = Some(parsed);
+            }
+            "--no-series" => params.include_series = Some(false),
+            "-h" | "--help" => return Ok(CliAction::Help),
+            other => return Err(format!("unexpected argument '{other}' for traffic")),
+        }
+        index += 1;
+    }
+    Ok(CliAction::Control {
+        request: ControlRequest::Traffic(params),
         json,
         store_dir,
     })
@@ -411,6 +472,7 @@ fn print_human_response(request: &ControlRequest, response: &ControlResponse) {
         ControlRequest::Status => print_status(data, source_tag),
         ControlRequest::Policies => print_policies(data, source_tag),
         ControlRequest::Connections(_) => print_connections(data),
+        ControlRequest::Traffic(_) => print_traffic(data, source_tag),
         ControlRequest::Rules => print_rules(data, source_tag),
         ControlRequest::Explain(_) => print_explain(data, source_tag),
         ControlRequest::SelectPolicy(_)
@@ -532,6 +594,99 @@ fn print_explain(data: &serde_json::Value, source_tag: &str) {
     }
 }
 
+fn print_traffic(data: &serde_json::Value, source_tag: &str) {
+    let Ok(traffic) = serde_json::from_value::<TrafficData>(data.clone()) else {
+        return;
+    };
+    let cycle_suffix = match (
+        traffic.billing_reset_day,
+        traffic.cycle_start_date.as_deref(),
+    ) {
+        (Some(day), Some(start)) => format!(", cycle since {start} [reset day {day}]"),
+        _ => String::new(),
+    };
+    println!(
+        "Traffic ({source_tag}, range={}, by={}{cycle_suffix})",
+        traffic.range, traffic.group_by
+    );
+    println!(
+        "  total:        {} (↓ {} · ↑ {})",
+        format_cli_bytes(traffic.totals.total_bytes),
+        format_cli_bytes(traffic.totals.download_bytes),
+        format_cli_bytes(traffic.totals.upload_bytes),
+    );
+    println!(
+        "  split:        proxy={} · direct={} · unattributed={} ({} attributed)",
+        format_cli_bytes(traffic.totals.proxy_bytes),
+        format_cli_bytes(traffic.totals.direct_bytes),
+        format_cli_bytes(traffic.totals.unattributed_bytes),
+        format_cli_bps_percent(traffic.totals.attribution_bps),
+    );
+    if let Some(rate) = traffic.current_rate {
+        println!(
+            "  live rate:    ↓ {}/s · ↑ {}/s",
+            format_cli_bytes(rate.download_bps),
+            format_cli_bytes(rate.upload_bps),
+        );
+    }
+    if traffic.rankings.is_empty() {
+        println!("  rankings:     (none)");
+    } else {
+        println!("  rankings ({}):", traffic.group_by);
+        for (idx, row) in traffic.rankings.iter().enumerate() {
+            println!(
+                "    {:>2}. {:<28} {:>10}  (↓ {:>9} · ↑ {:>9})  {}",
+                idx + 1,
+                row.key,
+                format_cli_bytes(row.total_bytes),
+                format_cli_bytes(row.download_bytes),
+                format_cli_bytes(row.upload_bytes),
+                format_cli_bps_percent(row.share_bps),
+            );
+        }
+    }
+    if let (Some(target), Some(dim)) = (
+        traffic.cross_target.as_deref(),
+        traffic.cross_dimension.as_deref(),
+    ) {
+        println!("  breakdown for {target} by {dim}:");
+        if traffic.cross_breakdown.is_empty() {
+            println!("    (none)");
+        } else {
+            for (idx, row) in traffic.cross_breakdown.iter().enumerate() {
+                println!(
+                    "    {:>2}. {:<28} {:>10}  (↓ {:>9} · ↑ {:>9})  {}",
+                    idx + 1,
+                    row.key,
+                    format_cli_bytes(row.total_bytes),
+                    format_cli_bytes(row.download_bytes),
+                    format_cli_bytes(row.upload_bytes),
+                    format_cli_bps_percent(row.share_bps),
+                );
+            }
+        }
+    }
+}
+
+fn format_cli_bytes(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    if bytes >= GIB {
+        format!("{}.{:02} GiB", bytes / GIB, (bytes % GIB) * 100 / GIB)
+    } else if bytes >= MIB {
+        format!("{}.{} MiB", bytes / MIB, (bytes % MIB) * 10 / MIB)
+    } else if bytes >= KIB {
+        format!("{}.{} KiB", bytes / KIB, (bytes % KIB) * 10 / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_cli_bps_percent(bps: u16) -> String {
+    format!("{}.{}%", bps / 100, (bps % 100) / 10)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,6 +749,36 @@ mod tests {
             parse_args(&["mcp", "--store-dir", "/tmp/manis-test"]),
             Ok(CliAction::Mcp {
                 store_dir: Some(PathBuf::from("/tmp/manis-test")),
+            })
+        );
+        assert_eq!(
+            parse_args(&[
+                "traffic",
+                "--range",
+                "cycle",
+                "--by",
+                "node",
+                "--node",
+                "HK-01",
+                "--reset-day",
+                "15",
+                "--limit",
+                "10",
+                "--no-series",
+                "--json"
+            ]),
+            Ok(CliAction::Control {
+                request: ControlRequest::Traffic(TrafficParams {
+                    range: Some("cycle".to_owned()),
+                    group_by: Some("node".to_owned()),
+                    node: Some("HK-01".to_owned()),
+                    app: None,
+                    reset_day: Some(15),
+                    limit: Some(10),
+                    include_series: Some(false),
+                }),
+                json: true,
+                store_dir: None,
             })
         );
         assert!(parse_args(&["explain"]).is_err());

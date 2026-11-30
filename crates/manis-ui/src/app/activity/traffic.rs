@@ -9,7 +9,8 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
 use manis_core::{
     OTHER_DOMAIN_KEY, TrafficDimension, TrafficQuery, TrafficRankingRow, TrafficReport,
-    TrafficSeriesPoint, TrafficTimeRange, WindowSizeClass,
+    TrafficSeriesPoint, TrafficTimeRange, WindowSizeClass, billing_cycle_start_day,
+    civil_from_days,
 };
 
 use super::ActivityWorkspaceTab;
@@ -52,8 +53,25 @@ impl ManisApp {
         let language = self.language();
         let now_secs = now_unix_secs();
         let tz_offset_secs = i64::from(local_utc_offset_seconds());
+        let billing_reset_day = self.traffic_collector.billing_reset_day().unwrap_or(1);
+        let active_range = match self.traffic_state.range {
+            TrafficTimeRange::BillingCycle { .. } => TrafficTimeRange::BillingCycle {
+                reset_day: billing_reset_day,
+            },
+            other => other,
+        };
+        let billing_cycle_info = match active_range {
+            TrafficTimeRange::BillingCycle { reset_day } => {
+                let local_day = i64::try_from(now_secs)
+                    .unwrap_or(i64::MAX)
+                    .saturating_add(tz_offset_secs)
+                    .div_euclid(86_400);
+                Some((reset_day, billing_cycle_start_day(local_day, reset_day)))
+            }
+            _ => None,
+        };
         let query = TrafficQuery {
-            range: self.traffic_state.range,
+            range: active_range,
             dimension: self.traffic_state.dimension,
             now_secs,
             tz_offset_secs,
@@ -77,7 +95,14 @@ impl ManisApp {
             .flex()
             .flex_col()
             .bg(theme.surface_base)
-            .child(self.traffic_toolbar(compact, record_domains, language, theme, cx))
+            .child(self.traffic_toolbar(
+                compact,
+                record_domains,
+                billing_reset_day,
+                language,
+                theme,
+                cx,
+            ))
             .child(
                 div()
                     .id("traffic-stats-scroll")
@@ -95,7 +120,14 @@ impl ManisApp {
                             .child(traffic_kpi_strip(
                                 &report, rate_bps, compact, language, theme,
                             ))
-                            .child(self.traffic_trend_card(&report, compact, language, theme, cx))
+                            .child(self.traffic_trend_card(
+                                &report,
+                                billing_cycle_info,
+                                compact,
+                                language,
+                                theme,
+                                cx,
+                            ))
                             .child(self.traffic_rankings_card(
                                 &report,
                                 record_domains,
@@ -108,10 +140,12 @@ impl ManisApp {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn traffic_toolbar(
         &self,
         compact: bool,
         record_domains: bool,
+        billing_reset_day: u8,
         language: Language,
         theme: Theme,
         cx: &mut gpui::Context<Self>,
@@ -122,7 +156,7 @@ impl ManisApp {
             Space::Xl.px()
         };
         let view_tabs = self.activity_view_tabs(language, theme, cx);
-        let range_tabs = self.traffic_range_bar(language, theme, cx);
+        let range_tabs = self.traffic_range_bar(billing_reset_day, language, theme, cx);
         let domain_toggle = traffic_domain_toggle(record_domains, language, theme, cx);
         let clear_button = self.traffic_clear_button(language, cx);
 
@@ -201,11 +235,15 @@ impl ManisApp {
 
     fn traffic_range_bar(
         &self,
+        billing_reset_day: u8,
         language: Language,
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
         let active = self.traffic_state.range;
+        let cycle_range = TrafficTimeRange::BillingCycle {
+            reset_day: billing_reset_day,
+        };
         let ranges = [
             (
                 "traffic-range-today",
@@ -240,6 +278,14 @@ impl ManisApp {
                 },
             ),
             (
+                "traffic-range-cycle",
+                cycle_range,
+                match language {
+                    Language::SimplifiedChinese => "账期",
+                    Language::English => "Cycle",
+                },
+            ),
+            (
                 "traffic-range-all",
                 TrafficTimeRange::All,
                 match language {
@@ -251,11 +297,23 @@ impl ManisApp {
 
         let mut bar = segmented_shell(theme);
         for (id, range, label) in ranges {
-            let selected = active == range;
+            let selected = match (active, range) {
+                (TrafficTimeRange::BillingCycle { .. }, TrafficTimeRange::BillingCycle { .. }) => {
+                    true
+                }
+                _ => active == range,
+            };
             bar = bar.child(
                 segmented_item(id, label, selected, theme).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        if this.traffic_state.range != range {
+                        let already_selected = matches!(
+                            (this.traffic_state.range, range),
+                            (
+                                TrafficTimeRange::BillingCycle { .. },
+                                TrafficTimeRange::BillingCycle { .. }
+                            )
+                        ) || this.traffic_state.range == range;
+                        if !already_selected {
                             this.traffic_state.range = range;
                             this.traffic_state.reset_selection();
                             cx.notify();
@@ -306,6 +364,7 @@ impl ManisApp {
     fn traffic_trend_card(
         &self,
         report: &TrafficReport,
+        billing_cycle_info: Option<(u8, i64)>,
         compact: bool,
         language: Language,
         theme: Theme,
@@ -364,6 +423,7 @@ impl ManisApp {
             .gap(Space::Md.px())
             .child(Self::traffic_trend_header(
                 report.hourly_granularity,
+                billing_cycle_info,
                 selected_slot,
                 language,
                 theme,
@@ -374,16 +434,19 @@ impl ManisApp {
 
     fn traffic_trend_header(
         hourly_granularity: bool,
+        billing_cycle_info: Option<(u8, i64)>,
         selected_slot: Option<i64>,
         language: Language,
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let title = match (language, hourly_granularity) {
-            (Language::SimplifiedChinese, true) => "按小时流量趋势",
-            (Language::SimplifiedChinese, false) => "按天流量趋势",
-            (Language::English, true) => "Hourly Traffic Trend",
-            (Language::English, false) => "Daily Traffic Trend",
+        let title = match (language, hourly_granularity, billing_cycle_info.is_some()) {
+            (Language::SimplifiedChinese, _, true) => "本账期每日流量",
+            (Language::English, _, true) => "Billing Cycle Daily Traffic",
+            (Language::SimplifiedChinese, true, false) => "按小时流量趋势",
+            (Language::SimplifiedChinese, false, false) => "按天流量趋势",
+            (Language::English, true, false) => "Hourly Traffic Trend",
+            (Language::English, false, false) => "Daily Traffic Trend",
         };
         let proxy_label = match language {
             Language::SimplifiedChinese => "代理",
@@ -393,6 +456,25 @@ impl ManisApp {
             Language::SimplifiedChinese => "直连",
             Language::English => "Direct",
         };
+        let mut header_left = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(Space::Sm.px())
+            .child(
+                div()
+                    .text_size(TextRole::Label.size())
+                    .line_height(TextRole::Label.line_height())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_primary)
+                    .child(title),
+            );
+        if let Some((reset_day, start_day)) = billing_cycle_info {
+            header_left = header_left.child(Self::billing_cycle_stepper(
+                reset_day, start_day, language, theme, cx,
+            ));
+        }
+
         let mut header_right = div().flex().items_center().gap(px(12.0));
         if let Some(slot) = selected_slot {
             let slot_text = format_slot_title(slot, hourly_granularity);
@@ -429,15 +511,75 @@ impl ManisApp {
             .items_center()
             .justify_between()
             .gap(Space::Sm.px())
+            .child(header_left)
+            .child(header_right)
+    }
+
+    fn billing_cycle_stepper(
+        reset_day: u8,
+        start_day: i64,
+        language: Language,
+        theme: Theme,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let (_, start_month, start_dom) = civil_from_days(start_day);
+        let prev_day = if reset_day <= 1 { 31 } else { reset_day - 1 };
+        let next_day = if reset_day >= 31 { 1 } else { reset_day + 1 };
+        let label = match language {
+            Language::SimplifiedChinese => {
+                format!("每月 {reset_day} 日重置 · {start_month:02}-{start_dom:02} 起")
+            }
+            Language::English => {
+                format!("Resets day {reset_day} · since {start_month:02}-{start_dom:02}")
+            }
+        };
+        let step_btn = |id: &'static str, symbol: &'static str, target_day: u8| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .w(px(20.0))
+                .h(px(20.0))
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_secondary)
+                .cursor_pointer()
+                .hover(move |style| style.bg(theme.surface_high).text_color(theme.text_primary))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.traffic_collector
+                        .set_billing_reset_day(Some(target_day));
+                    this.traffic_state.range = TrafficTimeRange::BillingCycle {
+                        reset_day: target_day,
+                    };
+                    this.traffic_state.reset_selection();
+                    cx.notify();
+                }))
+                .child(symbol)
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .px(px(4.0))
+            .py(px(2.0))
+            .rounded(Radius::Control.px())
+            .bg(theme.surface_low)
+            .border_1()
+            .border_color(theme.outline_subtle)
+            .child(step_btn("traffic-cycle-day-dec", "−", prev_day))
             .child(
                 div()
-                    .text_size(TextRole::Label.size())
-                    .line_height(TextRole::Label.line_height())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_primary)
-                    .child(title),
+                    .px(px(4.0))
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .text_color(theme.text_secondary)
+                    .child(label),
             )
-            .child(header_right)
+            .child(step_btn("traffic-cycle-day-inc", "+", next_day))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1485,22 +1627,6 @@ fn format_slot_tooltip(point: &TrafficSeriesPoint, hourly: bool, language: Langu
     }
 }
 
-/// Howard Hinnant's civil-from-days algorithm converting Unix epoch days to `(year, month, day)`.
-const fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
-    let z = days_since_epoch + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097).cast_unsigned();
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe.cast_signed() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    #[allow(clippy::cast_possible_truncation)]
-    (year, m as u32, d as u32)
-}
-
 #[cfg(test)]
 mod tests {
     use manis_mihomo::{Connection, ConnectionMetadata, ConnectionsState};
@@ -1530,13 +1656,6 @@ mod tests {
             rule: Some("DOMAIN-SUFFIX".to_owned()),
             rule_payload: Some("github.com".to_owned()),
         }
-    }
-
-    #[test]
-    fn civil_date_conversion_handles_leap_days_and_epoch() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
-        assert_eq!(civil_from_days(20_787), (2026, 11, 30));
     }
 
     #[gpui::test]
@@ -1608,6 +1727,21 @@ mod tests {
         cx.simulate_click(domain_toggle.center(), gpui::Modifiers::none());
         app.read_with(cx, |app, _| {
             assert!(!app.traffic_collector.record_domains());
+        });
+
+        let cycle_tab = cx
+            .debug_bounds("traffic-range-cycle")
+            .expect("billing cycle tab");
+        cx.simulate_click(cycle_tab.center(), gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let inc_day = cx
+            .debug_bounds("traffic-cycle-day-inc")
+            .expect("billing reset day increment button");
+        cx.simulate_click(inc_day.center(), gpui::Modifiers::none());
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.traffic_collector.billing_reset_day(), Some(2));
         });
 
         let clear = cx
