@@ -927,10 +927,7 @@ impl ManisApp {
             }
             PrimaryWorkspace::Logs => (
                 language.message(Message::Logs).to_owned(),
-                language.count(
-                    super::CountNoun::Log,
-                    self.kernel_logs.len() + crate::diagnostics::ui_log_count(),
-                ),
+                language.count(super::CountNoun::Log, self.visible_logs_count()),
             ),
             PrimaryWorkspace::Configuration => (
                 language.message(Message::Settings).to_owned(),

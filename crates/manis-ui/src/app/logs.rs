@@ -1,5 +1,9 @@
+mod detail;
+mod parser;
+
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{ClipboardItem, Div, FontWeight, ParentElement, Rgba, Styled, div, prelude::*, px};
 use gpui_component::{
@@ -9,19 +13,192 @@ use gpui_component::{
 use manis_core::WindowSizeClass;
 use manis_profile::{MANIS_EXIT_IP_PROBE_GROUP_NAME, MANIS_GLOBAL_GROUP_NAME};
 
-use super::ManisApp;
+use super::{
+    ManisApp,
+    activity::{format_rule_kind, humanize_process_name},
+};
 use crate::{
-    components::{
-        ActionRole, StatusTone, action_button, card_surface, empty_state, status_badge,
-        style_action_button,
-    },
+    components::{ActionRole, action_button, card_surface, empty_state, style_action_button},
     diagnostics::{UiLogEntry, recent_ui_logs},
     localization::{Language, Message, copy},
     mihomo::KernelLogEntry,
     theme::{ControlSize, MONO_FAMILY, Radius, Space, TextRole, Theme},
 };
+use detail::log_detail_drawer;
+use parser::{ParsedTrafficLog, parse_mihomo_traffic_log};
+
+/// Persistent UI state for the Logs workspace: source filter, pause snapshot, clear watermarks,
+/// and the currently inspected entry.
+#[derive(Default)]
+pub(super) struct LogsWorkspaceState {
+    source_filter: LogSourceFilter,
+    paused: Option<PausedLogSnapshot>,
+    cleared_kernel_seq: u64,
+    cleared_ui_seq: u64,
+    pub(super) selected: Option<LogEntryId>,
+}
+
+/// Identifies a single kernel or application log entry across live updates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LogEntryId {
+    Kernel(u64),
+    Ui(u64),
+}
+
+/// Filters the merged log stream by origin.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum LogSourceFilter {
+    #[default]
+    All,
+    Kernel,
+    App,
+}
+
+impl LogSourceFilter {
+    const ALL: [Self; 3] = [Self::All, Self::Kernel, Self::App];
+
+    const fn slot(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Kernel => "kernel",
+            Self::App => "app",
+        }
+    }
+
+    const fn label(self, language: Language) -> &'static str {
+        match (language, self) {
+            (Language::SimplifiedChinese, Self::All) => "全部",
+            (Language::SimplifiedChinese, Self::Kernel) => "内核",
+            (Language::SimplifiedChinese, Self::App) => "应用",
+            (Language::English, Self::All) => "All",
+            (Language::English, Self::Kernel) => "Kernel",
+            (Language::English, Self::App) => "App",
+        }
+    }
+
+    const fn accepts_kernel(self) -> bool {
+        matches!(self, Self::All | Self::Kernel)
+    }
+
+    const fn accepts_ui(self) -> bool {
+        matches!(self, Self::All | Self::App)
+    }
+}
+
+/// Owned log entry used for pause snapshots and the inline inspection drawer.
+#[derive(Clone)]
+pub(super) enum LogEntryDetail {
+    Kernel(KernelLogEntry),
+    Ui(UiLogEntry),
+}
+
+impl LogEntryDetail {
+    const fn id(&self) -> LogEntryId {
+        match self {
+            Self::Kernel(entry) => LogEntryId::Kernel(entry.sequence),
+            Self::Ui(entry) => LogEntryId::Ui(entry.sequence),
+        }
+    }
+
+    pub(super) const fn is_kernel(&self) -> bool {
+        matches!(self, Self::Kernel(_))
+    }
+
+    pub(super) fn level(&self) -> &str {
+        match self {
+            Self::Kernel(entry) => &entry.level,
+            Self::Ui(entry) => &entry.level,
+        }
+    }
+
+    pub(super) const fn timestamp_ms(&self) -> u128 {
+        match self {
+            Self::Kernel(entry) => entry.timestamp_ms,
+            Self::Ui(entry) => entry.timestamp_ms,
+        }
+    }
+
+    pub(super) fn copy_line(&self, language: Language, offset_seconds: i32) -> String {
+        let time = format_local_time(self.timestamp_ms(), offset_seconds);
+        let level = self.level().to_uppercase();
+        match self {
+            Self::Kernel(entry) => {
+                format!(
+                    "{time} {level} {}",
+                    display_log_text(&entry.payload, language)
+                )
+            }
+            Self::Ui(entry) => match entry.detail.as_deref() {
+                Some(detail) if !detail.is_empty() => format!(
+                    "{time} {level} {} · {}",
+                    display_log_text(&entry.event, language),
+                    display_log_text(detail, language),
+                ),
+                _ => format!(
+                    "{time} {level} {}",
+                    display_log_text(&entry.event, language)
+                ),
+            },
+        }
+    }
+}
+
+struct PausedLogSnapshot {
+    entries: Vec<LogEntryDetail>,
+    latest_kernel_seq: u64,
+    latest_ui_seq: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LogRowRef {
+    LiveKernel(usize),
+    LiveUi(usize),
+    Paused(usize),
+}
+
+#[derive(Clone, Copy, Default)]
+struct LogSeverityCounts {
+    errors: usize,
+    warnings: usize,
+}
+
+struct LogsViewModel {
+    rows: Vec<LogRowRef>,
+    ui_logs: Rc<Vec<UiLogEntry>>,
+    counts: LogSeverityCounts,
+    pending_while_paused: u64,
+    has_any_entries: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LogRowContext {
+    compact: bool,
+    language: Language,
+    offset_seconds: i32,
+    theme: Theme,
+}
 
 impl ManisApp {
+    /// Count of non-cleared log entries shown in the workspace header subtitle.
+    pub(super) fn visible_logs_count(&self) -> usize {
+        if let Some(snapshot) = self.logs_state.paused.as_ref() {
+            return snapshot.entries.len();
+        }
+        if self.logs_state.cleared_kernel_seq == 0 && self.logs_state.cleared_ui_seq == 0 {
+            return self.kernel_logs.len() + crate::diagnostics::ui_log_count();
+        }
+        let kernel = self
+            .kernel_logs
+            .iter()
+            .filter(|entry| entry.sequence > self.logs_state.cleared_kernel_seq)
+            .count();
+        let ui = recent_ui_logs()
+            .into_iter()
+            .filter(|entry| entry.sequence > self.logs_state.cleared_ui_seq)
+            .count();
+        kernel + ui
+    }
+
     pub(super) fn logs_workspace(
         &self,
         theme: Theme,
@@ -29,28 +206,96 @@ impl ManisApp {
         cx: &mut gpui::Context<Self>,
     ) -> Div {
         let compact = size_class == WindowSizeClass::Compact;
+        let pad_x = if compact {
+            Space::Lg.px()
+        } else {
+            Space::Xl.px()
+        };
         let query = logs_search_query(self, cx);
         let normalized_query = query.to_lowercase();
-        let filter = log_level_filter();
+        let level_filter = log_level_filter();
+        let source_filter = self.logs_state.source_filter;
         let language = self.language();
-        let unfiltered = normalized_query.is_empty() && filter == LogLevelFilter::All;
-        let rows = if unfiltered {
-            self.logs_rows_unfiltered(language, theme, cx)
-        } else {
-            let logs = recent_ui_logs()
-                .into_iter()
-                .filter(|entry| ui_log_matches(entry, &normalized_query, filter, language))
-                .collect::<Vec<_>>();
-            let kernel_indices = self
-                .kernel_logs
-                .iter()
-                .enumerate()
-                .rev()
-                .filter(|(_, entry)| kernel_log_matches(entry, &normalized_query, filter, language))
-                .map(|(index, _)| index)
-                .collect::<Vec<_>>();
-            Self::logs_rows_filtered(logs, kernel_indices, query.is_empty(), language, theme, cx)
-        };
+        let offset_seconds = local_utc_offset_seconds();
+        let view = self.build_logs_view(&normalized_query, level_filter, source_filter, language);
+        let selected_detail = self
+            .logs_state
+            .selected
+            .and_then(|id| self.resolve_log_detail(id, &view.ui_logs));
+
+        let toolbar = self.logs_toolbar(
+            compact,
+            pad_x,
+            source_filter,
+            level_filter,
+            view.counts,
+            view.pending_while_paused,
+            language,
+            theme,
+            cx,
+        );
+        let body = self.logs_table_body(
+            view,
+            selected_detail,
+            !normalized_query.is_empty()
+                || level_filter != LogLevelFilter::All
+                || source_filter != LogSourceFilter::All,
+            pad_x,
+            LogRowContext {
+                compact,
+                language,
+                offset_seconds,
+                theme,
+            },
+            cx,
+        );
+
+        div()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(theme.surface_base)
+            .child(toolbar)
+            .child(body)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn logs_toolbar(
+        &self,
+        compact: bool,
+        pad_x: gpui::Pixels,
+        source_filter: LogSourceFilter,
+        level_filter: LogLevelFilter,
+        counts: LogSeverityCounts,
+        pending_while_paused: u64,
+        language: Language,
+        theme: Theme,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let paused = self.logs_state.paused.is_some();
+        let pause_action = pause_resume_button(paused, pending_while_paused, language, theme, cx);
+        let clear_action = action_button(
+            "clear-logs",
+            match language {
+                Language::SimplifiedChinese => "清空",
+                Language::English => "Clear",
+            },
+            ActionRole::Secondary,
+            ControlSize::Compact,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.clear_logs_view(cx)));
+
+        let copy_tooltip = format!("{} · {}", logs_copy_label(language), logs_summary(language));
+        let copy_action = style_action_button(
+            Button::new("copy-logs").icon(IconName::Copy),
+            ActionRole::Secondary,
+            ControlSize::Icon,
+        )
+        .accessibility_label(logs_copy_label(language))
+        .tooltip(copy_tooltip)
+        .on_click(cx.listener(|this, _, _, cx| this.copy_logs_to_clipboard(cx)));
 
         let refresh_action = action_button(
             "refresh-logs",
@@ -61,86 +306,455 @@ impl ManisApp {
         .icon(IconName::RefreshCw)
         .accessibility_label(language.localized(copy::logs::REFRESH_LOG_DATA))
         .on_click(cx.listener(|this, _, _, cx| this.connect_mihomo(cx)));
-        let copy_action = style_action_button(
-            Button::new("copy-logs").icon(IconName::Copy),
-            ActionRole::Secondary,
-            ControlSize::Icon,
-        )
-        .accessibility_label(logs_copy_label(language))
-        .on_click(cx.listener(|this, _, _, cx| this.copy_logs_to_clipboard(cx)));
-        let header = div()
+
+        div()
             .flex_shrink_0()
-            .px(if compact {
-                Space::Lg.px()
-            } else {
-                Space::Xl.px()
-            })
-            .py(Space::Md.px())
+            .px(pad_x)
+            .pt(Space::Md.px())
+            .pb(px(10.0))
             .flex()
             .flex_wrap()
             .items_center()
             .gap(Space::Sm.px())
+            .child(log_source_segments(source_filter, language, theme, cx))
             .when_some(self.inputs.logs_search.clone(), |header, input| {
                 header.child(
                     div()
                         .flex_1()
-                        .min_w(px(180.0))
+                        .min_w(px(160.0))
                         .when(compact, gpui::Styled::w_full)
                         .child(input),
                 )
             })
-            .child(log_level_segments(filter, language, theme, cx))
-            .child(div().flex_shrink_0().child(status_badge(
-                logs_summary(language),
-                StatusTone::Neutral,
+            .child(log_level_segments(
+                level_filter,
+                counts,
+                language,
                 theme,
-            )))
+                cx,
+            ))
+            .child(pause_action)
+            .child(clear_action)
             .child(copy_action)
-            .child(refresh_action);
+            .child(refresh_action)
+    }
+
+    fn logs_table_body(
+        &self,
+        view: LogsViewModel,
+        selected_detail: Option<LogEntryDetail>,
+        filtered: bool,
+        pad_x: gpui::Pixels,
+        row_ctx: LogRowContext,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let total = view.rows.len();
+        if total == 0 {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .px(pad_x)
+                .pb(Space::Lg.px())
+                .child(logs_empty_state(
+                    row_ctx.language,
+                    !filtered && !view.has_any_entries,
+                    row_ctx.theme,
+                ));
+        }
+        let rows_ref = view.rows;
+        let ui_logs = view.ui_logs;
+        let selected_id = self.logs_state.selected;
+        let last_index = total.saturating_sub(1);
+        let list = gpui::uniform_list(
+            "logs-scroll",
+            total,
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                let mut rendered = Vec::with_capacity(range.len());
+                for visible_idx in range {
+                    let is_last = visible_idx == last_index;
+                    match rows_ref[visible_idx] {
+                        LogRowRef::LiveKernel(idx) => {
+                            if let Some(entry) = this.kernel_logs.get(idx) {
+                                rendered.push(render_kernel_row(
+                                    entry,
+                                    visible_idx,
+                                    selected_id == Some(LogEntryId::Kernel(entry.sequence)),
+                                    is_last,
+                                    row_ctx,
+                                    cx,
+                                ));
+                            }
+                        }
+                        LogRowRef::LiveUi(idx) => {
+                            if let Some(entry) = ui_logs.get(idx) {
+                                rendered.push(render_ui_row(
+                                    entry,
+                                    visible_idx,
+                                    selected_id == Some(LogEntryId::Ui(entry.sequence)),
+                                    is_last,
+                                    row_ctx,
+                                    cx,
+                                ));
+                            }
+                        }
+                        LogRowRef::Paused(idx) => {
+                            if let Some(entry) = this
+                                .logs_state
+                                .paused
+                                .as_ref()
+                                .and_then(|snap| snap.entries.get(idx))
+                            {
+                                rendered.push(render_detail_row(
+                                    entry,
+                                    visible_idx,
+                                    selected_id == Some(entry.id()),
+                                    is_last,
+                                    row_ctx,
+                                    cx,
+                                ));
+                            }
+                        }
+                    }
+                }
+                rendered
+            }),
+        )
+        .flex_1()
+        .w_full();
+
+        let card = card_surface(row_ctx.theme)
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .when(!row_ctx.compact, |card| {
+                card.child(logs_table_header(row_ctx.language, row_ctx.theme))
+            })
+            .child(list)
+            .when_some(selected_detail, |card, detail| {
+                card.child(log_detail_drawer(
+                    &detail,
+                    row_ctx.offset_seconds,
+                    row_ctx.language,
+                    row_ctx.theme,
+                    cx,
+                ))
+            });
 
         div()
             .flex_1()
-            .h_full()
-            .min_w_0()
+            .min_h_0()
+            .px(pad_x)
+            .pb(Space::Lg.px())
             .flex()
             .flex_col()
-            .bg(theme.surface_base)
-            .child(header)
-            .child(rows)
+            .child(card)
     }
 
-    /// Copies the entries the current search and level filter leave visible.
+    fn build_logs_view(
+        &self,
+        normalized_query: &str,
+        level_filter: LogLevelFilter,
+        source_filter: LogSourceFilter,
+        language: Language,
+    ) -> LogsViewModel {
+        let ui_logs = Rc::new(recent_ui_logs());
+        if let Some(snapshot) = self.logs_state.paused.as_ref() {
+            let live_kernel_seq = self
+                .kernel_logs
+                .back()
+                .map_or(snapshot.latest_kernel_seq, |entry| entry.sequence);
+            let live_ui_seq = ui_logs
+                .last()
+                .map_or(snapshot.latest_ui_seq, |entry| entry.sequence);
+            let pending_while_paused = live_kernel_seq
+                .saturating_sub(snapshot.latest_kernel_seq)
+                .saturating_add(live_ui_seq.saturating_sub(snapshot.latest_ui_seq));
+            let (rows, counts) = filter_paused_snapshot(
+                &snapshot.entries,
+                normalized_query,
+                level_filter,
+                source_filter,
+                language,
+            );
+            return LogsViewModel {
+                rows,
+                ui_logs,
+                counts,
+                pending_while_paused,
+                has_any_entries: !snapshot.entries.is_empty(),
+            };
+        }
+
+        let (rows, counts, has_any_entries) = merge_and_filter_live_logs(
+            self.kernel_logs.iter(),
+            &ui_logs,
+            self.logs_state.cleared_kernel_seq,
+            self.logs_state.cleared_ui_seq,
+            normalized_query,
+            level_filter,
+            source_filter,
+            language,
+        );
+        LogsViewModel {
+            rows,
+            ui_logs,
+            counts,
+            pending_while_paused: 0,
+            has_any_entries,
+        }
+    }
+
+    fn resolve_log_detail(&self, id: LogEntryId, ui_logs: &[UiLogEntry]) -> Option<LogEntryDetail> {
+        if let Some(snapshot) = self.logs_state.paused.as_ref() {
+            return snapshot
+                .entries
+                .iter()
+                .find(|entry| entry.id() == id)
+                .cloned();
+        }
+        match id {
+            LogEntryId::Kernel(seq) => self
+                .kernel_logs
+                .iter()
+                .rev()
+                .find(|entry| entry.sequence == seq)
+                .cloned()
+                .map(LogEntryDetail::Kernel),
+            LogEntryId::Ui(seq) => ui_logs
+                .iter()
+                .rev()
+                .find(|entry| entry.sequence == seq)
+                .cloned()
+                .map(LogEntryDetail::Ui),
+        }
+    }
+
+    fn toggle_logs_paused(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.logs_state.paused.is_some() {
+            self.logs_state.paused = None;
+            cx.notify();
+            return;
+        }
+        let ui_logs = recent_ui_logs();
+        let latest_kernel_seq = self
+            .kernel_logs
+            .back()
+            .map_or(self.logs_state.cleared_kernel_seq, |entry| entry.sequence);
+        let latest_ui_seq = ui_logs
+            .last()
+            .map_or(self.logs_state.cleared_ui_seq, |entry| entry.sequence);
+        let (refs, _, _) = merge_and_filter_live_logs(
+            self.kernel_logs.iter(),
+            &ui_logs,
+            self.logs_state.cleared_kernel_seq,
+            self.logs_state.cleared_ui_seq,
+            "",
+            LogLevelFilter::All,
+            LogSourceFilter::All,
+            self.language(),
+        );
+        let mut entries = Vec::with_capacity(refs.len());
+        for row_ref in refs {
+            match row_ref {
+                LogRowRef::LiveKernel(idx) => {
+                    if let Some(entry) = self.kernel_logs.get(idx) {
+                        entries.push(LogEntryDetail::Kernel(entry.clone()));
+                    }
+                }
+                LogRowRef::LiveUi(idx) => {
+                    if let Some(entry) = ui_logs.get(idx) {
+                        entries.push(LogEntryDetail::Ui(entry.clone()));
+                    }
+                }
+                LogRowRef::Paused(_) => {}
+            }
+        }
+        self.logs_state.paused = Some(PausedLogSnapshot {
+            entries,
+            latest_kernel_seq,
+            latest_ui_seq,
+        });
+        cx.notify();
+    }
+
+    fn clear_logs_view(&mut self, cx: &mut gpui::Context<Self>) {
+        if let Some(last_kernel) = self.kernel_logs.back() {
+            self.logs_state.cleared_kernel_seq =
+                self.logs_state.cleared_kernel_seq.max(last_kernel.sequence);
+        }
+        if let Some(last_ui) = recent_ui_logs().last() {
+            self.logs_state.cleared_ui_seq = self.logs_state.cleared_ui_seq.max(last_ui.sequence);
+        }
+        self.kernel_logs.clear();
+        self.logs_state.paused = None;
+        self.logs_state.selected = None;
+        cx.notify();
+    }
+
+    fn toggle_selected_log(&mut self, id: LogEntryId, cx: &mut gpui::Context<Self>) {
+        if self.logs_state.selected == Some(id) {
+            self.logs_state.selected = None;
+        } else {
+            self.logs_state.selected = Some(id);
+        }
+        cx.notify();
+    }
+
+    /// Copies the entries the current search, source, and level filters leave visible.
     fn copy_logs_to_clipboard(&mut self, cx: &mut gpui::Context<Self>) {
         let normalized_query = logs_search_query(self, cx).to_lowercase();
-        let filter = log_level_filter();
+        let level_filter = log_level_filter();
+        let source_filter = self.logs_state.source_filter;
         let language = self.language();
-        let mut lines = Vec::new();
-        for entry in self
-            .kernel_logs
-            .iter()
-            .filter(|entry| kernel_log_matches(entry, &normalized_query, filter, language))
-        {
-            lines.push(format!(
-                "{} {} {}",
-                format_log_time(entry.timestamp_ms),
-                entry.level.to_uppercase(),
-                display_log_text(&entry.payload, language),
-            ));
-        }
-        for entry in recent_ui_logs()
-            .into_iter()
-            .filter(|entry| ui_log_matches(entry, &normalized_query, filter, language))
-        {
-            lines.push(format!(
-                "{} {} {}",
-                format_log_time(entry.timestamp_ms),
-                entry.level.to_uppercase(),
-                display_log_text(&entry.event, language),
-            ));
+        let offset_seconds = local_utc_offset_seconds();
+        let view = self.build_logs_view(&normalized_query, level_filter, source_filter, language);
+        let mut lines = Vec::with_capacity(view.rows.len());
+        for row_ref in view.rows {
+            match row_ref {
+                LogRowRef::LiveKernel(idx) => {
+                    if let Some(entry) = self.kernel_logs.get(idx) {
+                        lines.push(
+                            LogEntryDetail::Kernel(entry.clone())
+                                .copy_line(language, offset_seconds),
+                        );
+                    }
+                }
+                LogRowRef::LiveUi(idx) => {
+                    if let Some(entry) = view.ui_logs.get(idx) {
+                        lines.push(
+                            LogEntryDetail::Ui(entry.clone()).copy_line(language, offset_seconds),
+                        );
+                    }
+                }
+                LogRowRef::Paused(idx) => {
+                    if let Some(entry) = self
+                        .logs_state
+                        .paused
+                        .as_ref()
+                        .and_then(|snap| snap.entries.get(idx))
+                    {
+                        lines.push(entry.copy_line(language, offset_seconds));
+                    }
+                }
+            }
         }
         cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
         logs_copied(language).clone_into(&mut self.status);
         cx.notify();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge_and_filter_live_logs<'a>(
+    kernel_logs: impl ExactSizeIterator<Item = &'a KernelLogEntry>,
+    ui_logs: &[UiLogEntry],
+    cleared_kernel_seq: u64,
+    cleared_ui_seq: u64,
+    normalized_query: &str,
+    level_filter: LogLevelFilter,
+    source_filter: LogSourceFilter,
+    language: Language,
+) -> (Vec<LogRowRef>, LogSeverityCounts, bool) {
+    let mut counts = LogSeverityCounts::default();
+    let mut has_any_entries = false;
+    let mut candidates = Vec::with_capacity(kernel_logs.len() + ui_logs.len());
+
+    for (idx, entry) in kernel_logs.enumerate() {
+        if entry.sequence <= cleared_kernel_seq {
+            continue;
+        }
+        has_any_entries = true;
+        if !source_filter.accepts_kernel() {
+            continue;
+        }
+        if !kernel_log_matches(entry, normalized_query, LogLevelFilter::All, language) {
+            continue;
+        }
+        let severity = LogLevel::classify(&entry.level);
+        record_severity_count(&mut counts, severity);
+        if level_filter.accepts(severity) {
+            candidates.push((
+                entry.timestamp_ms,
+                entry.sequence,
+                true,
+                LogRowRef::LiveKernel(idx),
+            ));
+        }
+    }
+
+    for (idx, entry) in ui_logs.iter().enumerate() {
+        if entry.sequence <= cleared_ui_seq {
+            continue;
+        }
+        has_any_entries = true;
+        if !source_filter.accepts_ui() {
+            continue;
+        }
+        if !ui_log_matches(entry, normalized_query, LogLevelFilter::All, language) {
+            continue;
+        }
+        let severity = LogLevel::classify(&entry.level);
+        record_severity_count(&mut counts, severity);
+        if level_filter.accepts(severity) {
+            candidates.push((
+                entry.timestamp_ms,
+                entry.sequence,
+                false,
+                LogRowRef::LiveUi(idx),
+            ));
+        }
+    }
+
+    candidates.sort_unstable_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| right.1.cmp(&left.1))
+            .then_with(|| right.2.cmp(&left.2))
+    });
+    let rows = candidates.into_iter().map(|item| item.3).collect();
+    (rows, counts, has_any_entries)
+}
+
+fn filter_paused_snapshot(
+    entries: &[LogEntryDetail],
+    normalized_query: &str,
+    level_filter: LogLevelFilter,
+    source_filter: LogSourceFilter,
+    language: Language,
+) -> (Vec<LogRowRef>, LogSeverityCounts) {
+    let mut counts = LogSeverityCounts::default();
+    let mut rows = Vec::with_capacity(entries.len());
+    for (idx, entry) in entries.iter().enumerate() {
+        let query_ok = match entry {
+            LogEntryDetail::Kernel(k) => {
+                source_filter.accepts_kernel()
+                    && kernel_log_matches(k, normalized_query, LogLevelFilter::All, language)
+            }
+            LogEntryDetail::Ui(u) => {
+                source_filter.accepts_ui()
+                    && ui_log_matches(u, normalized_query, LogLevelFilter::All, language)
+            }
+        };
+        if !query_ok {
+            continue;
+        }
+        let severity = LogLevel::classify(entry.level());
+        record_severity_count(&mut counts, severity);
+        if level_filter.accepts(severity) {
+            rows.push(LogRowRef::Paused(idx));
+        }
+    }
+    (rows, counts)
+}
+
+const fn record_severity_count(counts: &mut LogSeverityCounts, severity: LogLevel) {
+    match severity {
+        LogLevel::Error => counts.errors += 1,
+        LogLevel::Warn => counts.warnings += 1,
+        _ => {}
     }
 }
 
@@ -168,7 +782,7 @@ impl LogLevelFilter {
         }
     }
 
-    fn label(self, language: Language) -> &'static str {
+    const fn label(self, language: Language) -> &'static str {
         match (language, self) {
             (Language::SimplifiedChinese, Self::All) => "全部",
             (Language::English, Self::All) => "All",
@@ -207,7 +821,7 @@ fn set_log_level_filter(filter: LogLevelFilter) {
 
 /// The severity a log level names, independent of how the kernel spells it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LogLevel {
+pub(super) enum LogLevel {
     Error,
     Warn,
     Info,
@@ -217,7 +831,7 @@ enum LogLevel {
 }
 
 impl LogLevel {
-    fn classify(level: &str) -> Self {
+    pub(super) fn classify(level: &str) -> Self {
         match level.to_ascii_lowercase().as_str() {
             "error" | "fatal" | "panic" => Self::Error,
             "warn" | "warning" => Self::Warn,
@@ -265,25 +879,29 @@ fn logs_search_query(app: &ManisApp, cx: &gpui::App) -> String {
         .unwrap_or_default()
 }
 
-fn log_level_segments(
-    current: LogLevelFilter,
+fn segment_selected_fill(theme: Theme) -> Rgba {
+    if theme.surface_elevated == theme.surface_base {
+        theme.surface_high
+    } else {
+        theme.surface_elevated
+    }
+}
+
+fn log_source_segments(
+    current: LogSourceFilter,
     language: Language,
     theme: Theme,
     cx: &mut gpui::Context<ManisApp>,
 ) -> Div {
-    let selected_fill = if theme.surface_elevated == theme.surface_base {
-        theme.surface_high
-    } else {
-        theme.surface_elevated
-    };
+    let selected_fill = segment_selected_fill(theme);
     let mut segments = div().flex().items_center().gap(px(2.0)).h_full();
-    for filter in LogLevelFilter::ALL {
+    for filter in LogSourceFilter::ALL {
         let selected = filter == current;
         let label = filter.label(language);
         segments = segments.child(
-            Button::new(format!("log-level-filter-{}", filter.slot()))
+            Button::new(format!("log-source-filter-{}", filter.slot()))
                 .map(crate::components::primary_button_interaction)
-                .debug_selector(move || format!("log-level-filter-{}", filter.slot()))
+                .debug_selector(move || format!("log-source-filter-{}", filter.slot()))
                 .accessibility_label(label)
                 .label(label)
                 .selected(selected)
@@ -308,6 +926,76 @@ fn log_level_segments(
                 .when(!selected, |button| {
                     button.text_color(theme.text_secondary).cursor_pointer()
                 })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if this.logs_state.source_filter != filter {
+                        this.logs_state.source_filter = filter;
+                        cx.notify();
+                    }
+                })),
+        );
+    }
+    segmented_container(segments, theme)
+}
+
+fn log_level_segments(
+    current: LogLevelFilter,
+    counts: LogSeverityCounts,
+    language: Language,
+    theme: Theme,
+    cx: &mut gpui::Context<ManisApp>,
+) -> Div {
+    let selected_fill = segment_selected_fill(theme);
+    let mut segments = div().flex().items_center().gap(px(2.0)).h_full();
+    for filter in LogLevelFilter::ALL {
+        let selected = filter == current;
+        let base_label = filter.label(language);
+        let badge_count = match filter {
+            LogLevelFilter::Error if counts.errors > 0 => Some((counts.errors, theme.status_error)),
+            LogLevelFilter::Warn if counts.warnings > 0 => {
+                Some((counts.warnings, theme.status_warning))
+            }
+            _ => None,
+        };
+        let mut content = div().flex().items_center().gap(px(4.0)).child(base_label);
+        if let Some((count, color)) = badge_count {
+            content = content.child(
+                div()
+                    .font_family(MONO_FAMILY)
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color)
+                    .child(count.to_string()),
+            );
+        }
+        segments = segments.child(
+            Button::new(format!("log-level-filter-{}", filter.slot()))
+                .map(crate::components::primary_button_interaction)
+                .debug_selector(move || format!("log-level-filter-{}", filter.slot()))
+                .accessibility_label(base_label)
+                .selected(selected)
+                .with_variant(ButtonVariant::Ghost)
+                .with_size(gpui_component::Size::Small)
+                .h_full()
+                .px(px(9.0))
+                .rounded(px(6.0))
+                .text_size(TextRole::Metadata.size())
+                .line_height(TextRole::Metadata.line_height())
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    TextRole::Label.weight()
+                })
+                .when(selected, |button| {
+                    button
+                        .bg(selected_fill)
+                        .text_color(theme.text_primary)
+                        .cursor_pointer()
+                })
+                .when(!selected, |button| {
+                    button.text_color(theme.text_secondary).cursor_pointer()
+                })
+                .child(content)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();
                     set_log_level_filter(filter);
@@ -315,6 +1003,10 @@ fn log_level_segments(
                 })),
         );
     }
+    segmented_container(segments, theme)
+}
+
+fn segmented_container(segments: Div, theme: Theme) -> Div {
     div()
         .flex_shrink_0()
         .h(px(28.0))
@@ -328,132 +1020,74 @@ fn log_level_segments(
         .child(segments)
 }
 
-impl ManisApp {
-    fn logs_rows_unfiltered(
-        &self,
-        language: Language,
-        theme: Theme,
-        cx: &mut gpui::Context<Self>,
-    ) -> Div {
-        let kernel_count = self.kernel_logs.len();
-        let ui_count = crate::diagnostics::ui_log_count();
-        let total = kernel_count + ui_count;
-        if total == 0 {
-            return div()
-                .flex_1()
-                .min_h_0()
-                .p(Space::Lg.px())
-                .child(logs_empty_state(language, true, theme));
-        }
-        let last_index = total.saturating_sub(1);
-        let list = gpui::uniform_list(
-            "logs-scroll",
-            total,
-            cx.processor(move |this, range: std::ops::Range<usize>, _window, _cx| {
-                let kernel_len = this.kernel_logs.len();
-                let need_ui = range.end > kernel_len;
-                let ui_logs = if need_ui {
-                    recent_ui_logs()
-                } else {
-                    Vec::new()
-                };
-                let ui_len = ui_logs.len();
-                let mut rows = Vec::with_capacity(range.len());
-                for idx in range {
-                    let is_last = idx == last_index;
-                    if idx < kernel_len {
-                        let rev_idx = kernel_len - 1 - idx;
-                        if let Some(entry) = this.kernel_logs.get(rev_idx) {
-                            rows.push(kernel_log_row(entry, language, is_last, theme));
-                        }
-                    } else {
-                        let ui_offset = idx - kernel_len;
-                        if ui_offset < ui_len {
-                            let entry = ui_logs[ui_len - 1 - ui_offset].clone();
-                            rows.push(ui_log_row(entry, language, is_last, theme));
-                        }
-                    }
-                }
-                rows
-            }),
-        )
-        .flex_1()
-        .w_full();
-        let card = card_surface(theme)
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(list);
-        div()
-            .flex_1()
-            .min_h_0()
-            .p(Space::Lg.px())
-            .flex()
-            .flex_col()
-            .child(card)
-    }
+fn pause_resume_button(
+    paused: bool,
+    pending_while_paused: u64,
+    language: Language,
+    theme: Theme,
+    cx: &mut gpui::Context<ManisApp>,
+) -> Button {
+    let label = match (language, paused, pending_while_paused) {
+        (Language::SimplifiedChinese, false, _) => "暂停".to_owned(),
+        (Language::SimplifiedChinese, true, 0) => "继续".to_owned(),
+        (Language::SimplifiedChinese, true, n) => format!("继续 +{n}"),
+        (Language::English, false, _) => "Pause".to_owned(),
+        (Language::English, true, 0) => "Resume".to_owned(),
+        (Language::English, true, n) => format!("Resume +{n}"),
+    };
+    let button = action_button(
+        "toggle-pause-logs",
+        label,
+        ActionRole::Secondary,
+        ControlSize::Compact,
+    )
+    .on_click(cx.listener(|this, _, _, cx| this.toggle_logs_paused(cx)));
 
-    fn logs_rows_filtered(
-        logs: Vec<UiLogEntry>,
-        kernel_indices: Vec<usize>,
-        no_query: bool,
-        language: Language,
-        theme: Theme,
-        cx: &mut gpui::Context<Self>,
-    ) -> Div {
-        let kernel_count = kernel_indices.len();
-        let ui_count = logs.len();
-        let total = kernel_count + ui_count;
-        if total == 0 {
-            let filtered = !no_query || log_level_filter() != LogLevelFilter::All;
-            return div()
-                .flex_1()
-                .min_h_0()
-                .p(Space::Lg.px())
-                .child(logs_empty_state(language, !filtered, theme));
-        }
-        let last_index = total.saturating_sub(1);
-        let list = gpui::uniform_list(
-            "logs-scroll",
-            total,
-            cx.processor(move |this, range: std::ops::Range<usize>, _window, _cx| {
-                let mut rows = Vec::with_capacity(range.len());
-                for idx in range {
-                    let is_last = idx == last_index;
-                    if idx < kernel_count {
-                        if let Some(entry) = this.kernel_logs.get(kernel_indices[idx]) {
-                            rows.push(kernel_log_row(entry, language, is_last, theme));
-                        }
-                    } else {
-                        let ui_offset = idx - kernel_count;
-                        if ui_offset < ui_count {
-                            let entry = logs[ui_count - 1 - ui_offset].clone();
-                            rows.push(ui_log_row(entry, language, is_last, theme));
-                        }
-                    }
-                }
-                rows
-            }),
-        )
-        .flex_1()
-        .w_full();
-        let card = card_surface(theme)
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(list);
-        div()
-            .flex_1()
-            .min_h_0()
-            .p(Space::Lg.px())
-            .flex()
-            .flex_col()
-            .child(card)
+    if paused {
+        button
+            .bg(theme.status_warning_soft)
+            .text_color(theme.status_warning)
+    } else {
+        button
     }
+}
+
+fn logs_table_header(language: Language, theme: Theme) -> Div {
+    let (time_label, level_label, content_label, rule_label, exit_label) = match language {
+        Language::SimplifiedChinese => ("时间", "级别", "目标 / 内容", "规则", "出口"),
+        Language::English => ("TIME", "LEVEL", "TARGET / MESSAGE", "RULE", "EXIT"),
+    };
+    let cell = |text: &'static str| {
+        div()
+            .text_size(px(11.0))
+            .line_height(px(16.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text_tertiary)
+            .child(text)
+    };
+    div()
+        .w_full()
+        .h(px(32.0))
+        .flex_shrink_0()
+        .px(Space::Lg.px())
+        .bg(theme.surface_low)
+        .border_b_1()
+        .border_color(theme.outline_subtle)
+        .flex()
+        .items_center()
+        .gap(Space::Md.px())
+        .child(div().w(px(64.0)).flex_shrink_0().child(cell(time_label)))
+        .child(div().w(px(54.0)).flex_shrink_0().child(cell(level_label)))
+        .child(div().flex_1().min_w_0().child(cell(content_label)))
+        .child(div().w(px(136.0)).flex_shrink_0().child(cell(rule_label)))
+        .child(
+            div()
+                .w(px(210.0))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .child(cell(exit_label)),
+        )
 }
 
 fn logs_empty_state(language: Language, no_logs_yet: bool, theme: Theme) -> Div {
@@ -473,124 +1107,504 @@ fn logs_empty_state(language: Language, no_logs_yet: bool, theme: Theme) -> Div 
     empty_state(title, detail, None, theme)
 }
 
-fn kernel_log_row(entry: &KernelLogEntry, language: Language, last: bool, theme: Theme) -> Div {
-    log_row(
-        format!("K#{:04}", entry.sequence),
+fn render_detail_row(
+    entry: &LogEntryDetail,
+    visible_idx: usize,
+    selected: bool,
+    last: bool,
+    ctx: LogRowContext,
+    cx: &mut gpui::Context<ManisApp>,
+) -> gpui::Stateful<Div> {
+    match entry {
+        LogEntryDetail::Kernel(kernel) => {
+            render_kernel_row(kernel, visible_idx, selected, last, ctx, cx)
+        }
+        LogEntryDetail::Ui(ui) => render_ui_row(ui, visible_idx, selected, last, ctx, cx),
+    }
+}
+
+fn render_kernel_row(
+    entry: &KernelLogEntry,
+    visible_idx: usize,
+    selected: bool,
+    last: bool,
+    ctx: LogRowContext,
+    cx: &mut gpui::Context<ManisApp>,
+) -> gpui::Stateful<Div> {
+    let id = LogEntryId::Kernel(entry.sequence);
+    let display = display_log_text(&entry.payload, ctx.language);
+    let columns = if let Some(parsed) = parse_mihomo_traffic_log(&display) {
+        traffic_log_columns(&parsed, ctx)
+    } else {
+        plain_log_columns(
+            None,
+            display.into_owned(),
+            format!("K#{:04}", entry.sequence),
+            ctx,
+        )
+    };
+    log_row_shell(
+        id,
+        visible_idx,
         &entry.level,
-        div()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .font_family(MONO_FAMILY)
-            .text_size(TextRole::Data.size())
-            .line_height(TextRole::Data.line_height())
-            .text_color(theme.text_primary)
-            .child(display_log_text(&entry.payload, language).into_owned()),
-        format_log_time(entry.timestamp_ms),
+        format_local_time(entry.timestamp_ms, ctx.offset_seconds),
+        columns,
+        selected,
         last,
-        theme,
+        ctx.theme,
+        cx,
     )
 }
 
-fn ui_log_row(entry: UiLogEntry, language: Language, last: bool, theme: Theme) -> Div {
+fn render_ui_row(
+    entry: &UiLogEntry,
+    visible_idx: usize,
+    selected: bool,
+    last: bool,
+    ctx: LogRowContext,
+    cx: &mut gpui::Context<ManisApp>,
+) -> gpui::Stateful<Div> {
+    let id = LogEntryId::Ui(entry.sequence);
     let reference = entry.operation_id.map_or_else(
         || format!("#{:04}", entry.sequence),
-        |operation| format!("#{:04} · OP-{operation:04}", entry.sequence),
+        |operation| format!("OP-{operation:04}"),
     );
-    let summary = match entry.detail {
+    let summary = match entry.detail.as_deref() {
         Some(detail) if !detail.is_empty() => format!(
             "{} · {}",
-            display_log_text(&entry.event, language),
-            display_log_text(&detail, language),
+            display_log_text(&entry.event, ctx.language),
+            display_log_text(detail, ctx.language),
         ),
-        _ => display_log_text(&entry.event, language).into_owned(),
+        _ => display_log_text(&entry.event, ctx.language).into_owned(),
     };
-    log_row(
-        reference,
+    let app_tag = match ctx.language {
+        Language::SimplifiedChinese => "应用",
+        Language::English => "APP",
+    };
+    let columns = plain_log_columns(Some(app_tag), summary, reference, ctx);
+    log_row_shell(
+        id,
+        visible_idx,
         &entry.level,
-        div()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .font_family(MONO_FAMILY)
-            .text_size(TextRole::Data.size())
-            .line_height(TextRole::Data.line_height())
-            .text_color(theme.text_primary)
-            .child(summary),
-        format_log_time(entry.timestamp_ms),
+        format_local_time(entry.timestamp_ms, ctx.offset_seconds),
+        columns,
+        selected,
         last,
-        theme,
+        ctx.theme,
+        cx,
     )
 }
 
-/// One log line: mono time, a fixed-width level tag, the body, then the entry's own reference.
-fn log_row(
-    reference: String,
+#[allow(clippy::too_many_arguments)]
+fn log_row_shell(
+    id: LogEntryId,
+    visible_idx: usize,
     level: &str,
-    body: Div,
     timestamp: String,
+    columns: Div,
+    selected: bool,
     last: bool,
     theme: Theme,
-) -> Div {
+    cx: &mut gpui::Context<ManisApp>,
+) -> gpui::Stateful<Div> {
+    let selected_bg = theme.surface_base.blend(theme.action_primary.opacity(0.08));
     div()
+        .id(gpui::ElementId::Name(
+            format!("log-row-{visible_idx}").into(),
+        ))
         .w_full()
+        .h(px(38.0))
         .flex_shrink_0()
-        .flex()
-        .items_start()
-        .gap(Space::Md.px())
         .px(Space::Lg.px())
-        .py(Space::Sm.px())
+        .flex()
+        .items_center()
+        .gap(Space::Md.px())
+        .cursor_pointer()
+        .when(selected, |row| row.bg(selected_bg))
+        .when(!selected, |row| {
+            row.hover(move |style| style.bg(theme.surface_low))
+        })
         .when(!last, |row| {
             row.border_b_1().border_color(theme.outline_subtle)
         })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.toggle_selected_log(id, cx);
+        }))
         .child(log_timestamp(timestamp, theme))
-        .child(log_level_tag(level, theme))
-        .child(div().flex_1().min_w(px(0.0)).child(body))
-        .child(log_reference(reference, theme))
+        .child(log_level_badge(level, theme))
+        .child(columns)
 }
 
-fn log_reference(reference: String, theme: Theme) -> Div {
-    div()
-        .w(px(88.0))
+fn traffic_log_columns(parsed: &ParsedTrafficLog<'_>, ctx: LogRowContext) -> Div {
+    let theme = ctx.theme;
+    let mut target_cell = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_family(MONO_FAMILY)
+                .text_size(px(10.5))
+                .line_height(px(15.0))
+                .text_color(theme.text_tertiary)
+                .child(parsed.protocol.to_owned()),
+        );
+
+    if let Some(process) = parsed.process {
+        let label = humanize_process_name(process);
+        target_cell = target_cell.child(
+            div()
+                .flex_shrink_0()
+                .max_w(px(126.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(theme.surface_low)
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(theme.text_secondary)
+                .child(label.to_owned()),
+        );
+    }
+
+    target_cell = target_cell.child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_baseline()
+            .overflow_hidden()
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(MONO_FAMILY)
+                    .text_size(TextRole::Data.size())
+                    .line_height(TextRole::Data.line_height())
+                    .text_color(theme.text_primary)
+                    .child(parsed.target_host.to_owned()),
+            )
+            .when_some(parsed.target_port, |el, port| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(MONO_FAMILY)
+                        .text_size(px(11.5))
+                        .line_height(TextRole::Data.line_height())
+                        .text_color(theme.text_tertiary)
+                        .child(format!(":{port}")),
+                )
+            }),
+    );
+
+    let mut row = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(Space::Md.px())
+        .child(target_cell);
+
+    if !ctx.compact {
+        row = row
+            .child(traffic_rule_cell(parsed, ctx.language, theme))
+            .child(traffic_exit_cell(parsed, ctx.language, theme));
+    }
+    row
+}
+
+fn traffic_rule_cell(parsed: &ParsedTrafficLog<'_>, language: Language, theme: Theme) -> Div {
+    let mut cell = div()
+        .w(px(136.0))
         .flex_shrink_0()
-        .font_family(MONO_FAMILY)
-        .text_size(TextRole::Metadata.size())
-        .line_height(TextRole::Metadata.line_height())
-        .text_color(theme.text_tertiary)
-        .child(reference)
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .overflow_hidden();
+
+    let Some(raw_kind) = parsed.rule_kind else {
+        return cell.child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme.text_tertiary)
+                .child("—"),
+        );
+    };
+
+    let is_fallback = raw_kind.eq_ignore_ascii_case("match");
+    let kind_label = format_rule_kind(raw_kind, language);
+    cell = cell.child(
+        div()
+            .flex_shrink_0()
+            .px(px(5.0))
+            .py(px(1.0))
+            .rounded(px(4.0))
+            .bg(theme.surface_low)
+            .text_size(px(11.0))
+            .line_height(px(15.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if is_fallback {
+                theme.text_tertiary
+            } else {
+                theme.text_secondary
+            })
+            .child(kind_label),
+    );
+
+    if let Some(payload) = parsed.rule_payload {
+        cell = cell.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_family(MONO_FAMILY)
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(theme.text_secondary)
+                .child(payload.to_owned()),
+        );
+    }
+    cell
 }
 
-/// A 48px level tag: one width for every level, so the body column never shifts.
-fn log_level_tag(level: &str, theme: Theme) -> Div {
+fn traffic_exit_cell(parsed: &ParsedTrafficLog<'_>, language: Language, theme: Theme) -> Div {
+    let cell = div()
+        .w(px(210.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(6.0))
+        .overflow_hidden();
+
+    if parsed.exit.eq_ignore_ascii_case("DIRECT") {
+        let label = match language {
+            Language::SimplifiedChinese => "直连",
+            Language::English => "DIRECT",
+        };
+        return cell.child(
+            div()
+                .px(px(7.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(theme.surface_low)
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_secondary)
+                .child(label),
+        );
+    }
+
+    if parsed.exit.to_ascii_uppercase().starts_with("REJECT") {
+        let label = match language {
+            Language::SimplifiedChinese => "拦截",
+            Language::English => "REJECT",
+        };
+        return cell.child(
+            div()
+                .px(px(7.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(theme.status_error_soft)
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.status_error)
+                .child(label),
+        );
+    }
+
+    cell.when_some(parsed.group, |el, group| {
+        el.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_right()
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(theme.text_tertiary)
+                .child(group.to_owned()),
+        )
+    })
+    .child(
+        div()
+            .flex_shrink_0()
+            .max_w(px(170.0))
+            .px(px(7.0))
+            .py(px(1.0))
+            .rounded(px(4.0))
+            .bg(theme.status_success_soft)
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .overflow_hidden()
+            .child(
+                div()
+                    .w(px(5.0))
+                    .h(px(5.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(theme.status_success),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(MONO_FAMILY)
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.status_success)
+                    .child(parsed.exit.to_owned()),
+            ),
+    )
+}
+
+fn plain_log_columns(
+    source_tag: Option<&'static str>,
+    message: String,
+    reference: String,
+    ctx: LogRowContext,
+) -> Div {
+    let theme = ctx.theme;
+    let body = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .overflow_hidden()
+        .when_some(source_tag, |el, tag| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .bg(theme.surface_low)
+                    .text_size(px(10.5))
+                    .line_height(px(15.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_secondary)
+                    .child(tag),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_family(MONO_FAMILY)
+                .text_size(TextRole::Data.size())
+                .line_height(TextRole::Data.line_height())
+                .text_color(theme.text_primary)
+                .child(message),
+        );
+
+    let mut row = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(Space::Md.px())
+        .child(body);
+
+    if !ctx.compact {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .font_family(MONO_FAMILY)
+                .text_size(TextRole::Metadata.size())
+                .line_height(TextRole::Metadata.line_height())
+                .text_color(theme.text_tertiary)
+                .child(reference),
+        );
+    }
+    row
+}
+
+/// Fixed 54px level column: soft semantic pills for ERROR/WARN so problems stand out, and quiet
+/// dot-prefixed labels for INFO/DEBUG/TRACE so dense streams stay visually calm.
+pub(super) fn log_level_badge(level: &str, theme: Theme) -> Div {
     let severity = LogLevel::classify(level);
     let (foreground, background) = severity.fill(theme);
     let label: gpui::SharedString = match severity.name() {
         "" => level.to_uppercase().into(),
         name => name.into(),
     };
+
+    if matches!(severity, LogLevel::Error | LogLevel::Warn) {
+        return div()
+            .w(px(54.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .h(px(19.0))
+                    .px(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(Radius::Badge.px() - px(1.0))
+                    .bg(background)
+                    .font_family(MONO_FAMILY)
+                    .text_size(px(10.5))
+                    .line_height(px(14.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(foreground)
+                    .child(label),
+            );
+    }
+
     div()
-        .w(px(48.0))
-        .h(px(18.0))
+        .w(px(54.0))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .justify_center()
+        .gap(px(5.0))
         .overflow_hidden()
-        .rounded(Radius::Badge.px() - px(1.0))
-        .bg(background)
-        .font_family(MONO_FAMILY)
-        .text_size(px(10.5))
-        .line_height(px(14.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(foreground)
-        .child(label)
+        .child(
+            div()
+                .w(px(5.0))
+                .h(px(5.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(foreground),
+        )
+        .child(
+            div()
+                .font_family(MONO_FAMILY)
+                .text_size(px(10.5))
+                .line_height(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_tertiary)
+                .child(label),
+        )
 }
 
 fn log_timestamp(timestamp: String, theme: Theme) -> Div {
     div()
-        .w(px(74.0))
+        .w(px(64.0))
         .flex_shrink_0()
         .font_family(MONO_FAMILY)
         .text_size(TextRole::Metadata.size())
@@ -600,7 +1614,7 @@ fn log_timestamp(timestamp: String, theme: Theme) -> Div {
 }
 
 /// Replaces internal Mihomo selector identifiers with localized user-facing labels.
-fn display_log_text(text: &str, language: Language) -> Cow<'_, str> {
+pub(super) fn display_log_text(text: &str, language: Language) -> Cow<'_, str> {
     if !text.contains(MANIS_GLOBAL_GROUP_NAME) && !text.contains(MANIS_EXIT_IP_PROBE_GROUP_NAME) {
         return Cow::Borrowed(text);
     }
@@ -687,12 +1701,11 @@ fn logs_copy_label(language: Language) -> &'static str {
     }
 }
 
-fn format_log_time(timestamp_ms: u128) -> String {
+fn local_utc_offset_seconds() -> i32 {
     // `ZonedDateTime` falls back to an unknown UTC zone when the system zone is unreadable,
     // and `try_from` avoids panicking if the system clock is out of range.
-    let offset_seconds = jiff::ZonedDateTime::try_from(std::time::SystemTime::now())
-        .map_or(0, |zdt| zdt.offset().seconds());
-    format_local_time(timestamp_ms, offset_seconds)
+    jiff::ZonedDateTime::try_from(std::time::SystemTime::now())
+        .map_or(0, |zdt| zdt.offset().seconds())
 }
 
 /// Renders a timestamp on the viewer's own wall clock.
@@ -709,9 +1722,19 @@ fn format_local_time(timestamp_ms: u128, offset_seconds: i32) -> String {
     )
 }
 
+/// Renders a millisecond-precision timestamp for the inspection drawer.
+pub(super) fn format_local_time_ms(timestamp_ms: u128, offset_seconds: i32) -> String {
+    let millis = timestamp_ms % 1_000;
+    format!(
+        "{}.{millis:03}",
+        format_local_time(timestamp_ms, offset_seconds)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use crate::diagnostics::UiLogEntry;
+    use crate::mihomo::KernelLogEntry;
 
     #[test]
     fn log_time_is_shown_in_the_local_offset() {
@@ -985,7 +2008,7 @@ mod tests {
             "match Match using Global[HK 01]"
         );
 
-        let entry = crate::mihomo::KernelLogEntry {
+        let entry = KernelLogEntry {
             sequence: 7,
             level: "info".to_owned(),
             payload: probe.to_owned(),
@@ -1009,5 +2032,120 @@ mod tests {
             super::LogLevelFilter::All,
             crate::localization::Language::English,
         ));
+    }
+
+    #[test]
+    fn live_merge_interleaves_kernel_and_app_logs_chronologically_and_counts_severities() {
+        let kernel = [
+            KernelLogEntry {
+                sequence: 1,
+                level: "info".to_owned(),
+                payload: "older kernel".to_owned(),
+                timestamp_ms: 1_000,
+            },
+            KernelLogEntry {
+                sequence: 2,
+                level: "error".to_owned(),
+                payload: "newest kernel".to_owned(),
+                timestamp_ms: 3_000,
+            },
+        ];
+        let ui = [UiLogEntry {
+            sequence: 5,
+            timestamp_ms: 2_000,
+            level: "WARN".to_owned(),
+            operation_id: Some(9),
+            event: "middle.ui.event".to_owned(),
+            detail: None,
+        }];
+
+        let (rows, counts, has_any) = super::merge_and_filter_live_logs(
+            kernel.iter(),
+            &ui,
+            0,
+            0,
+            "",
+            super::LogLevelFilter::All,
+            super::LogSourceFilter::All,
+            crate::localization::Language::English,
+        );
+        assert!(has_any);
+        assert_eq!(counts.errors, 1);
+        assert_eq!(counts.warnings, 1);
+        assert_eq!(
+            rows,
+            vec![
+                super::LogRowRef::LiveKernel(1),
+                super::LogRowRef::LiveUi(0),
+                super::LogRowRef::LiveKernel(0),
+            ]
+        );
+
+        let (app_only, app_counts, _) = super::merge_and_filter_live_logs(
+            kernel.iter(),
+            &ui,
+            0,
+            0,
+            "",
+            super::LogLevelFilter::All,
+            super::LogSourceFilter::App,
+            crate::localization::Language::English,
+        );
+        assert_eq!(app_only, vec![super::LogRowRef::LiveUi(0)]);
+        assert_eq!(app_counts.errors, 0);
+        assert_eq!(app_counts.warnings, 1);
+    }
+
+    #[test]
+    fn clear_watermarks_hide_older_entries_without_blocking_newer_ones() {
+        let kernel = [
+            KernelLogEntry {
+                sequence: 10,
+                level: "info".to_owned(),
+                payload: "cleared".to_owned(),
+                timestamp_ms: 1_000,
+            },
+            KernelLogEntry {
+                sequence: 11,
+                level: "info".to_owned(),
+                payload: "kept".to_owned(),
+                timestamp_ms: 2_000,
+            },
+        ];
+        let ui = [
+            UiLogEntry {
+                sequence: 4,
+                timestamp_ms: 1_500,
+                level: "ERROR".to_owned(),
+                operation_id: None,
+                event: "cleared.ui".to_owned(),
+                detail: None,
+            },
+            UiLogEntry {
+                sequence: 5,
+                timestamp_ms: 2_500,
+                level: "INFO".to_owned(),
+                operation_id: None,
+                event: "kept.ui".to_owned(),
+                detail: None,
+            },
+        ];
+
+        let (rows, counts, has_any) = super::merge_and_filter_live_logs(
+            kernel.iter(),
+            &ui,
+            10,
+            4,
+            "",
+            super::LogLevelFilter::All,
+            super::LogSourceFilter::All,
+            crate::localization::Language::English,
+        );
+        assert!(has_any);
+        assert_eq!(counts.errors, 0);
+        assert_eq!(
+            rows,
+            vec![super::LogRowRef::LiveUi(1), super::LogRowRef::LiveKernel(1),]
+        );
     }
 }

@@ -1206,7 +1206,7 @@ fn split_target_host_port(connection: &Connection, language: Language) -> (Strin
 
 /// Simplifies noisy macOS Chromium/Electron helper names (e.g. `Google Chrome Helper (Aperitif)`
 /// -> `Google Chrome`) while keeping full process metadata intact for search and rule creation.
-fn humanize_process_name(raw: &str) -> &str {
+pub(super) fn humanize_process_name(raw: &str) -> &str {
     let trimmed = raw.trim();
     let basename = trimmed
         .rsplit(['/', '\\'])
@@ -1265,7 +1265,7 @@ fn display_rule_parts(connection: &Connection, language: Language) -> (String, O
     (label, payload)
 }
 
-fn format_rule_kind(kind: &str, language: Language) -> String {
+pub(super) fn format_rule_kind(kind: &str, language: Language) -> String {
     let normalized = kind.to_ascii_lowercase();
     let compact = normalized.replace(['-', '_'], "");
     match (language, compact.as_str()) {
