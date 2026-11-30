@@ -72,7 +72,10 @@ impl ManisApp {
             });
         let policy_group_count = if self.catalog.is_some() {
             self.policy_groups()
-                .filter(|group| group.name != manis_profile::MANIS_GLOBAL_GROUP_NAME)
+                .filter(|group| {
+                    group.name != manis_profile::MANIS_GLOBAL_GROUP_NAME
+                        && group.name != manis_profile::MANIS_EXIT_IP_PROBE_GROUP_NAME
+                })
                 .count()
         } else {
             self.managed_policies.groups.len()
@@ -104,7 +107,10 @@ impl ManisApp {
     fn control_policies(&self) -> ControlResponse {
         let groups = if self.catalog.is_some() {
             self.policy_groups()
-                .filter(|group| group.name != manis_profile::MANIS_GLOBAL_GROUP_NAME)
+                .filter(|group| {
+                    group.name != manis_profile::MANIS_GLOBAL_GROUP_NAME
+                        && group.name != manis_profile::MANIS_EXIT_IP_PROBE_GROUP_NAME
+                })
                 .map(|group| {
                     let selected = self.selected_node_for_policy(group);
                     let latency_ms = selected.and_then(|node| {

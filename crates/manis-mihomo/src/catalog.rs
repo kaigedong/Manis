@@ -7,9 +7,10 @@ use manis_core::{
 
 use crate::{GroupKind, MihomoSnapshot, Proxy};
 
-// Keep this wire name aligned with `manis_profile::MANIS_GLOBAL_GROUP_NAME` without creating a
-// reverse dependency from the Mihomo adapter to the profile renderer.
+// Keep these wire names aligned with `manis_profile` without creating a reverse dependency from
+// the Mihomo adapter to the profile renderer.
 const MANIS_GLOBAL_GROUP_NAME: &str = "__MANIS_GLOBAL__";
+const MANIS_EXIT_IP_PROBE_GROUP_NAME: &str = "__MANIS_EXIT_IP_PROBE__";
 
 /// Converts one read-only Mihomo snapshot into the UI's owned policy catalog.
 ///
@@ -59,6 +60,7 @@ pub fn to_policy_catalog(snapshot: &MihomoSnapshot) -> Result<PolicyCatalog, Emp
             group.hidden != Some(true)
                 && group.name != "GLOBAL"
                 && group.name != MANIS_GLOBAL_GROUP_NAME
+                && group.name != MANIS_EXIT_IP_PROBE_GROUP_NAME
         })
         .map(|group| {
             let nodes = group

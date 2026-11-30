@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::Cell;
 
 use gpui::{
@@ -8,6 +9,7 @@ use gpui_component::{
     button::{Button, ButtonVariant, ButtonVariants},
 };
 use manis_core::WindowSizeClass;
+use manis_profile::{MANIS_EXIT_IP_PROBE_GROUP_NAME, MANIS_GLOBAL_GROUP_NAME};
 
 use super::ManisApp;
 use crate::{
@@ -32,16 +34,16 @@ impl ManisApp {
         let query = logs_search_query(self, cx);
         let normalized_query = query.to_lowercase();
         let filter = log_level_filter();
+        let language = self.language();
         let logs = recent_ui_logs()
             .into_iter()
-            .filter(|entry| ui_log_matches(entry, &normalized_query, filter))
+            .filter(|entry| ui_log_matches(entry, &normalized_query, filter, language))
             .collect::<Vec<_>>();
         let kernel_logs = self
             .kernel_logs
             .iter()
-            .filter(|entry| kernel_log_matches(entry, &normalized_query, filter))
+            .filter(|entry| kernel_log_matches(entry, &normalized_query, filter, language))
             .collect::<Vec<_>>();
-        let language = self.language();
         let rows = logs_rows(logs, kernel_logs, query.is_empty(), language, theme);
 
         let refresh_action = action_button(
@@ -105,32 +107,33 @@ impl ManisApp {
     fn copy_logs_to_clipboard(&mut self, cx: &mut gpui::Context<Self>) {
         let normalized_query = logs_search_query(self, cx).to_lowercase();
         let filter = log_level_filter();
+        let language = self.language();
         let mut lines = Vec::new();
         for entry in self
             .kernel_logs
             .iter()
-            .filter(|entry| kernel_log_matches(entry, &normalized_query, filter))
+            .filter(|entry| kernel_log_matches(entry, &normalized_query, filter, language))
         {
             lines.push(format!(
                 "{} {} {}",
                 format_log_time(entry.timestamp_ms),
                 entry.level.to_uppercase(),
-                entry.payload
+                display_log_text(&entry.payload, language),
             ));
         }
         for entry in recent_ui_logs()
             .into_iter()
-            .filter(|entry| ui_log_matches(entry, &normalized_query, filter))
+            .filter(|entry| ui_log_matches(entry, &normalized_query, filter, language))
         {
             lines.push(format!(
                 "{} {} {}",
                 format_log_time(entry.timestamp_ms),
                 entry.level.to_uppercase(),
-                entry.event
+                display_log_text(&entry.event, language),
             ));
         }
         cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
-        logs_copied(self.language()).clone_into(&mut self.status);
+        logs_copied(language).clone_into(&mut self.status);
         cx.notify();
     }
 }
@@ -344,7 +347,7 @@ fn logs_rows(
     let total = kernel_logs.len() + logs.len();
     let mut index = 0;
     for entry in kernel_logs.into_iter().rev() {
-        card = card.child(kernel_log_row(entry, index + 1 == total, theme));
+        card = card.child(kernel_log_row(entry, language, index + 1 == total, theme));
         index += 1;
     }
     for entry in logs.into_iter().rev() {
@@ -352,7 +355,13 @@ fn logs_rows(
             || format!("#{:04}", entry.sequence),
             |operation| format!("#{:04} · OP-{operation:04}", entry.sequence),
         );
-        card = card.child(ui_log_row(entry, reference, index + 1 == total, theme));
+        card = card.child(ui_log_row(
+            entry,
+            reference,
+            language,
+            index + 1 == total,
+            theme,
+        ));
         index += 1;
     }
     rows.child(card)
@@ -375,7 +384,7 @@ fn logs_empty_state(language: Language, no_logs_yet: bool, theme: Theme) -> Div 
     empty_state(title, detail, None, theme)
 }
 
-fn kernel_log_row(entry: &KernelLogEntry, last: bool, theme: Theme) -> Div {
+fn kernel_log_row(entry: &KernelLogEntry, language: Language, last: bool, theme: Theme) -> Div {
     log_row(
         format!("K#{:04}", entry.sequence),
         &entry.level,
@@ -384,14 +393,20 @@ fn kernel_log_row(entry: &KernelLogEntry, last: bool, theme: Theme) -> Div {
             .text_size(TextRole::Data.size())
             .line_height(TextRole::Data.line_height())
             .text_color(theme.text_primary)
-            .child(entry.payload.clone()),
+            .child(display_log_text(&entry.payload, language).into_owned()),
         format_log_time(entry.timestamp_ms),
         last,
         theme,
     )
 }
 
-fn ui_log_row(entry: UiLogEntry, reference: String, last: bool, theme: Theme) -> Div {
+fn ui_log_row(
+    entry: UiLogEntry,
+    reference: String,
+    language: Language,
+    last: bool,
+    theme: Theme,
+) -> Div {
     log_row(
         reference,
         &entry.level,
@@ -403,7 +418,7 @@ fn ui_log_row(entry: UiLogEntry, reference: String, last: bool, theme: Theme) ->
             .text_size(TextRole::Data.size())
             .line_height(TextRole::Data.line_height())
             .text_color(theme.text_primary)
-            .child(entry.event)
+            .child(display_log_text(&entry.event, language).into_owned())
             .when_some(entry.detail, |row, detail| {
                 row.child(
                     div()
@@ -411,7 +426,7 @@ fn ui_log_row(entry: UiLogEntry, reference: String, last: bool, theme: Theme) ->
                         .text_size(TextRole::Metadata.size())
                         .line_height(TextRole::Metadata.line_height())
                         .text_color(theme.text_secondary)
-                        .child(detail),
+                        .child(display_log_text(&detail, language).into_owned()),
                 )
             }),
         format_log_time(entry.timestamp_ms),
@@ -493,7 +508,31 @@ fn log_timestamp(timestamp: String, theme: Theme) -> Div {
         .child(timestamp)
 }
 
-fn ui_log_matches(entry: &UiLogEntry, normalized_query: &str, filter: LogLevelFilter) -> bool {
+/// Replaces internal Mihomo selector identifiers with localized user-facing labels.
+fn display_log_text(text: &str, language: Language) -> Cow<'_, str> {
+    if !text.contains(MANIS_GLOBAL_GROUP_NAME) && !text.contains(MANIS_EXIT_IP_PROBE_GROUP_NAME) {
+        return Cow::Borrowed(text);
+    }
+    let global_label = match language {
+        Language::English => "Global",
+        Language::SimplifiedChinese => "全局",
+    };
+    let exit_ip_probe_label = match language {
+        Language::English => "Exit IP probe",
+        Language::SimplifiedChinese => "出口探测",
+    };
+    Cow::Owned(
+        text.replace(MANIS_GLOBAL_GROUP_NAME, global_label)
+            .replace(MANIS_EXIT_IP_PROBE_GROUP_NAME, exit_ip_probe_label),
+    )
+}
+
+fn ui_log_matches(
+    entry: &UiLogEntry,
+    normalized_query: &str,
+    filter: LogLevelFilter,
+    language: Language,
+) -> bool {
     if !filter.accepts(LogLevel::classify(&entry.level)) {
         return false;
     }
@@ -503,10 +542,15 @@ fn ui_log_matches(entry: &UiLogEntry, normalized_query: &str, filter: LogLevelFi
     let operation = entry
         .operation_id
         .map(|operation| format!("op-{operation:04}"));
+    let event = display_log_text(&entry.event, language);
+    let detail = entry
+        .detail
+        .as_deref()
+        .map(|value| display_log_text(value, language));
     [
-        Some(entry.event.as_str()),
+        Some(event.as_ref()),
         Some(entry.level.as_str()),
-        entry.detail.as_deref(),
+        detail.as_deref(),
         operation.as_deref(),
     ]
     .into_iter()
@@ -519,6 +563,7 @@ fn kernel_log_matches(
     entry: &KernelLogEntry,
     normalized_query: &str,
     filter: LogLevelFilter,
+    language: Language,
 ) -> bool {
     if !filter.accepts(LogLevel::classify(&entry.level)) {
         return false;
@@ -527,7 +572,9 @@ fn kernel_log_matches(
         return true;
     }
     entry.level.to_lowercase().contains(normalized_query)
-        || entry.payload.to_lowercase().contains(normalized_query)
+        || display_log_text(&entry.payload, language)
+            .to_lowercase()
+            .contains(normalized_query)
         || format!("k#{:04}", entry.sequence).contains(normalized_query)
 }
 
@@ -712,13 +759,15 @@ mod tests {
             assert!(super::ui_log_matches(
                 &entry,
                 &query.to_lowercase(),
-                super::LogLevelFilter::All
+                super::LogLevelFilter::All,
+                crate::localization::Language::English,
             ));
         }
         assert!(!super::ui_log_matches(
             &entry,
             "routing",
-            super::LogLevelFilter::All
+            super::LogLevelFilter::All,
+            crate::localization::Language::English,
         ));
     }
 
@@ -745,6 +794,7 @@ mod tests {
                     },
                     "",
                     candidate,
+                    crate::localization::Language::English,
                 );
                 let expected = candidate == super::LogLevelFilter::All || candidate == filter;
                 assert_eq!(kept, expected, "{level} under {candidate:?}");
@@ -819,5 +869,54 @@ mod tests {
         assert_eq!(super::LogLevel::classify("warning").name(), "WARN");
         assert_eq!(super::LogLevel::classify("fatal").name(), "ERROR");
         assert_eq!(super::LogLevel::classify("silly").name(), "");
+    }
+
+    #[test]
+    fn internal_group_names_are_humanized_in_display_and_search() {
+        let probe =
+            "[TCP] 127.0.0.1:60626 --> api.ipify.org:443 using __MANIS_EXIT_IP_PROBE__[AU 01]";
+        assert_eq!(
+            super::display_log_text(probe, crate::localization::Language::SimplifiedChinese),
+            "[TCP] 127.0.0.1:60626 --> api.ipify.org:443 using 出口探测[AU 01]"
+        );
+        assert_eq!(
+            super::display_log_text(probe, crate::localization::Language::English),
+            "[TCP] 127.0.0.1:60626 --> api.ipify.org:443 using Exit IP probe[AU 01]"
+        );
+
+        let global = "match Match using __MANIS_GLOBAL__[HK 01]";
+        assert_eq!(
+            super::display_log_text(global, crate::localization::Language::SimplifiedChinese),
+            "match Match using 全局[HK 01]"
+        );
+        assert_eq!(
+            super::display_log_text(global, crate::localization::Language::English),
+            "match Match using Global[HK 01]"
+        );
+
+        let entry = crate::mihomo::KernelLogEntry {
+            sequence: 7,
+            level: "info".to_owned(),
+            payload: probe.to_owned(),
+            timestamp_ms: 0,
+        };
+        assert!(super::kernel_log_matches(
+            &entry,
+            "出口探测",
+            super::LogLevelFilter::All,
+            crate::localization::Language::SimplifiedChinese,
+        ));
+        assert!(!super::kernel_log_matches(
+            &entry,
+            "__manis_exit_ip_probe__",
+            super::LogLevelFilter::All,
+            crate::localization::Language::SimplifiedChinese,
+        ));
+        assert!(super::kernel_log_matches(
+            &entry,
+            "exit ip probe",
+            super::LogLevelFilter::All,
+            crate::localization::Language::English,
+        ));
     }
 }

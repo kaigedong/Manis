@@ -1,5 +1,5 @@
 use manis_mihomo::Connection;
-use manis_profile::MANIS_GLOBAL_GROUP_NAME;
+use manis_profile::{MANIS_EXIT_IP_PROBE_GROUP_NAME, MANIS_GLOBAL_GROUP_NAME};
 
 pub(super) struct ConnectionSearchText {
     normalized: String,
@@ -36,7 +36,10 @@ impl ConnectionSearchText {
 
 pub(super) fn user_route_stages(chains: &[String]) -> impl DoubleEndedIterator<Item = &str> {
     chains.iter().map(|stage| stage.trim()).filter(|stage| {
-        !stage.is_empty() && *stage != MANIS_GLOBAL_GROUP_NAME && *stage != "GLOBAL"
+        !stage.is_empty()
+            && *stage != MANIS_GLOBAL_GROUP_NAME
+            && *stage != MANIS_EXIT_IP_PROBE_GROUP_NAME
+            && *stage != "GLOBAL"
     })
 }
 
@@ -95,6 +98,7 @@ mod tests {
         let chains = vec![
             "Hong Kong".to_owned(),
             "__MANIS_GLOBAL__".to_owned(),
+            "__MANIS_EXIT_IP_PROBE__".to_owned(),
             "GLOBAL".to_owned(),
             " ".to_owned(),
         ];

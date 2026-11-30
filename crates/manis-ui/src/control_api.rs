@@ -87,7 +87,19 @@ pub(crate) fn connection_to_data(connection: &Connection) -> ConnectionData {
         Some(port) => format!("{base_target}:{port}"),
         None => base_target.to_owned(),
     };
-    let exit = connection.chains.first().cloned();
+    let chains = connection
+        .chains
+        .iter()
+        .map(|stage| stage.trim())
+        .filter(|stage| {
+            !stage.is_empty()
+                && *stage != manis_profile::MANIS_GLOBAL_GROUP_NAME
+                && *stage != manis_profile::MANIS_EXIT_IP_PROBE_GROUP_NAME
+                && *stage != "GLOBAL"
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let exit = chains.first().cloned();
 
     ConnectionData {
         target,
@@ -99,7 +111,7 @@ pub(crate) fn connection_to_data(connection: &Connection) -> ConnectionData {
         process_path: connection.metadata.process_path.clone(),
         rule: connection.rule.clone(),
         rule_payload: connection.rule_payload.clone(),
-        chains: connection.chains.clone(),
+        chains,
         exit,
         upload_bytes: connection.upload,
         download_bytes: connection.download,
