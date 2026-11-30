@@ -1,3 +1,4 @@
+use std::os::windows::process::CommandExt as _;
 use std::process::Command;
 
 use crate::localization::{Language, copy};
@@ -9,6 +10,7 @@ use super::{
 #[cfg(not(test))]
 use super::{decode_string, read_recovery_snapshot};
 
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const INTERNET_SETTINGS: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -118,6 +120,7 @@ fn decode_optional(value: &str) -> Option<Option<String>> {
 fn query(name: &str, language: Language) -> Result<Option<String>, SystemProxyError> {
     let output = Command::new("reg")
         .args(["query", INTERNET_SETTINGS, "/v", name])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|_| {
             SystemProxyError::Unavailable(
@@ -165,6 +168,7 @@ fn add(name: &str, kind: &str, value: &str, language: Language) -> Result<(), Sy
 fn delete(name: &str, language: Language) -> Result<(), SystemProxyError> {
     let status = Command::new("reg")
         .args(["delete", INTERNET_SETTINGS, "/v", name, "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|_| {
             SystemProxyError::Unavailable(
@@ -185,13 +189,17 @@ fn delete(name: &str, language: Language) -> Result<(), SystemProxyError> {
 }
 
 fn run_reg<const N: usize>(args: [&str; N], language: Language) -> Result<(), SystemProxyError> {
-    let status = Command::new("reg").args(args).status().map_err(|_| {
-        SystemProxyError::Unavailable(
-            language
-                .localized(copy::system_proxy::COULD_NOT_START_WINDOWS_REG)
-                .to_owned(),
-        )
-    })?;
+    let status = Command::new("reg")
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|_| {
+            SystemProxyError::Unavailable(
+                language
+                    .localized(copy::system_proxy::COULD_NOT_START_WINDOWS_REG)
+                    .to_owned(),
+            )
+        })?;
     status.success().then_some(()).ok_or_else(|| {
         SystemProxyError::CommandFailed(
             language
@@ -205,6 +213,7 @@ fn notify(language: Language) -> Result<(), SystemProxyError> {
     let script = r#"$sig='[DllImport(\"wininet.dll\")]public static extern bool InternetSetOption(IntPtr h,int o,IntPtr b,int l);';Add-Type -MemberDefinition $sig -Name Native -Namespace Manis;[Manis.Native]::InternetSetOption([IntPtr]::Zero,39,[IntPtr]::Zero,0);[Manis.Native]::InternetSetOption([IntPtr]::Zero,37,[IntPtr]::Zero,0)"#;
     let status = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|_| {
             SystemProxyError::Unavailable(

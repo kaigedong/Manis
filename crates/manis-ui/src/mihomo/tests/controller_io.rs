@@ -29,6 +29,36 @@ fn rejects_relative_unix_controller_endpoint() {
 }
 
 #[test]
+fn parses_and_validates_windows_pipe_controller_endpoints() -> Result<(), Box<dyn std::error::Error>>
+{
+    let pipe = super::windows_pipe_name(r"pipe://\\.\pipe\manis-mihomo-0123456789abcdef")?
+        .ok_or("expected a Windows pipe name")?;
+    assert_eq!(pipe, r"\\.\pipe\manis-mihomo-0123456789abcdef");
+    assert!(super::windows_pipe_name("http://127.0.0.1:9090")?.is_none());
+
+    for invalid in [
+        "pipe://",
+        r"pipe://\\.\pipe\",
+        r"pipe://\\.\pipe\..",
+        r"pipe://\\.\pipe\sub\name",
+        r"pipe://\\other\pipe\manis",
+    ] {
+        assert!(
+            super::windows_pipe_name(invalid).is_err(),
+            "expected {invalid} to be rejected"
+        );
+    }
+
+    let derived_a = super::windows_pipe_name_for_dir(Path::new(r"C:\Users\Alice\Manis\mihomo"));
+    let derived_b = super::windows_pipe_name_for_dir(Path::new(r"c:\users\alice\manis\mihomo"));
+    let derived_c = super::windows_pipe_name_for_dir(Path::new(r"C:\Users\Bob\Manis\mihomo"));
+    assert_eq!(derived_a, derived_b);
+    assert_ne!(derived_a, derived_c);
+    manis_mihomo::validate_windows_pipe_name(&derived_a)?;
+    Ok(())
+}
+
+#[test]
 fn policy_group_snapshot_deduplicates_runtime_candidates() {
     let snapshot = super::policy_group_runtime_snapshot(manis_mihomo::MihomoPolicyGroup {
         name: Some("Manis Group".to_owned()),

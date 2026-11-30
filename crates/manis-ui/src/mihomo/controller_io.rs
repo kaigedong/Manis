@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use super::NamedPipeTransport;
 use super::{
     Arc, CONFIG_RELOAD_CONFIRM_INTERVAL, CONFIG_RELOAD_CONFIRM_READS, ControllerConfig,
     ControllerTransport, EngineManager, GROUP_DELAY_TEST_URL, GROUP_DELAY_TIMEOUT_MS, LoadError,
@@ -8,6 +10,101 @@ use super::{
 };
 #[cfg(unix)]
 use super::{PathBuf, UnixSocketTransport};
+
+pub(super) enum AnyControllerTransport {
+    Http(StdHttpTransport),
+    #[cfg(unix)]
+    Unix(UnixSocketTransport),
+    #[cfg(windows)]
+    Pipe(NamedPipeTransport),
+}
+
+impl ControllerTransport for AnyControllerTransport {
+    fn get(&self, config: &ControllerConfig, path: &str) -> Result<String, MihomoError> {
+        match self {
+            Self::Http(transport) => transport.get(config, path),
+            #[cfg(unix)]
+            Self::Unix(transport) => transport.get(config, path),
+            #[cfg(windows)]
+            Self::Pipe(transport) => transport.get(config, path),
+        }
+    }
+
+    fn patch_json(
+        &self,
+        config: &ControllerConfig,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<String, MihomoError> {
+        match self {
+            Self::Http(transport) => transport.patch_json(config, path, body),
+            #[cfg(unix)]
+            Self::Unix(transport) => transport.patch_json(config, path, body),
+            #[cfg(windows)]
+            Self::Pipe(transport) => transport.patch_json(config, path, body),
+        }
+    }
+
+    fn put_json(
+        &self,
+        config: &ControllerConfig,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<String, MihomoError> {
+        match self {
+            Self::Http(transport) => transport.put_json(config, path, body),
+            #[cfg(unix)]
+            Self::Unix(transport) => transport.put_json(config, path, body),
+            #[cfg(windows)]
+            Self::Pipe(transport) => transport.put_json(config, path, body),
+        }
+    }
+}
+
+pub(super) fn controller_client(
+    endpoint: &str,
+    controller_secret: Option<&str>,
+    customize: impl FnOnce(ControllerConfig) -> ControllerConfig,
+) -> Result<MihomoClient<AnyControllerTransport>, MihomoError> {
+    #[cfg(unix)]
+    if let Some(socket_path) = unix_socket_path(endpoint)? {
+        return Ok(MihomoClient::new(
+            customize(ControllerConfig::default()),
+            AnyControllerTransport::Unix(UnixSocketTransport::new(socket_path)),
+        ));
+    }
+
+    #[cfg(not(unix))]
+    if endpoint.starts_with("unix://") {
+        return Err(MihomoError::InvalidConfig(
+            "Unix controller sockets are not supported on this platform".to_owned(),
+        ));
+    }
+
+    #[cfg(windows)]
+    if let Some(pipe_name) = windows_pipe_name(endpoint)? {
+        return Ok(MihomoClient::new(
+            customize(ControllerConfig::default()),
+            AnyControllerTransport::Pipe(NamedPipeTransport::new(pipe_name)),
+        ));
+    }
+
+    #[cfg(not(windows))]
+    if endpoint.starts_with("pipe://") {
+        return Err(MihomoError::InvalidConfig(
+            "Windows controller pipes are not supported on this platform".to_owned(),
+        ));
+    }
+
+    let config = customize(with_controller_secret(
+        ControllerConfig::new(endpoint)?,
+        controller_secret,
+    ));
+    Ok(MihomoClient::new(
+        config,
+        AnyControllerTransport::Http(StdHttpTransport::default()),
+    ))
+}
 
 pub(crate) fn load(
     endpoint: &str,
@@ -149,21 +246,7 @@ pub(super) fn fetch_snapshot(
     endpoint: &str,
     controller_secret: Option<&str>,
 ) -> Result<MihomoSnapshot, MihomoError> {
-    #[cfg(unix)]
-    if let Some(socket_path) = unix_socket_path(endpoint)? {
-        let config = ControllerConfig::default();
-        return MihomoClient::new(config, UnixSocketTransport::new(socket_path)).fetch_snapshot();
-    }
-
-    #[cfg(not(unix))]
-    if endpoint.starts_with("unix://") {
-        return Err(MihomoError::InvalidConfig(
-            "Unix controller sockets are not supported on this platform".to_owned(),
-        ));
-    }
-
-    let config = with_controller_secret(ControllerConfig::new(endpoint)?, controller_secret);
-    MihomoClient::new(config, StdHttpTransport::default()).fetch_snapshot()
+    controller_client(endpoint, controller_secret, |config| config)?.fetch_snapshot()
 }
 
 pub(super) fn fetch_group_delay(
@@ -171,27 +254,7 @@ pub(super) fn fetch_group_delay(
     group_name: &str,
     controller_secret: Option<&str>,
 ) -> Result<std::collections::BTreeMap<String, u16>, MihomoError> {
-    #[cfg(unix)]
-    if let Some(socket_path) = unix_socket_path(endpoint)? {
-        return MihomoClient::new(
-            delay_controller_config(ControllerConfig::default()),
-            UnixSocketTransport::new(socket_path),
-        )
-        .fetch_group_delay(group_name, GROUP_DELAY_TEST_URL, GROUP_DELAY_TIMEOUT_MS);
-    }
-
-    #[cfg(not(unix))]
-    if endpoint.starts_with("unix://") {
-        return Err(MihomoError::InvalidConfig(
-            "Unix controller sockets are not supported on this platform".to_owned(),
-        ));
-    }
-
-    let config = delay_controller_config(with_controller_secret(
-        ControllerConfig::new(endpoint)?,
-        controller_secret,
-    ));
-    MihomoClient::new(config, StdHttpTransport::default()).fetch_group_delay(
+    controller_client(endpoint, controller_secret, delay_controller_config)?.fetch_group_delay(
         group_name,
         GROUP_DELAY_TEST_URL,
         GROUP_DELAY_TIMEOUT_MS,
@@ -203,24 +266,7 @@ pub(super) fn fetch_policy_group(
     group_name: &str,
     controller_secret: Option<&str>,
 ) -> Result<manis_mihomo::MihomoPolicyGroup, MihomoError> {
-    #[cfg(unix)]
-    if let Some(socket_path) = unix_socket_path(endpoint)? {
-        return MihomoClient::new(
-            ControllerConfig::default(),
-            UnixSocketTransport::new(socket_path),
-        )
-        .fetch_policy_group(group_name);
-    }
-
-    #[cfg(not(unix))]
-    if endpoint.starts_with("unix://") {
-        return Err(MihomoError::InvalidConfig(
-            "Unix controller sockets are not supported on this platform".to_owned(),
-        ));
-    }
-
-    let config = with_controller_secret(ControllerConfig::new(endpoint)?, controller_secret);
-    MihomoClient::new(config, StdHttpTransport::default()).fetch_policy_group(group_name)
+    controller_client(endpoint, controller_secret, |config| config)?.fetch_policy_group(group_name)
 }
 
 pub(super) fn put_policy_group_selection(
@@ -229,24 +275,7 @@ pub(super) fn put_policy_group_selection(
     selected_name: &str,
     controller_secret: Option<&str>,
 ) -> Result<(), MihomoError> {
-    #[cfg(unix)]
-    if let Some(socket_path) = unix_socket_path(endpoint)? {
-        return MihomoClient::new(
-            ControllerConfig::default(),
-            UnixSocketTransport::new(socket_path),
-        )
-        .select_policy_group_node(group_name, selected_name);
-    }
-
-    #[cfg(not(unix))]
-    if endpoint.starts_with("unix://") {
-        return Err(MihomoError::InvalidConfig(
-            "Unix controller sockets are not supported on this platform".to_owned(),
-        ));
-    }
-
-    let config = with_controller_secret(ControllerConfig::new(endpoint)?, controller_secret);
-    MihomoClient::new(config, StdHttpTransport::default())
+    controller_client(endpoint, controller_secret, |config| config)?
         .select_policy_group_node(group_name, selected_name)
 }
 
@@ -409,25 +438,7 @@ pub(super) fn patch_mihomo_tun(
     enabled: bool,
     controller_secret: Option<&str>,
 ) -> Result<(), MihomoError> {
-    #[cfg(unix)]
-    if let Some(socket_path) = unix_socket_path(endpoint)? {
-        let client = MihomoClient::new(
-            ControllerConfig::default(),
-            UnixSocketTransport::new(socket_path),
-        );
-        return client.set_tun_enabled(enabled);
-    }
-
-    #[cfg(not(unix))]
-    if endpoint.starts_with("unix://") {
-        return Err(MihomoError::InvalidConfig(
-            "Unix controller sockets are not supported on this platform".to_owned(),
-        ));
-    }
-
-    let config = with_controller_secret(ControllerConfig::new(endpoint)?, controller_secret);
-    let client = MihomoClient::new(config, StdHttpTransport::default());
-    client.set_tun_enabled(enabled)
+    controller_client(endpoint, controller_secret, |config| config)?.set_tun_enabled(enabled)
 }
 
 pub(super) fn reload_mihomo_config(
@@ -436,24 +447,7 @@ pub(super) fn reload_mihomo_config(
     expected_tun: bool,
     controller_secret: Option<&str>,
 ) -> Result<(), MihomoError> {
-    #[cfg(unix)]
-    if let Some(socket_path) = unix_socket_path(endpoint)? {
-        let client = MihomoClient::new(
-            ControllerConfig::default(),
-            UnixSocketTransport::new(socket_path),
-        );
-        return reload_and_confirm_tun(&client, payload, expected_tun);
-    }
-
-    #[cfg(not(unix))]
-    if endpoint.starts_with("unix://") {
-        return Err(MihomoError::InvalidConfig(
-            "Unix controller sockets are not supported on this platform".to_owned(),
-        ));
-    }
-
-    let config = with_controller_secret(ControllerConfig::new(endpoint)?, controller_secret);
-    let client = MihomoClient::new(config, StdHttpTransport::default());
+    let client = controller_client(endpoint, controller_secret, |config| config)?;
     reload_and_confirm_tun(&client, payload, expected_tun)
 }
 
@@ -493,24 +487,7 @@ pub(super) fn fetch_runtime_config(
     endpoint: &str,
     controller_secret: Option<&str>,
 ) -> Result<RuntimeConfig, MihomoError> {
-    #[cfg(unix)]
-    if let Some(socket_path) = unix_socket_path(endpoint)? {
-        return MihomoClient::new(
-            ControllerConfig::default(),
-            UnixSocketTransport::new(socket_path),
-        )
-        .fetch_runtime_config();
-    }
-
-    #[cfg(not(unix))]
-    if endpoint.starts_with("unix://") {
-        return Err(MihomoError::InvalidConfig(
-            "Unix controller sockets are not supported on this platform".to_owned(),
-        ));
-    }
-
-    let config = with_controller_secret(ControllerConfig::new(endpoint)?, controller_secret);
-    MihomoClient::new(config, StdHttpTransport::default()).fetch_runtime_config()
+    controller_client(endpoint, controller_secret, |config| config)?.fetch_runtime_config()
 }
 
 pub(super) fn set_routing_mode(
@@ -518,24 +495,7 @@ pub(super) fn set_routing_mode(
     mode: RoutingMode,
     controller_secret: Option<&str>,
 ) -> Result<(), MihomoError> {
-    #[cfg(unix)]
-    if let Some(socket_path) = unix_socket_path(endpoint)? {
-        return MihomoClient::new(
-            ControllerConfig::default(),
-            UnixSocketTransport::new(socket_path),
-        )
-        .set_routing_mode(mode);
-    }
-
-    #[cfg(not(unix))]
-    if endpoint.starts_with("unix://") {
-        return Err(MihomoError::InvalidConfig(
-            "Unix controller sockets are not supported on this platform".to_owned(),
-        ));
-    }
-
-    let config = with_controller_secret(ControllerConfig::new(endpoint)?, controller_secret);
-    MihomoClient::new(config, StdHttpTransport::default()).set_routing_mode(mode)
+    controller_client(endpoint, controller_secret, |config| config)?.set_routing_mode(mode)
 }
 
 pub(super) fn fetch_version(endpoint: &str) -> Result<VersionInfo, MihomoError> {
@@ -546,33 +506,7 @@ pub(super) fn fetch_version_with_secret(
     endpoint: &str,
     secret: Option<&str>,
 ) -> Result<VersionInfo, MihomoError> {
-    #[cfg(unix)]
-    if let Some(socket_path) = unix_socket_path(endpoint)? {
-        return MihomoClient::new(
-            ControllerConfig::default(),
-            UnixSocketTransport::new(socket_path),
-        )
-        .fetch_version();
-    }
-
-    #[cfg(not(unix))]
-    if endpoint.starts_with("unix://") {
-        return Err(MihomoError::InvalidConfig(
-            "Unix controller sockets are not supported on this platform".to_owned(),
-        ));
-    }
-
-    if endpoint.starts_with("pipe://") {
-        return Err(MihomoError::InvalidConfig(
-            "Windows controller pipe transport is not implemented yet".to_owned(),
-        ));
-    }
-
-    let mut config = ControllerConfig::new(endpoint)?;
-    if let Some(secret) = secret {
-        config = config.with_secret(secret);
-    }
-    MihomoClient::new(config, StdHttpTransport::default()).fetch_version()
+    controller_client(endpoint, secret, |config| config)?.fetch_version()
 }
 
 pub(super) fn with_controller_secret(
@@ -598,4 +532,13 @@ pub(super) fn unix_socket_path(endpoint: &str) -> Result<Option<PathBuf>, Mihomo
     }
 
     Ok(Some(path))
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(super) fn windows_pipe_name(endpoint: &str) -> Result<Option<&str>, MihomoError> {
+    let Some(pipe_name) = endpoint.strip_prefix("pipe://") else {
+        return Ok(None);
+    };
+    manis_mihomo::validate_windows_pipe_name(pipe_name)?;
+    Ok(Some(pipe_name))
 }

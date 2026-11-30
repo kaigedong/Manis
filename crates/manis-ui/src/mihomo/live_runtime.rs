@@ -13,6 +13,8 @@ use manis_mihomo::{
 
 #[cfg(unix)]
 use super::unix_socket_path;
+#[cfg(windows)]
+use super::windows_pipe_name;
 use super::{
     LIVE_CONNECTION_INTERVAL, LIVE_LOG_MAILBOX_CAPACITY, LIVE_RETRY_MAX, LoadError,
     with_controller_secret,
@@ -132,6 +134,21 @@ fn live_controller(
     if endpoint.starts_with("unix://") {
         return Err(MihomoError::InvalidConfig(
             "Unix controller sockets are not supported on this platform".to_owned(),
+        ));
+    }
+
+    #[cfg(windows)]
+    if let Some(pipe_name) = windows_pipe_name(endpoint)? {
+        return Ok(LiveController::named_pipe(
+            ControllerConfig::default(),
+            pipe_name,
+        ));
+    }
+
+    #[cfg(not(windows))]
+    if endpoint.starts_with("pipe://") {
+        return Err(MihomoError::InvalidConfig(
+            "Windows controller pipes are not supported on this platform".to_owned(),
         ));
     }
 

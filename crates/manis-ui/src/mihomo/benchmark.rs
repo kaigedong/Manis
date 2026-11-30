@@ -3,14 +3,10 @@ use std::thread;
 
 use manis_core::{PolicyCandidateKind, PolicyNode};
 
-#[cfg(unix)]
-use super::UnixSocketTransport;
-#[cfg(unix)]
-use super::unix_socket_path;
 use super::{
     BTreeMap, ControllerConfig, GROUP_DELAY_CONTROLLER_READ_TIMEOUT, GROUP_DELAY_TEST_URL,
-    GROUP_DELAY_TIMEOUT_MS, GROUP_DELAY_WORKERS, LoadError, LogLevel, MihomoClient, MihomoError,
-    StdHttpTransport, record_event, with_controller_secret,
+    GROUP_DELAY_TIMEOUT_MS, GROUP_DELAY_WORKERS, LoadError, LogLevel, MihomoError,
+    controller_client, record_event,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -64,37 +60,7 @@ fn fetch_proxy_delay_target(
     target: &ProxyDelayTarget,
     controller_secret: Option<&str>,
 ) -> Result<u16, MihomoError> {
-    #[cfg(unix)]
-    if let Some(socket_path) = unix_socket_path(endpoint)? {
-        let client = MihomoClient::new(
-            delay_controller_config(ControllerConfig::default()),
-            UnixSocketTransport::new(socket_path),
-        );
-        return match target.provider.as_deref() {
-            Some(provider) => client.fetch_provider_proxy_delay(
-                provider,
-                &target.name,
-                GROUP_DELAY_TEST_URL,
-                GROUP_DELAY_TIMEOUT_MS,
-            ),
-            None => {
-                client.fetch_proxy_delay(&target.name, GROUP_DELAY_TEST_URL, GROUP_DELAY_TIMEOUT_MS)
-            }
-        };
-    }
-
-    #[cfg(not(unix))]
-    if endpoint.starts_with("unix://") {
-        return Err(MihomoError::InvalidConfig(
-            "Unix controller sockets are not supported on this platform".to_owned(),
-        ));
-    }
-
-    let config = delay_controller_config(with_controller_secret(
-        ControllerConfig::new(endpoint)?,
-        controller_secret,
-    ));
-    let client = MihomoClient::new(config, StdHttpTransport::default());
+    let client = controller_client(endpoint, controller_secret, delay_controller_config)?;
     match target.provider.as_deref() {
         Some(provider) => client.fetch_provider_proxy_delay(
             provider,

@@ -32,19 +32,25 @@ pub(super) fn reported_binary_version_with_timeout(
         }
     };
     let result = (|| {
-        let mut child = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .arg("-v")
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
-            .stderr(Stdio::from(stderr))
-            .spawn()
-            .map_err(|error| {
-                CoreUpdateError::caused(
-                    CoreUpdateFailureKind::VersionMismatch,
-                    "start core version probe",
-                    error,
-                )
-            })?;
+            .stderr(Stdio::from(stderr));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn().map_err(|error| {
+            CoreUpdateError::caused(
+                CoreUpdateFailureKind::VersionMismatch,
+                "start core version probe",
+                error,
+            )
+        })?;
         let started = Instant::now();
         let status = loop {
             match child.try_wait().map_err(|error| {

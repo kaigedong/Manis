@@ -106,6 +106,19 @@ jobs:
         run: cargo build -p manis-ui --bin manis-ui --locked
       - name: Test restricted controller transports
         run: cargo test -p manis-mihomo --all-targets --locked --quiet
+      - name: Lint Windows targets
+        if: runner.os == 'Windows'
+        run: cargo clippy --workspace --locked -- -D warnings
+      - name: Test Windows engine, profile, and desktop runtime helpers
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p manis-engine --locked --quiet
+          cargo test -p manis-profile --locked --quiet
+          cargo test -p manis-ui --lib core_update --locked --quiet
+          cargo test -p manis-ui --lib single_instance --locked --quiet
+          cargo test -p manis-ui --lib diagnostics::tests --locked --quiet
       - name: Test Linux profile rendering
         if: runner.os == 'Linux'
         run: cargo test -p manis-profile --locked --quiet

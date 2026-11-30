@@ -13,9 +13,11 @@ pub use catalog::to_policy_catalog;
 pub use client::MihomoClient;
 pub use config::ControllerConfig;
 pub use error::MihomoError;
+#[cfg(windows)]
+pub use http::NamedPipeTransport;
 #[cfg(unix)]
 pub use http::UnixSocketTransport;
-pub use http::{ControllerTransport, StdHttpTransport};
+pub use http::{ControllerTransport, StdHttpTransport, validate_windows_pipe_name};
 pub use live::LiveController;
 pub use manis_core::RoutingMode;
 pub use models::{

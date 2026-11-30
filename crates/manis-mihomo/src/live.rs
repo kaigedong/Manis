@@ -24,6 +24,11 @@ pub enum LiveController {
         config: ControllerConfig,
         path: PathBuf,
     },
+    #[cfg(windows)]
+    NamedPipe {
+        config: ControllerConfig,
+        pipe_name: String,
+    },
 }
 
 impl LiveController {
@@ -38,6 +43,15 @@ impl LiveController {
         Self::UnixSocket {
             config,
             path: path.into(),
+        }
+    }
+
+    #[cfg(windows)]
+    #[must_use]
+    pub fn named_pipe(config: ControllerConfig, pipe_name: impl Into<String>) -> Self {
+        Self::NamedPipe {
+            config,
+            pipe_name: pipe_name.into(),
         }
     }
 
@@ -124,6 +138,8 @@ impl LiveController {
             Self::LoopbackHttp(config) => Target::Loopback(config),
             #[cfg(unix)]
             Self::UnixSocket { config, path } => Target::Unix(config, path),
+            #[cfg(windows)]
+            Self::NamedPipe { config, pipe_name } => Target::NamedPipe(config, pipe_name),
         };
         let result = (|| {
             let mut response =

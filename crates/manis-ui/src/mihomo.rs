@@ -11,6 +11,8 @@ use manis_engine::{
     ControllerEndpoint, EngineError, EngineManager, ManagedEngineConfig, ProbeStatus,
     ReadinessPolicy, ReadinessProbe, validate_managed_config,
 };
+#[cfg(windows)]
+use manis_mihomo::NamedPipeTransport;
 #[cfg(unix)]
 use manis_mihomo::UnixSocketTransport;
 use manis_mihomo::{
@@ -43,7 +45,7 @@ mod runtime_build;
 mod store_snapshot;
 mod workspace;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) use benchmark::fetch_proxy_delay_targets_bounded_with_progress_by;
 pub(crate) use benchmark::{PolicyGroupBenchmarkSnapshot, ProxyDelayTarget};
 pub(super) use benchmark::{
@@ -52,15 +54,15 @@ pub(super) use benchmark::{
 pub(crate) use live_runtime::{
     KernelLogEntry, LiveRuntimeSession, LiveStreamPhase, LiveStreamStatus,
 };
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use live_runtime::{LiveMailbox, sanitize_kernel_log, spawn_connection_stream};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use manis_mihomo::LiveController;
 use policy_store::compile_managed_policy_groups;
 pub(crate) use policy_store::*;
 use preview::canonical_binary;
 pub(crate) use preview::*;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use preview::{
     PreviewWorkspace, extract_subscription_proxy_nameservers,
     preview_secret_subscription_with_binary, preview_subscription_with_binary,
@@ -507,23 +509,30 @@ impl ReadinessProbe for MihomoReadinessProbe {
 }
 
 pub(crate) use runtime_build::configured_runtime;
-#[cfg(test)]
-use runtime_build::{build_saved_sources_mihomo_runtime_in, first_unsupported_runtime_override};
+#[cfg(any(unix, windows))]
+use runtime_build::default_managed_endpoint;
+#[cfg(all(test, unix))]
+use runtime_build::{
+    build_saved_sources_mihomo_runtime_in, first_unsupported_runtime_override,
+    windows_pipe_name_for_dir,
+};
 use runtime_build::{configured_mixed_port, has_only_clean_components};
 
 pub(crate) use controller_io::load;
 #[cfg(unix)]
 use controller_io::unix_socket_path;
-#[cfg(test)]
+#[cfg(any(windows, all(test, unix)))]
+use controller_io::windows_pipe_name;
+#[cfg(all(test, unix))]
 use controller_io::{
     GlobalSelectionRoute, global_selection_route, is_selector_proxy_type,
     policy_group_runtime_snapshot,
 };
 use controller_io::{
-    fetch_group_delay, fetch_policy_group, fetch_runtime_config, fetch_version, load_provider,
-    patch_mihomo_tun, put_policy_group_selection, reload_mihomo_config, running_managed_endpoint,
-    select_global_node_at_endpoint, select_policy_group_candidate, set_routing_mode,
-    validate_managed_runtime, with_controller_secret,
+    controller_client, fetch_group_delay, fetch_policy_group, fetch_runtime_config, fetch_version,
+    load_provider, patch_mihomo_tun, put_policy_group_selection, reload_mihomo_config,
+    running_managed_endpoint, select_global_node_at_endpoint, select_policy_group_candidate,
+    set_routing_mode, validate_managed_runtime, with_controller_secret,
 };
 
 #[cfg(all(test, unix))]

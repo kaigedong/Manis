@@ -207,12 +207,12 @@ pub(crate) fn preview_subscription(
 pub(crate) fn preview_single_node(
     input: &str,
 ) -> Result<Vec<LoadedProvider>, SubscriptionStoreError> {
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = input;
         return Err(SubscriptionStoreError::StoreUnavailable);
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let binary =
             discover_preview_binary().map_err(|_error| SubscriptionStoreError::StoreUnavailable)?;
@@ -236,8 +236,7 @@ pub(crate) fn preview_single_node(
             let config_file =
                 write_private_atomic(workspace.path(), "preview.yaml", yaml.as_bytes())
                     .map_err(|_error| SubscriptionStoreError::StoreUnavailable)?;
-            let controller =
-                ControllerEndpoint::UnixSocket(workspace.path().join("controller.sock"));
+            let controller = default_managed_endpoint(workspace.path());
             let config = ManagedEngineConfig::new(
                 binary.clone(),
                 config_file,
@@ -285,13 +284,13 @@ pub(super) fn preview_secret_subscription_with_binary(
     subscription: &SecretUrl,
     binary: &Path,
 ) -> Result<Vec<LoadedProvider>, SubscriptionPreviewError> {
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (subscription, binary);
         return Err(SubscriptionPreviewError::UnsupportedPlatform);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let binary = canonical_binary(binary)?;
         for attempt in 0..PREVIEW_ENGINE_START_ATTEMPTS {
@@ -305,8 +304,7 @@ pub(super) fn preview_secret_subscription_with_binary(
             let config_file =
                 write_private_atomic(workspace.path(), "preview.yaml", yaml.as_bytes())
                     .map_err(|_error| SubscriptionPreviewError::WorkspaceUnavailable)?;
-            let controller =
-                ControllerEndpoint::UnixSocket(workspace.path().join("controller.sock"));
+            let controller = default_managed_endpoint(workspace.path());
             let config = ManagedEngineConfig::new(
                 binary.clone(),
                 config_file,
@@ -360,18 +358,13 @@ fn reserve_preview_port() -> Result<u16, SubscriptionPreviewError> {
         .map_err(|_error| SubscriptionPreviewError::WorkspaceUnavailable)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn wait_for_preview_providers(
     endpoint: &ControllerEndpoint,
     expected_name: &str,
 ) -> Result<Vec<LoadedProvider>, SubscriptionPreviewError> {
-    let ControllerEndpoint::UnixSocket(socket_path) = endpoint else {
-        return Err(SubscriptionPreviewError::UnsupportedPlatform);
-    };
-    let client = MihomoClient::new(
-        ControllerConfig::default(),
-        UnixSocketTransport::new(socket_path),
-    );
+    let client = controller_client(&endpoint.uri(), None, |config| config)
+        .map_err(|_error| SubscriptionPreviewError::UnsupportedPlatform)?;
     for attempt in 0..PREVIEW_PROVIDER_ATTEMPTS {
         if let Ok(providers) = client.fetch_proxy_providers() {
             let providers = load_preview_provider(&providers, expected_name);

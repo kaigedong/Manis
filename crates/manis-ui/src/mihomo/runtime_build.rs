@@ -51,9 +51,9 @@ fn build_saved_sources_mihomo_runtime_with_binary(
     binary: &Path,
 ) -> Result<ControllerRuntime, String> {
     let data_dir = configured_data_dir()?;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let controller = configured_managed_controller(&data_dir);
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let controller = configured_managed_controller(&data_dir)?;
     build_saved_sources_mihomo_runtime_in(store_dir, binary, &data_dir, &controller)
 }
@@ -146,29 +146,40 @@ fn configured_data_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("data directory could not be determined; set {DATA_DIR_ENV}"))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn configured_managed_controller(data_dir: &Path) -> ControllerEndpoint {
     default_managed_endpoint(data_dir)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn configured_managed_controller(data_dir: &Path) -> Result<ControllerEndpoint, String> {
     default_managed_endpoint(data_dir)
 }
 
 #[cfg(unix)]
-fn default_managed_endpoint(data_dir: &Path) -> ControllerEndpoint {
+pub(super) fn default_managed_endpoint(data_dir: &Path) -> ControllerEndpoint {
     ControllerEndpoint::UnixSocket(data_dir.join("controller.sock"))
 }
 
 #[cfg(windows)]
-fn default_managed_endpoint(_data_dir: &Path) -> Result<ControllerEndpoint, String> {
-    Err("managed Mihomo controller transport is not implemented on Windows".to_owned())
+pub(super) fn default_managed_endpoint(data_dir: &Path) -> ControllerEndpoint {
+    ControllerEndpoint::NamedPipe(windows_pipe_name_for_dir(data_dir))
 }
 
 #[cfg(not(any(unix, windows)))]
 fn default_managed_endpoint(_data_dir: &Path) -> Result<ControllerEndpoint, String> {
     Err("this platform has no default Mihomo controller transport".to_owned())
+}
+
+/// Derives a deterministic, per-data-directory Windows named pipe path under `\\.\pipe\`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(super) fn windows_pipe_name_for_dir(data_dir: &Path) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    let normalized = data_dir.to_string_lossy().to_ascii_lowercase();
+    let digest = Sha256::digest(normalized.as_bytes());
+    let suffix = hex::encode(&digest[..8]);
+    format!(r"\\.\pipe\manis-mihomo-{suffix}")
 }
 
 fn default_data_dir() -> Option<PathBuf> {

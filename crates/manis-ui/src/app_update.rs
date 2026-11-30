@@ -289,9 +289,15 @@ pub(crate) const fn supports_self_install() -> bool {
 
 /// The release asset this build installs, e.g. `Manis-0.1.104-macos-arm64-unsigned.zip`.
 ///
-/// The `Option` is part of the cross-platform signature: macOS always ships a package, other
-/// platforms never do, so the macOS build would otherwise trip the `unnecessary_wraps` lint.
-#[cfg_attr(target_os = "macos", allow(clippy::unnecessary_wraps))]
+/// The `Option` is part of the cross-platform signature: macOS and Windows `x86_64` ship zip
+/// archives, while Linux packages are distributed via distro repositories.
+#[cfg_attr(
+    any(
+        target_os = "macos",
+        all(target_os = "windows", target_arch = "x86_64")
+    ),
+    allow(clippy::unnecessary_wraps)
+)]
 pub(crate) fn platform_asset_name(version: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
@@ -302,7 +308,14 @@ pub(crate) fn platform_asset_name(version: &str) -> Option<String> {
         };
         Some(format!("Manis-{version}-macos-{architecture}-unsigned.zip"))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        Some(format!("Manis-{version}-windows-x86_64-unsigned.zip"))
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
     {
         let _ = version;
         None

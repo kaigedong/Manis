@@ -189,10 +189,77 @@ impl ControllerTransport for UnixSocketTransport {
     }
 }
 
+/// Bounded HTTP transport over a local Windows named pipe (`\\.\pipe\...`).
+#[cfg(windows)]
+#[derive(Debug, Clone)]
+pub struct NamedPipeTransport {
+    pipe_name: String,
+    body_limit: usize,
+}
+
+#[cfg(windows)]
+impl NamedPipeTransport {
+    #[must_use]
+    pub fn new(pipe_name: impl Into<String>) -> Self {
+        Self {
+            pipe_name: pipe_name.into(),
+            body_limit: DEFAULT_BODY_LIMIT_BYTES,
+        }
+    }
+
+    #[must_use]
+    pub fn with_body_limit(mut self, body_limit: usize) -> Self {
+        self.body_limit = body_limit;
+        self
+    }
+
+    #[must_use]
+    pub fn pipe_name(&self) -> &str {
+        &self.pipe_name
+    }
+}
+
+#[cfg(windows)]
+impl ControllerTransport for NamedPipeTransport {
+    fn get(&self, config: &ControllerConfig, path: &str) -> Result<String, MihomoError> {
+        Target::NamedPipe(config, &self.pipe_name).request(Method::GET, path, None, self.body_limit)
+    }
+
+    fn patch_json(
+        &self,
+        config: &ControllerConfig,
+        path: &str,
+        body: &Value,
+    ) -> Result<String, MihomoError> {
+        Target::NamedPipe(config, &self.pipe_name).request(
+            Method::PATCH,
+            path,
+            Some(body),
+            self.body_limit,
+        )
+    }
+
+    fn put_json(
+        &self,
+        config: &ControllerConfig,
+        path: &str,
+        body: &Value,
+    ) -> Result<String, MihomoError> {
+        Target::NamedPipe(config, &self.pipe_name).request(
+            Method::PUT,
+            path,
+            Some(body),
+            self.body_limit,
+        )
+    }
+}
+
 pub(crate) enum Target<'a> {
     Loopback(&'a ControllerConfig),
     #[cfg(unix)]
     Unix(&'a ControllerConfig, &'a Path),
+    #[cfg(windows)]
+    NamedPipe(&'a ControllerConfig, &'a str),
 }
 
 impl Target<'_> {
@@ -207,6 +274,8 @@ impl Target<'_> {
             Self::Loopback(config) => config,
             #[cfg(unix)]
             Self::Unix(config, _) => config,
+            #[cfg(windows)]
+            Self::NamedPipe(config, _) => config,
         };
         // Validate the whole request, including authentication, before opening any socket.
         let request = build_request(
@@ -235,6 +304,15 @@ impl Target<'_> {
             Self::Unix(_, path) => {
                 validate_unix_socket_path(path)?;
                 Socket::Unix(UnixStream::connect(path)?)
+            }
+            #[cfg(windows)]
+            Self::NamedPipe(_, pipe_name) => {
+                validate_windows_pipe_name(pipe_name)?;
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(pipe_name)?;
+                Socket::NamedPipe(file)
             }
         };
         let settings = ureq::Agent::config_builder()
@@ -311,6 +389,31 @@ pub(crate) fn validate_unix_socket_path(socket_path: &Path) -> Result<(), Mihomo
     if metadata.file_type().is_symlink() || !metadata.file_type().is_socket() {
         return Err(MihomoError::InvalidConfig(
             "Unix controller path must be a socket and not a symlink".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates that a Windows controller named pipe stays strictly inside `\\.\pipe\`.
+///
+/// # Errors
+/// Returns [`MihomoError::InvalidConfig`] when the pipe name escapes the local pipe namespace,
+/// is empty, or contains control or path separator characters.
+pub fn validate_windows_pipe_name(pipe_name: &str) -> Result<(), MihomoError> {
+    let Some(leaf) = pipe_name.strip_prefix(r"\\.\pipe\") else {
+        return Err(MihomoError::InvalidConfig(
+            r"Windows controller pipe must start with \\.\pipe\".to_owned(),
+        ));
+    };
+    if leaf.is_empty()
+        || leaf == "."
+        || leaf == ".."
+        || leaf
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '/' | '\\'))
+    {
+        return Err(MihomoError::InvalidConfig(
+            "Windows controller pipe name is invalid".to_owned(),
         ));
     }
     Ok(())
@@ -439,5 +542,27 @@ mod tests {
         )
         .unwrap();
         assert!(!format!("{request:?}").contains("secret-token"));
+    }
+
+    #[test]
+    fn validates_windows_named_pipe_namespace() {
+        assert!(
+            super::validate_windows_pipe_name(r"\\.\pipe\manis-mihomo-0123456789abcdef").is_ok()
+        );
+        for invalid in [
+            "",
+            r"\\.\pipe\",
+            r"\\.\pipe\.",
+            r"\\.\pipe\..",
+            r"\\.\pipe\nested\pipe",
+            r"\\.\pipe\bad/slash",
+            "\\\\.\\pipe\\ctrl\nchar",
+            r"\\server\pipe\manis",
+        ] {
+            assert!(
+                super::validate_windows_pipe_name(invalid).is_err(),
+                "expected {invalid:?} to fail validation"
+            );
+        }
     }
 }
