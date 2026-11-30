@@ -99,8 +99,8 @@ fn decode_snapshot(contents: &str) -> Option<WinInetSnapshot> {
         return None;
     }
     Some(WinInetSnapshot {
-        enabled: decode_optional(fields[1])?,
-        server: decode_optional(fields[2])?,
+        enabled: decode_optional(fields[1])?.into_option(),
+        server: decode_optional(fields[2])?.into_option(),
     })
 }
 
@@ -109,11 +109,27 @@ fn encode_optional(value: Option<&str>) -> String {
 }
 
 #[cfg(not(test))]
-fn decode_optional(value: &str) -> Option<Option<String>> {
+enum DecodedOptional {
+    Absent,
+    Present(String),
+}
+
+#[cfg(not(test))]
+impl DecodedOptional {
+    fn into_option(self) -> Option<String> {
+        match self {
+            Self::Absent => None,
+            Self::Present(value) => Some(value),
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn decode_optional(value: &str) -> Option<DecodedOptional> {
     if value == "-" {
-        Some(None)
+        Some(DecodedOptional::Absent)
     } else {
-        decode_string(value).map(Some)
+        decode_string(value).map(DecodedOptional::Present)
     }
 }
 

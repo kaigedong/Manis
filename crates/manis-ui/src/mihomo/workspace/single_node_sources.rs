@@ -156,6 +156,7 @@ pub(crate) fn load_single_node_sources_in(
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn load_single_node_sources_in(
     _directory: &Path,
 ) -> Result<Vec<StoredSingleNode>, SubscriptionStoreError> {

@@ -112,6 +112,7 @@ pub(crate) fn place_routing_rule_group(
     true
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn valid_routing_rule_group_id(id: &str) -> bool {
     id == MANUAL_ROUTING_RULE_GROUP_ID
         || valid_stored_id(id, QX_RULE_SOURCE_PREFIX)
@@ -186,6 +187,7 @@ pub(crate) fn load_routing_rule_group_order_in(
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn load_routing_rule_group_order_in(
     _directory: &Path,
 ) -> Result<Vec<String>, SubscriptionStoreError> {

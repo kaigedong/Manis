@@ -18,6 +18,7 @@ use crate::{
 
 use super::{ManisApp, PolicySelectionRequest};
 
+#[cfg_attr(windows, allow(dead_code))]
 impl ManisApp {
     pub(crate) fn handle_control_request(
         &mut self,

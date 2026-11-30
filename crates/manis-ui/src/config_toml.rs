@@ -123,6 +123,7 @@ pub(crate) fn write_entry(
     config_path(directory)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn remove_entry(directory: &Path, name: &str) -> Result<(), ConfigTomlError> {
     if !is_config_entry_name(name) {
         return Err(ConfigTomlError::InvalidFormat);

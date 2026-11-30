@@ -15,7 +15,9 @@ use super::SystemProxyError;
 const RECOVERY_FILE: &str = "system-proxy.recovery";
 pub(super) const RECOVERY_VERSION: &str = "manis-system-proxy-v1";
 pub(super) const LEGACY_RELAY_RECOVERY_VERSION: &str = "relay-system-proxy-v1";
+#[cfg_attr(windows, allow(dead_code))]
 const TUN_DNS_RECOVERY_FILE: &str = "tun-dns.recovery";
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) const TUN_DNS_RECOVERY_VERSION: &str = "manis-tun-dns-v1";
 const MAX_RECOVERY_BYTES: u64 = 1024 * 1024;
 
@@ -35,6 +37,7 @@ fn recovery_snapshot_path(language: Language) -> Result<PathBuf, SystemProxyErro
         })
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn tun_dns_recovery_snapshot_path(language: Language) -> Result<PathBuf, SystemProxyError> {
     brand::data_dir()
         .map(|directory| directory.join(TUN_DNS_RECOVERY_FILE))
@@ -55,6 +58,7 @@ pub(super) fn read_tun_dns_recovery_snapshot(
     read_recovery_snapshot_at(&path, language)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn write_tun_dns_recovery_snapshot(
     contents: &str,
     language: Language,
@@ -63,6 +67,7 @@ pub(super) fn write_tun_dns_recovery_snapshot(
     write_recovery_snapshot_at(&path, contents, language)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn delete_tun_dns_recovery_snapshot(language: Language) -> Result<(), SystemProxyError> {
     let path = tun_dns_recovery_snapshot_path(language)?;
     delete_recovery_snapshot_at(&path, language)

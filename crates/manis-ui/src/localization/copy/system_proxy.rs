@@ -25,6 +25,7 @@ pub(crate) const COULD_NOT_DETERMINE_MANIS_DATA_DIRECTORY_FOR_SYSTEM_PROXY_RECOV
         "Could not determine Manis data directory for system proxy recovery",
         "无法确定 Manis 系统代理恢复目录",
     );
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) const COULD_NOT_DETERMINE_MANIS_DATA_DIRECTORY_FOR_TUN_DNS_RECOVERY: LocalizedText =
     LocalizedText::new(
         "Could not determine Manis data directory for TUN DNS recovery",
@@ -56,11 +57,13 @@ pub(crate) const COULD_NOT_NOTIFY_WINDOWS_THAT_PROXY_SETTINGS_CHANGED: Localized
         "Could not notify Windows that proxy settings changed",
         "无法通知 Windows 代理设置更新",
     );
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) const COULD_NOT_PROTECT_MANIS_SYSTEM_PROXY_RECOVERY_DIRECTORY: LocalizedText =
     LocalizedText::new(
         "Could not protect Manis system proxy recovery directory",
         "无法保护 Manis 系统代理恢复目录",
     );
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) const COULD_NOT_PROTECT_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT: LocalizedText =
     LocalizedText::new(
         "Could not protect Manis system proxy recovery snapshot",
@@ -148,6 +151,7 @@ pub(crate) const MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT_IS_INVALID: LocalizedText 
         "Manis 系统代理恢复快照无效",
     );
 #[cfg(not(test))]
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) const MANIS_TUN_DNS_RECOVERY_SNAPSHOT_IS_INVALID: LocalizedText = LocalizedText::new(
     "Manis TUN DNS recovery snapshot is invalid",
     "Manis TUN DNS 恢复快照无效",

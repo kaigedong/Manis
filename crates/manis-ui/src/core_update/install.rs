@@ -73,6 +73,7 @@ pub(super) fn secure_core_directory(path: &Path) -> Result<(), CoreUpdateError> 
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 pub(super) fn secure_core_directory(_path: &Path) -> Result<(), CoreUpdateError> {
     Ok(())
 }
@@ -115,6 +116,7 @@ pub(super) fn make_executable(path: &Path) -> Result<(), CoreUpdateError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 pub(super) fn make_executable(_path: &Path) -> Result<(), CoreUpdateError> {
     Ok(())
 }

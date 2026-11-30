@@ -56,6 +56,7 @@ pub(crate) fn execute_in_store(directory: &Path, request: &ControlRequest) -> Co
     offline::execute_offline(directory, request)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn connection_to_data(connection: &Connection) -> ConnectionData {
     let host = connection
         .metadata
@@ -118,6 +119,7 @@ pub(crate) fn connection_to_data(connection: &Connection) -> ConnectionData {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn filter_connections(
     connections: &[Connection],
     filter: &ConnectionsFilter,

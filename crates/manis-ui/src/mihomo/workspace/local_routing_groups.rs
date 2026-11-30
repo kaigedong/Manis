@@ -55,6 +55,7 @@ impl LocalRoutingRuleGroup {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn encode_local_routing_rule_groups(
     groups: &[LocalRoutingRuleGroup],
 ) -> Result<String, SubscriptionStoreError> {
@@ -100,6 +101,7 @@ fn encode_local_routing_rule_groups(
     Ok(contents)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn decode_local_routing_rule_groups(
     contents: &str,
 ) -> Result<Vec<LocalRoutingRuleGroup>, SubscriptionStoreError> {
@@ -179,6 +181,7 @@ pub(crate) fn load_local_routing_rule_groups_in(
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn load_local_routing_rule_groups_in(
     _directory: &Path,
 ) -> Result<Vec<LocalRoutingRuleGroup>, SubscriptionStoreError> {

@@ -8,6 +8,7 @@ use super::super::{
 #[cfg(not(windows))]
 use super::{require_clean_absolute_store, write_config_entry_bytes};
 
+#[cfg_attr(windows, allow(dead_code))]
 fn encode_node_selection_preferences(
     preferences: &NodeSelectionPreferences,
 ) -> Result<String, SubscriptionStoreError> {
@@ -34,6 +35,7 @@ fn encode_node_selection_preferences(
     Ok(contents)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn decode_node_selection_preferences(
     contents: &str,
 ) -> Result<NodeSelectionPreferences, SubscriptionStoreError> {
@@ -143,6 +145,7 @@ impl NodeSelectionPreferences {
             .map(|(policy, target)| (policy.as_str(), target.as_str()))
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     fn validate(&self) -> Result<(), SubscriptionStoreError> {
         if self.policy_targets.len() > MAX_NODE_SELECTION_POLICY_TARGETS {
             return Err(SubscriptionStoreError::InvalidSource);
@@ -197,6 +200,7 @@ pub(crate) fn load_node_selection_preferences_in(
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn load_node_selection_preferences_in(
     _directory: &Path,
 ) -> Result<NodeSelectionPreferences, SubscriptionStoreError> {

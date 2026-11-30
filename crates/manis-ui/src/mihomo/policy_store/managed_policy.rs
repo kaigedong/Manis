@@ -346,6 +346,7 @@ pub(crate) fn load_managed_policy_groups_in(
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn load_managed_policy_groups_in(
     _directory: &Path,
 ) -> Result<Vec<ManagedPolicyGroup>, SubscriptionStoreError> {
@@ -373,6 +374,7 @@ pub(crate) fn remove_managed_policy_in(
     Err(SubscriptionStoreError::StoreUnavailable)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn encode_managed_policy(group: &ManagedPolicyGroup) -> Result<String, SubscriptionStoreError> {
     group
         .validate()
@@ -407,6 +409,7 @@ fn encode_managed_policy(group: &ManagedPolicyGroup) -> Result<String, Subscript
     Ok(contents)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn decode_managed_policy(
     contents: &str,
     expected_id: &str,
@@ -507,6 +510,7 @@ fn decode_managed_policy(
     Ok(group)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn valid_managed_policy_id(id: &str) -> bool {
     valid_stored_id(id, MANAGED_POLICY_PREFIX) || valid_stored_id(id, LEGACY_MANAGED_POLICY_PREFIX)
 }

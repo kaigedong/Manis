@@ -121,6 +121,7 @@ pub(crate) enum RemoteSourceRefreshInterval {
 }
 
 impl RemoteSourceRefreshInterval {
+    #[cfg_attr(windows, allow(dead_code))]
     fn key(self) -> &'static str {
         match self {
             Self::Manual => "manual",
@@ -131,6 +132,7 @@ impl RemoteSourceRefreshInterval {
         }
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     fn parse_key(input: &str) -> Option<Self> {
         match input {
             "manual" => Some(Self::Manual),
@@ -230,6 +232,7 @@ pub(crate) struct StoredQxRuleSource {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SaveQxRuleSourceOutcome {
     Created(StoredQxRuleSource),
+    #[cfg_attr(windows, allow(dead_code))]
     Existing(StoredQxRuleSource),
 }
 
@@ -313,6 +316,7 @@ impl fmt::Display for SubscriptionStoreError {
 
 impl Error for SubscriptionStoreError {}
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn storage_version_supported(
     actual: Option<&str>,
     current: &str,
@@ -321,6 +325,7 @@ pub(super) fn storage_version_supported(
     actual.is_some_and(|actual| actual == current || actual == legacy_relay)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn encode_hex(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(value.len() * 2);
@@ -331,6 +336,7 @@ pub(super) fn encode_hex(value: &str) -> String {
     encoded
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn decode_hex(value: &str) -> Result<String, SubscriptionStoreError> {
     if !value.len().is_multiple_of(2) {
         return Err(SubscriptionStoreError::StoredSourceUnavailable);
@@ -345,6 +351,7 @@ pub(super) fn decode_hex(value: &str) -> Result<String, SubscriptionStoreError> 
     String::from_utf8(decoded).map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn decode_hex_digit(value: u8) -> Result<u8, SubscriptionStoreError> {
     match value {
         b'0'..=b'9' => Ok(value - b'0'),
@@ -373,6 +380,7 @@ pub(super) fn current_unix_nanos() -> u128 {
         .as_nanos()
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn valid_stored_id(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix).is_some_and(|suffix| {
         !suffix.is_empty()

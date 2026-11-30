@@ -139,6 +139,7 @@ const SAVED_SINGLE_NODE_SUFFIX: &str = ".vless";
 const SAVED_SINGLE_NODE_VERSION: &str = "manis-single-node-source-v1";
 #[cfg(not(windows))]
 const LEGACY_SAVED_SINGLE_NODE_VERSION: &str = "manis-vless-source-v1";
+#[cfg_attr(windows, allow(dead_code))]
 const QX_RULE_SOURCE_PREFIX: &str = "qx-rule-";
 #[cfg(not(windows))]
 const QX_RULE_SOURCE_SUFFIX: &str = ".qxrules";
@@ -150,6 +151,7 @@ const LEGACY_MANIS_QX_RULE_SOURCE_VERSION_V2: &str = "manis-qx-rule-source-v2";
 const LEGACY_MANIS_QX_RULE_SOURCE_VERSION: &str = "manis-qx-rule-source-v1";
 #[cfg(not(windows))]
 const LEGACY_RELAY_QX_RULE_SOURCE_VERSION: &str = "relay-qx-rule-source-v1";
+#[cfg_attr(windows, allow(dead_code))]
 const MAX_QX_RULE_SOURCE_CONTENT_BYTES: usize = 1024 * 1024;
 #[cfg(not(windows))]
 const MAX_QX_RULE_SOURCE_FILE_BYTES: u64 = 2 * 1024 * 1024 + 64 * 1024;
@@ -157,6 +159,7 @@ const MAX_QX_RULE_SOURCE_FILE_BYTES: u64 = 2 * 1024 * 1024 + 64 * 1024;
 const ROUTING_RULE_GROUP_ORDER_FILE: &str = "routing-rule-group-order.state";
 #[cfg(not(windows))]
 const ROUTING_RULE_GROUP_ORDER_VERSION: &str = "manis-routing-rule-group-order-v1";
+#[cfg_attr(windows, allow(dead_code))]
 const MAX_ROUTING_RULE_GROUPS: usize = 257;
 #[cfg(not(windows))]
 const MAX_ROUTING_RULE_GROUP_ORDER_FILE_BYTES: u64 = 64 * 1024;
@@ -164,8 +167,11 @@ pub(crate) const MANUAL_ROUTING_RULE_GROUP_ID: &str = "manual";
 const LOCAL_ROUTING_RULE_GROUP_PREFIX: &str = "local-rule-";
 #[cfg(not(windows))]
 const LOCAL_ROUTING_RULE_GROUPS_FILE: &str = "local-routing-rule-groups.state";
+#[cfg_attr(windows, allow(dead_code))]
 const LOCAL_ROUTING_RULE_GROUPS_VERSION: &str = "manis.local-routing-rule-groups.v1";
+#[cfg_attr(windows, allow(dead_code))]
 const MAX_LOCAL_ROUTING_RULE_GROUP_RULES: usize = 512;
+#[cfg_attr(windows, allow(dead_code))]
 const MAX_LOCAL_ROUTING_RULE_GROUPS_FILE_BYTES: u64 = 256 * 1024;
 #[cfg(not(windows))]
 const WORKSPACE_STATE_FILE: &str = "workspace.state";
@@ -173,18 +179,25 @@ const WORKSPACE_STATE_FILE: &str = "workspace.state";
 const ROUTING_MODE_FILE: &str = "routing.mode";
 #[cfg(not(windows))]
 const NODE_SELECTION_PREFERENCES_FILE: &str = "node-selection.state";
+#[cfg_attr(windows, allow(dead_code))]
 const NODE_SELECTION_PREFERENCES_VERSION: &str = "manis-node-selection-v1";
+#[cfg_attr(windows, allow(dead_code))]
 const LEGACY_RELAY_NODE_SELECTION_PREFERENCES_VERSION: &str = "relay-node-selection-v1";
 const MAX_NODE_SELECTION_POLICY_TARGETS: usize = 256;
+#[cfg_attr(windows, allow(dead_code))]
 const MAX_NODE_SELECTION_FILE_BYTES: u64 = 64 * 1024;
 const MANAGED_POLICY_PREFIX: &str = "policy-";
 #[cfg(not(windows))]
 const MANAGED_POLICY_SUFFIX: &str = ".policy";
+#[cfg_attr(windows, allow(dead_code))]
 const MANAGED_POLICY_VERSION: &str = "manis-policy-group-v1";
+#[cfg_attr(windows, allow(dead_code))]
 const LEGACY_MANAGED_POLICY_PREFIX: &str = "group-";
 #[cfg(not(windows))]
 const LEGACY_MANAGED_POLICY_SUFFIX: &str = ".group";
+#[cfg_attr(windows, allow(dead_code))]
 const LEGACY_MANIS_MANAGED_POLICY_VERSION: &str = "manis-node-group-v1";
+#[cfg_attr(windows, allow(dead_code))]
 const LEGACY_RELAY_MANAGED_POLICY_VERSION: &str = "relay-node-group-v1";
 #[cfg(not(windows))]
 const MAX_MANAGED_POLICIES: usize = 32;

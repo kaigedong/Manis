@@ -125,6 +125,10 @@ pub(crate) struct TunDnsSession {
 
 impl TunDnsSession {
     #[cfg(not(test))]
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux")),
+        allow(clippy::unnecessary_wraps)
+    )]
     pub(crate) fn recover_stale_with_language(
         &mut self,
         language: Language,
@@ -185,6 +189,10 @@ impl TunDnsSession {
         Ok(())
     }
 
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux")),
+        allow(clippy::unnecessary_wraps)
+    )]
     pub(crate) fn disable_with_language(
         &mut self,
         language: Language,

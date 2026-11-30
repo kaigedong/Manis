@@ -200,6 +200,10 @@ impl ControllerRuntime {
         Ok(())
     }
 
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux")),
+        allow(clippy::unused_self, clippy::unnecessary_wraps)
+    )]
     fn prepare_tun_activation(&self) -> Result<(), LoadError> {
         #[cfg(target_os = "macos")]
         {

@@ -55,6 +55,7 @@ pub(crate) fn load_collapsed_groups_in(
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn load_collapsed_groups_in(
     _directory: &Path,
 ) -> Result<Vec<String>, SubscriptionStoreError> {
@@ -98,6 +99,7 @@ pub(crate) fn load_routing_mode_in(
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn load_routing_mode_in(
     _directory: &Path,
 ) -> Result<RoutingMode, SubscriptionStoreError> {
@@ -209,6 +211,7 @@ pub(crate) fn load_custom_proxy_dns_entries_in(
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn load_custom_proxy_dns_entries_in(
     _directory: &Path,
 ) -> Result<Vec<StoredProxyDnsEntry>, SubscriptionStoreError> {

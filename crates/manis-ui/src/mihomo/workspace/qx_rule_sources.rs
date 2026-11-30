@@ -120,6 +120,7 @@ pub(crate) fn load_qx_rule_sources_in(
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn load_qx_rule_sources_in(
     _directory: &Path,
 ) -> Result<Vec<StoredQxRuleSource>, SubscriptionStoreError> {
@@ -646,6 +647,7 @@ fn decode_qx_rule_source_with_url(
     })
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn validate_qx_rule_source_content(
     content: &str,
 ) -> Result<(usize, usize), SubscriptionStoreError> {
