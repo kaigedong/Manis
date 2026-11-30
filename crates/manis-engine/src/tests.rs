@@ -19,6 +19,7 @@ use super::{
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 struct TempLayout {
+    id: u64,
     root: PathBuf,
     binary: PathBuf,
     config: PathBuf,
@@ -37,10 +38,27 @@ impl TempLayout {
         fs::write(&binary, b"fixture").expect("write fake binary");
         fs::write(&config, b"mixed-port: 0\n").expect("write fake config");
         Self {
+            id,
             root,
             binary,
             config,
             data_dir,
+        }
+    }
+
+    fn controller_endpoint(&self) -> ControllerEndpoint {
+        #[cfg(windows)]
+        {
+            ControllerEndpoint::NamedPipe(format!(
+                r"\\.\pipe\manis-engine-test-{}-{}",
+                std::process::id(),
+                self.id
+            ))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self.id;
+            ControllerEndpoint::UnixSocket(self.data_dir.join("controller.sock"))
         }
     }
 
@@ -49,7 +67,7 @@ impl TempLayout {
             self.binary.clone(),
             self.config.clone(),
             self.data_dir.clone(),
-            ControllerEndpoint::UnixSocket(self.data_dir.join("controller.sock")),
+            self.controller_endpoint(),
         )
     }
 }
@@ -171,6 +189,16 @@ fn builds_validation_and_launch_commands_from_isolated_paths() {
             layout.config.clone().into_os_string(),
         ]
     );
+    let expected_controller_args = match config.controller() {
+        ControllerEndpoint::UnixSocket(path) => [
+            OsString::from("-ext-ctl-unix"),
+            path.clone().into_os_string(),
+        ],
+        ControllerEndpoint::NamedPipe(name) => {
+            [OsString::from("-ext-ctl-pipe"), OsString::from(name)]
+        }
+        ControllerEndpoint::Tcp(_) => unreachable!("TempLayout uses a local IPC controller"),
+    };
     assert_eq!(
         launch.args(),
         &[
@@ -178,8 +206,8 @@ fn builds_validation_and_launch_commands_from_isolated_paths() {
             layout.data_dir.clone().into_os_string(),
             OsString::from("-f"),
             layout.config.clone().into_os_string(),
-            OsString::from("-ext-ctl-unix"),
-            layout.data_dir.join("controller.sock").into_os_string(),
+            expected_controller_args[0].clone(),
+            expected_controller_args[1].clone(),
         ]
     );
 }
@@ -209,9 +237,17 @@ fn rejects_relative_and_non_loopback_runtime_boundaries() {
         PathBuf::from("mihomo"),
         layout.config.clone(),
         layout.data_dir.clone(),
-        ControllerEndpoint::UnixSocket(layout.data_dir.join("controller.sock")),
+        layout.controller_endpoint(),
     );
     assert!(relative.validate().is_err());
+
+    let bad_pipe = ManagedEngineConfig::new(
+        layout.binary.clone(),
+        layout.config.clone(),
+        layout.data_dir.clone(),
+        ControllerEndpoint::NamedPipe("not-a-pipe".to_owned()),
+    );
+    assert!(bad_pipe.validate().is_err());
 
     let remote = ManagedEngineConfig::new(
         layout.binary.clone(),
