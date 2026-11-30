@@ -12,7 +12,7 @@ use gpui_component::{
 use manis_core::WindowSizeClass;
 use manis_profile::QxRuleKind;
 
-use crate::app::{ManisApp, QxRuleImportFeedback, QxRuleList};
+use crate::app::{ManisApp, QxRuleImportFeedback};
 use crate::{
     components::{
         ActionRole, dialog_footer_surface, dialog_header_surface, empty_state, style_action_button,

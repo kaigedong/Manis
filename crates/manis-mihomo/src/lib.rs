@@ -20,6 +20,6 @@ pub use live::LiveController;
 pub use manis_core::RoutingMode;
 pub use models::{
     Connection, ConnectionMetadata, ConnectionsState, DelayHistory, GroupKind, MihomoLogEntry,
-    MihomoPolicyGroup, MihomoSnapshot, ObservedRouteEvidence, PolicyGroup, Proxy, ProxyProvider,
-    Rule, RuleExtra, RuntimeConfig, RuntimeTunConfig, VersionInfo,
+    MihomoMemoryUsage, MihomoPolicyGroup, MihomoSnapshot, ObservedRouteEvidence, PolicyGroup,
+    Proxy, ProxyProvider, Rule, RuleExtra, RuntimeConfig, RuntimeTunConfig, VersionInfo,
 };

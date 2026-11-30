@@ -269,6 +269,14 @@ pub struct MihomoLogEntry {
     pub payload: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+pub struct MihomoMemoryUsage {
+    #[serde(default)]
+    pub inuse: u64,
+    #[serde(default)]
+    pub oslimit: u64,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Connection {
     #[serde(default)]

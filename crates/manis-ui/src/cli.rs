@@ -438,6 +438,22 @@ fn print_status(data: &serde_json::Value, source_tag: &str) {
             status.custom_doh_enabled_count,
             status.custom_doh_total_count
         );
+        if status.ui_memory_bytes.is_some() || status.kernel_memory_bytes.is_some() {
+            let format_mib = |bytes: Option<u64>| {
+                bytes.map_or_else(
+                    || "—".to_owned(),
+                    |b| {
+                        const MIB: u64 = 1024 * 1024;
+                        format!("{}.{} MiB", b / MIB, (b % MIB) * 10 / MIB)
+                    },
+                )
+            };
+            println!(
+                "  memory:      ui={} core={}",
+                format_mib(status.ui_memory_bytes),
+                format_mib(status.kernel_memory_bytes),
+            );
+        }
     }
 }
 

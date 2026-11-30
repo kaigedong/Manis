@@ -61,7 +61,7 @@ impl ManisApp {
             .child(div().h(Space::Sm.px()))
             .child(self.rail_workspaces(theme, wide, cx))
             .child(div().flex_1().min_h(px(0.0)))
-            .when(wide, |rail| rail.child(self.rail_telemetry(theme)))
+            .when(wide, |rail| rail.child(self.rail_telemetry(theme, cx)))
             .child(self.rail_tools(theme, wide, cx))
     }
 
@@ -233,7 +233,7 @@ impl ManisApp {
 
     /// The rail's live telemetry card: exit, mode and cumulative traffic, replacing the old
     /// full-width bottom status strip.
-    fn rail_telemetry(&self, theme: Theme) -> Stateful<Div> {
+    fn rail_telemetry(&self, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let language = self.language();
         let exit = self.managed_policies.node_selections.global().map_or_else(
             || language.localized(copy::app::NO_EXIT_SELECTED).to_owned(),
@@ -255,11 +255,6 @@ impl ManisApp {
             ),
             _ => ("↓ —".to_owned(), "↑ —".to_owned()),
         };
-        let kernel = controller_status_label(
-            &self.controller,
-            self.runtime.kind().display_name(),
-            language,
-        );
         let status_tooltip = self.status.clone();
         crate::components::card_surface(theme)
             .id("rail-telemetry")
@@ -285,15 +280,10 @@ impl ManisApp {
                     .child(exit),
             )
             .child(Self::telemetry_traffic_row(theme, download, upload))
-            .child(
-                div()
-                    .text_size(TextRole::Metadata.size())
-                    .line_height(TextRole::Metadata.line_height())
-                    .text_color(theme.text_tertiary)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(kernel),
-            )
+            .when_some(self.telemetry_memory_row(theme, language), |card, row| {
+                card.child(row)
+            })
+            .child(self.telemetry_kernel_row(theme, language, cx))
             .when_some(self.live_status_issue(), |card, issue| {
                 // A live-stream problem outranks the mode colour but must stay explainable.
                 card.child(
@@ -308,6 +298,73 @@ impl ManisApp {
                         .child(issue),
                 )
             })
+    }
+
+    fn telemetry_kernel_row(
+        &self,
+        theme: Theme,
+        language: super::Language,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if let super::ControllerState::Connected {
+            version,
+            active_connections,
+            ..
+        } = &self.controller
+        {
+            let kernel_prefix = format!("{} {version} ·", self.runtime.kind().display_name());
+            let connections_label =
+                language.count(super::CountNoun::Connection, *active_connections);
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .min_w(px(0.0))
+                .text_size(TextRole::Metadata.size())
+                .line_height(TextRole::Metadata.line_height())
+                .text_color(theme.text_tertiary)
+                .child(div().flex_shrink_0().child(kernel_prefix))
+                .child(
+                    div()
+                        .id("rail-telemetry-connections")
+                        .debug_selector(|| "rail-telemetry-connections".to_owned())
+                        .role(Role::Button)
+                        .aria_label(connections_label.clone())
+                        .tab_stop(true)
+                        .focusable()
+                        .cursor_pointer()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .rounded(px(4.0))
+                        .px(px(2.0))
+                        .mx(px(-2.0))
+                        .text_color(theme.text_secondary)
+                        .hover(move |item| {
+                            item.bg(theme.surface_high).text_color(theme.action_primary)
+                        })
+                        .border_1()
+                        .border_color(gpui::rgba(0x0000_0000))
+                        .focus_visible(move |item| item.border_color(theme.focus_ring))
+                        .child(connections_label)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_primary_workspace(PrimaryWorkspace::Activity, cx);
+                        })),
+                );
+        }
+        let kernel = controller_status_label(
+            &self.controller,
+            self.runtime.kind().display_name(),
+            language,
+        );
+        div()
+            .text_size(TextRole::Metadata.size())
+            .line_height(TextRole::Metadata.line_height())
+            .text_color(theme.text_tertiary)
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(kernel)
     }
 
     fn telemetry_mode_row(
@@ -354,6 +411,37 @@ impl ManisApp {
             .text_color(theme.text_secondary)
             .child(download)
             .child(upload)
+    }
+
+    fn telemetry_memory_row(
+        &self,
+        theme: Theme,
+        language: super::Language,
+    ) -> Option<Stateful<Div>> {
+        let ui = self.memory_usage.ui_bytes;
+        let kernel = if matches!(self.controller, super::ControllerState::Connected { .. }) {
+            self.memory_usage.kernel_bytes
+        } else {
+            None
+        };
+        if ui.is_none() && kernel.is_none() {
+            return None;
+        }
+        let summary = format_memory_summary(ui, kernel, language);
+        let tooltip = format_memory_tooltip(ui, kernel, language);
+        Some(
+            div()
+                .id("rail-telemetry-memory")
+                .debug_selector(|| "rail-telemetry-memory".to_owned())
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .font_family(crate::theme::MONO_FAMILY)
+                .text_size(TextRole::Metadata.size())
+                .line_height(TextRole::Metadata.line_height())
+                .text_color(theme.text_tertiary)
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(summary),
+        )
     }
 
     fn rail_tools(&self, theme: Theme, wide: bool, cx: &mut Context<Self>) -> Div {
@@ -829,7 +917,7 @@ impl ManisApp {
                 language.message(Message::Logs).to_owned(),
                 language.count(
                     super::CountNoun::Log,
-                    self.kernel_logs.len() + crate::diagnostics::recent_ui_logs().len(),
+                    self.kernel_logs.len() + crate::diagnostics::ui_log_count(),
                 ),
             ),
             PrimaryWorkspace::Configuration => (
@@ -1079,5 +1167,136 @@ impl ManisApp {
             self.maybe_auto_check_app_update(cx);
         }
         cx.notify();
+    }
+}
+
+fn format_memory_summary(
+    ui_bytes: Option<u64>,
+    kernel_bytes: Option<u64>,
+    language: super::Language,
+) -> String {
+    match (language, ui_bytes, kernel_bytes) {
+        (super::Language::SimplifiedChinese, Some(ui), Some(kernel)) => {
+            format!("内存 {} · 内核 {}", format_bytes(ui), format_bytes(kernel))
+        }
+        (super::Language::SimplifiedChinese, Some(ui), None) => {
+            format!("内存 {}", format_bytes(ui))
+        }
+        (super::Language::SimplifiedChinese, None, Some(kernel)) => {
+            format!("内核内存 {}", format_bytes(kernel))
+        }
+        (super::Language::English, Some(ui), Some(kernel)) => {
+            format!("RAM {} · Core {}", format_bytes(ui), format_bytes(kernel))
+        }
+        (super::Language::English, Some(ui), None) => format!("RAM {}", format_bytes(ui)),
+        (super::Language::English, None, Some(kernel)) => {
+            format!("Core RAM {}", format_bytes(kernel))
+        }
+        (_, None, None) => String::new(),
+    }
+}
+
+fn format_memory_tooltip(
+    ui_bytes: Option<u64>,
+    kernel_bytes: Option<u64>,
+    language: super::Language,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(ui) = ui_bytes {
+        parts.push(match language {
+            super::Language::SimplifiedChinese => {
+                format!("Manis 物理内存：{}（与系统监视器一致）", format_bytes(ui))
+            }
+            super::Language::English => {
+                format!("Manis physical footprint: {}", format_bytes(ui))
+            }
+        });
+    }
+    if let Some(kernel) = kernel_bytes {
+        parts.push(match language {
+            super::Language::SimplifiedChinese => {
+                format!("Mihomo 堆内存：{}（/memory）", format_bytes(kernel))
+            }
+            super::Language::English => {
+                format!("Mihomo Go heap in-use: {}", format_bytes(kernel))
+            }
+        });
+    }
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, Modifiers};
+    use manis_core::PrimaryWorkspace;
+
+    use super::{format_memory_summary, format_memory_tooltip};
+    use crate::app::{ControllerState, Language, ManisApp};
+
+    #[test]
+    fn memory_summary_and_tooltip_format_ui_and_kernel_split() {
+        assert_eq!(
+            format_memory_summary(
+                Some(64 * 1024 * 1024),
+                Some(24 * 1024 * 1024),
+                Language::SimplifiedChinese,
+            ),
+            "内存 64.0 MiB · 内核 24.0 MiB"
+        );
+        assert_eq!(
+            format_memory_summary(Some(64 * 1024 * 1024), None, Language::English),
+            "RAM 64.0 MiB"
+        );
+        let tip = format_memory_tooltip(
+            Some(64 * 1024 * 1024),
+            Some(24 * 1024 * 1024),
+            Language::SimplifiedChinese,
+        );
+        assert!(
+            tip.contains("64.0 MiB") && tip.contains("24.0 MiB"),
+            "{tip}"
+        );
+    }
+
+    #[gpui::test]
+    fn clicking_telemetry_connections_opens_activity_workspace(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let entity = cx.new(|_| {
+                let mut manis = ManisApp::with_fixture_controller("http://127.0.0.1:1");
+                manis.primary_workspace = PrimaryWorkspace::Nodes;
+                manis.memory_usage = crate::memory::MemorySnapshot {
+                    ui_bytes: Some(58 * 1024 * 1024),
+                    kernel_bytes: Some(24 * 1024 * 1024),
+                };
+                manis.controller = ControllerState::Connected {
+                    endpoint: "http://127.0.0.1:1".to_owned(),
+                    version: "v1.19.34".to_owned(),
+                    active_connections: 56,
+                    download_total: 1024,
+                    upload_total: 512,
+                };
+                manis
+            });
+            app = Some(entity.clone());
+            crate::root(entity, window, cx)
+        });
+        let app = app.expect("fixture app");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            cx.debug_bounds("rail-telemetry-memory").is_some(),
+            "memory telemetry row should render when memory bytes are present"
+        );
+        let bounds = cx
+            .debug_bounds("rail-telemetry-connections")
+            .expect("active connections link should render in wide rail telemetry");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.primary_workspace, PrimaryWorkspace::Activity);
+        });
     }
 }

@@ -39,6 +39,8 @@ fn complete_benchmark(delay_name: &str, delay_ms: u16) -> GroupBenchmarkState {
 
 #[path = "tests/benchmark.rs"]
 mod benchmark;
+#[path = "tests/perf_budget.rs"]
+mod perf_budget;
 #[path = "tests/policy.rs"]
 mod policy;
 #[path = "tests/proxy_mode.rs"]

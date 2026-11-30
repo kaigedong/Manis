@@ -196,6 +196,8 @@ pub struct ManisApp {
     live_generation: u64,
     managed_health_tick: u8,
     live_status: LiveStreamStatus,
+    memory_usage: crate::memory::MemorySnapshot,
+    memory_sampler: Option<gpui::Task<()>>,
     kernel_logs: VecDeque<KernelLogEntry>,
     exit_ips: BTreeMap<String, (Option<String>, u64)>,
     exit_ip_probe_active: bool,
@@ -413,6 +415,11 @@ impl ManisApp {
             live_generation: 0,
             managed_health_tick: 0,
             live_status: LiveStreamStatus::default(),
+            memory_usage: crate::memory::MemorySnapshot {
+                ui_bytes: crate::memory::sample_ui_memory_bytes(),
+                kernel_bytes: None,
+            },
+            memory_sampler: None,
             kernel_logs: VecDeque::with_capacity(500),
             exit_ips,
             exit_ip_probe_active: false,
@@ -451,6 +458,7 @@ impl ManisApp {
         crate::theme::sync_component_theme(self.theme(), self.dark, Some(window), cx);
         self.sync_window_inputs(window, cx);
         self.ensure_source_refresh_scheduler(cx);
+        self.ensure_memory_sampler(cx);
         let _previous =
             self.lifecycle_subscriptions
                 .window_bounds

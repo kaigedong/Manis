@@ -11,7 +11,7 @@ use serde::de::IgnoredAny;
 use ureq::http::Method;
 
 use crate::http::{Target, body_error};
-use crate::{ConnectionsState, ControllerConfig, MihomoError, MihomoLogEntry};
+use crate::{ConnectionsState, ControllerConfig, MihomoError, MihomoLogEntry, MihomoMemoryUsage};
 
 const STREAM_FRAME_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -88,6 +88,25 @@ impl LiveController {
                 source,
             })?;
             receive(entry);
+            Ok(())
+        })
+    }
+
+    /// Streams Mihomo Go runtime memory usage snapshots until cancellation or a transport failure.
+    ///
+    /// # Errors
+    /// Returns a bounded HTTP, I/O, or JSON error without including controller credentials.
+    pub fn stream_memory(
+        &self,
+        cancelled: &Arc<AtomicBool>,
+        mut receive: impl FnMut(MihomoMemoryUsage),
+    ) -> Result<(), MihomoError> {
+        self.stream_json("/memory", cancelled, |frame| {
+            let usage = serde_json::from_str(frame).map_err(|source| MihomoError::Json {
+                endpoint: "/memory".to_owned(),
+                source,
+            })?;
+            receive(usage);
             Ok(())
         })
     }

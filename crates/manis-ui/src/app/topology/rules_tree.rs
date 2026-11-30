@@ -7,7 +7,6 @@ use gpui::{
 };
 use gpui_component::{Disableable as _, Icon, IconName, Sizable as _, switch::Switch};
 use manis_core::WindowSizeClass;
-use manis_profile::QxRuleList;
 
 use super::{
     BezierEdge, EdgeOrientation, LayoutRegistry, PortSide, RulesTreeFocus,
@@ -713,15 +712,10 @@ impl ManisApp {
                 .enumerate()
                 .find(|(_, source)| source.id == *group_id)
             {
-                let parsed = QxRuleList::parse(&source.content);
+                let parsed = crate::mihomo::parsed_qx_rules(source);
                 let target = self.effective_rule_target(source.target_policy.as_str(), language);
                 let name = Self::qx_rule_source_name(source, source_index, language);
-                let samples = parsed
-                    .rules
-                    .iter()
-                    .take(2)
-                    .map(|rule| rule.value.clone())
-                    .collect();
+                let samples = parsed.samples.clone();
                 entries.push(RuleColumnEntry::Single(RuleTreeItem {
                     id: format!("remote:{}", source.id),
                     order: order_label,

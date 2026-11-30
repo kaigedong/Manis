@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use manis_mihomo::{
     ConnectionsState, ControllerConfig, LiveController, MihomoError, MihomoLogEntry,
+    MihomoMemoryUsage,
 };
 
 #[cfg(unix)]
@@ -57,12 +58,14 @@ impl Default for LiveStreamStatus {
 #[derive(Default)]
 pub(super) struct LiveMailbox {
     pub(super) latest_connections: Option<ConnectionsState>,
+    pub(super) latest_memory: Option<MihomoMemoryUsage>,
     pub(super) logs: VecDeque<KernelLogEntry>,
     pub(super) status: LiveStreamStatus,
 }
 
 pub(crate) struct LiveRuntimeUpdate {
     pub connections: Option<ConnectionsState>,
+    pub memory: Option<MihomoMemoryUsage>,
     pub logs: Vec<KernelLogEntry>,
     pub status: LiveStreamStatus,
 }
@@ -81,7 +84,8 @@ impl LiveRuntimeSession {
         let cancelled = Arc::new(AtomicBool::new(false));
         let mailbox = Arc::new(Mutex::new(LiveMailbox::default()));
         spawn_connection_stream(controller.clone(), cancelled.clone(), mailbox.clone());
-        spawn_log_stream(controller, cancelled.clone(), mailbox.clone());
+        spawn_log_stream(controller.clone(), cancelled.clone(), mailbox.clone());
+        spawn_memory_stream(controller, cancelled.clone(), mailbox.clone());
         Ok(Self { cancelled, mailbox })
     }
 
@@ -89,6 +93,7 @@ impl LiveRuntimeSession {
         let Ok(mut mailbox) = self.mailbox.lock() else {
             return LiveRuntimeUpdate {
                 connections: None,
+                memory: None,
                 logs: Vec::new(),
                 status: LiveStreamStatus {
                     activity: LiveStreamPhase::Unavailable,
@@ -98,6 +103,7 @@ impl LiveRuntimeSession {
         };
         LiveRuntimeUpdate {
             connections: mailbox.latest_connections.take(),
+            memory: mailbox.latest_memory.take(),
             logs: mailbox.logs.drain(..).collect(),
             status: mailbox.status.clone(),
         }
@@ -182,6 +188,22 @@ fn spawn_log_stream(
                 set_live_status(&mailbox, false, safe_stream_error(error));
             }
             result
+        });
+    });
+}
+
+fn spawn_memory_stream(
+    controller: LiveController,
+    cancelled: Arc<AtomicBool>,
+    mailbox: Arc<Mutex<LiveMailbox>>,
+) {
+    thread::spawn(move || {
+        reconnect_live_stream(&cancelled, Duration::from_secs(3), |_attempt| {
+            controller.stream_memory(&cancelled, |usage| {
+                if let Ok(mut mailbox) = mailbox.lock() {
+                    mailbox.latest_memory = Some(usage);
+                }
+            })
         });
     });
 }

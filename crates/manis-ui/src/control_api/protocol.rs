@@ -121,6 +121,8 @@ pub(crate) struct StatusData {
     pub(crate) active_connections: usize,
     pub(crate) upload_total_bytes: u64,
     pub(crate) download_total_bytes: u64,
+    pub(crate) ui_memory_bytes: Option<u64>,
+    pub(crate) kernel_memory_bytes: Option<u64>,
     pub(crate) policy_group_count: usize,
     pub(crate) custom_doh_enabled_count: usize,
     pub(crate) custom_doh_total_count: usize,

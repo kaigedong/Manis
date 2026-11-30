@@ -119,14 +119,50 @@ impl ManisApp {
             return;
         };
         let update = session.drain();
+        let mut changed = self.live_status != update.status;
         self.live_status = update.status;
-        for entry in update.logs {
-            if self.kernel_logs.len() == 500 {
-                self.kernel_logs.pop_front();
+        if !update.logs.is_empty() {
+            changed = true;
+            for entry in update.logs {
+                if self.kernel_logs.len() == 500 {
+                    self.kernel_logs.pop_front();
+                }
+                self.kernel_logs.push_back(entry);
             }
-            self.kernel_logs.push_back(entry);
+        }
+        if let Some(memory) = update.memory {
+            let next = crate::memory::MemorySnapshot {
+                ui_bytes: self.memory_usage.ui_bytes,
+                kernel_bytes: (memory.inuse > 0).then_some(memory.inuse),
+            };
+            if self.memory_usage.changed_visibly(next) {
+                changed = true;
+            }
+            self.memory_usage = next;
         }
         if let Some(connections) = update.connections {
+            let previous_snapshot = match &self.controller {
+                ControllerState::Connected {
+                    active_connections,
+                    download_total,
+                    upload_total,
+                    ..
+                } => Some((*active_connections, *download_total, *upload_total)),
+                _ => None,
+            };
+            let next_count = connections.connections.len();
+            let same_summary = previous_snapshot
+                == Some((
+                    next_count,
+                    connections.download_total,
+                    connections.upload_total,
+                ));
+            if self.primary_workspace == manis_core::PrimaryWorkspace::Activity
+                || !same_summary
+                || self.active_connections != connections.connections
+            {
+                changed = true;
+            }
             self.active_connections = connections.connections;
             if let ControllerState::Connected {
                 active_connections,
@@ -135,12 +171,14 @@ impl ManisApp {
                 ..
             } = &mut self.controller
             {
-                *active_connections = self.active_connections.len();
+                *active_connections = next_count;
                 *download_total = connections.download_total;
                 *upload_total = connections.upload_total;
             }
         }
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
@@ -150,6 +188,46 @@ impl ManisApp {
             }
         })
         .detach();
+    }
+
+    /// Periodically samples the Manis UI process's physical memory footprint every 3 seconds.
+    ///
+    /// Runs only for non-fixture sessions so deterministic GPUI tests do not spawn unbounded
+    /// background timers, and only notifies GPUI when displayed memory changes visibly.
+    pub(in crate::app) fn ensure_memory_sampler(&mut self, cx: &mut Context<Self>) {
+        if self.memory_sampler.is_some() || self.runtime.is_fixture() {
+            return;
+        }
+        self.memory_sampler = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let ui_bytes = cx
+                    .background_executor()
+                    .spawn(async move { crate::memory::sample_ui_memory_bytes() })
+                    .await;
+                let Some(this) = this.upgrade() else {
+                    break;
+                };
+                this.update(cx, |this, cx| {
+                    let kernel_bytes =
+                        if matches!(this.controller, ControllerState::Connected { .. }) {
+                            this.memory_usage.kernel_bytes
+                        } else {
+                            None
+                        };
+                    let next = crate::memory::MemorySnapshot {
+                        ui_bytes,
+                        kernel_bytes,
+                    };
+                    if this.memory_usage.changed_visibly(next) {
+                        this.memory_usage = next;
+                        cx.notify();
+                    } else {
+                        this.memory_usage = next;
+                    }
+                });
+            }
+        }));
     }
 
     pub(in crate::app) fn fail_safe_stopped_managed_kernel(

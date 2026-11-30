@@ -106,6 +106,8 @@ fn offline_status(store_dir: &Path) -> ControlResponse {
             active_connections: 0,
             upload_total_bytes: 0,
             download_total_bytes: 0,
+            ui_memory_bytes: None,
+            kernel_memory_bytes: None,
             policy_group_count: policies.len(),
             custom_doh_enabled_count: doh_enabled,
             custom_doh_total_count: doh_entries.len(),

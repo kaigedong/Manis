@@ -12,9 +12,9 @@ const FINAL_FALLBACK_POPOVER_ID: &str = "__final_fallback__";
 use super::{
     AnyElement, Button, ButtonVariant, ButtonVariants, Collapsible, Context, Div, FluentBuilder,
     FontWeight, InteractiveElement, IntoElement, Language, MANUAL_RULES_EXPANSION_KEY, ManisApp,
-    Message, ParentElement, QxRuleKind, QxRuleList, Radius, RuleGroupRenderContext, RuleRowScope,
-    Space, Stateful, Styled, TextRole, Theme, copy, div, empty_state, mihomo, px,
-    rule_group_is_open, rule_source_expansion_key, source_update_label,
+    Message, ParentElement, QxRuleKind, Radius, RuleGroupRenderContext, RuleRowScope, Space,
+    Stateful, Styled, TextRole, Theme, copy, div, empty_state, mihomo, px, rule_group_is_open,
+    rule_source_expansion_key, source_update_label,
 };
 
 /// Everything a priority-pipeline card header needs beyond the group's own rules.
@@ -187,21 +187,26 @@ impl ManisApp {
             .count();
         let detail =
             copy::configuration::manual_group_detail(language, regular_count, disabled_count);
+        let open = rule_group_is_open(&self.node_workspace, MANUAL_RULES_EXPANSION_KEY);
         let mut rules = Self::rule_group_rows(compact, theme);
-        for (index, rule) in self.manual_rules.iter().enumerate() {
-            if rule.is_final() {
-                continue;
+        if open {
+            for (index, rule) in self.manual_rules.iter().enumerate() {
+                if rule.is_final() {
+                    continue;
+                }
+                rules = rules.child(self.manual_routing_rule_row(
+                    *rule_order,
+                    index,
+                    rule,
+                    RuleRowScope::Manual,
+                    theme,
+                    language,
+                    cx,
+                ));
+                *rule_order += 1;
             }
-            rules = rules.child(self.manual_routing_rule_row(
-                *rule_order,
-                index,
-                rule,
-                RuleRowScope::Manual,
-                theme,
-                language,
-                cx,
-            ));
-            *rule_order += 1;
+        } else {
+            *rule_order += regular_count;
         }
         self.rule_group_card(
             RuleGroupCardView {
@@ -236,10 +241,11 @@ impl ManisApp {
             theme,
             ..
         } = view;
-        let parsed = QxRuleList::parse(&source.content);
+        let parsed = mihomo::parsed_qx_rules(source);
+        let rule_count = parsed.rules.len();
         let target = self.effective_rule_target(source.target_policy.as_str(), language);
         let name = Self::qx_rule_source_name(source, source_index, language);
-        let detail = Self::remote_rule_group_detail(source, parsed.rules.len(), language);
+        let detail = Self::remote_rule_group_detail(source, rule_count, language);
         let interactive = !self.source_refresh_busy();
         let target_select =
             self.qx_rule_source_target_select(source, source.enabled && interactive, theme, cx);
@@ -257,18 +263,47 @@ impl ManisApp {
                 }
             },
         );
-        let mut rules = Self::rule_group_rows(compact, theme);
-        for rule in parsed.rules {
-            rules = rules.child(Self::routing_rule_row(
-                *rule_order,
-                Self::qx_rule_kind_label(rule.kind),
-                &rule.value,
-                &target,
-                theme,
-            ));
-            *rule_order += 1;
-        }
         let expansion_key = rule_source_expansion_key(&source.id);
+        let open = rule_group_is_open(&self.node_workspace, &expansion_key);
+        let start_order = *rule_order;
+        *rule_order += rule_count;
+        let mut rules = Self::rule_group_rows(compact, theme);
+        if open && rule_count > 0 {
+            if rule_count <= 24 {
+                for (offset, rule) in parsed.rules.iter().enumerate() {
+                    rules = rules.child(Self::routing_rule_row(
+                        start_order + offset,
+                        Self::qx_rule_kind_label(rule.kind),
+                        &rule.value,
+                        &target,
+                        theme,
+                    ));
+                }
+            } else {
+                let list_id = SharedString::from(format!("remote-rules-virtual-{}", source.id));
+                let target_for_list = target.clone();
+                let visible_rows = u16::try_from(rule_count.min(10)).unwrap_or(10);
+                let viewport_height = px(f32::from(visible_rows) * 34.0);
+                rules = rules.child(
+                    gpui::uniform_list(list_id, rule_count, move |range, _window, _cx| {
+                        range
+                            .map(|offset| {
+                                let rule = &parsed.rules[offset];
+                                div().pb(px(6.0)).child(Self::routing_rule_row(
+                                    start_order + offset,
+                                    Self::qx_rule_kind_label(rule.kind),
+                                    &rule.value,
+                                    &target_for_list,
+                                    theme,
+                                ))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .w_full()
+                    .h(viewport_height),
+                );
+            }
+        }
         self.rule_group_card(
             RuleGroupCardView {
                 key: &expansion_key,
@@ -322,21 +357,27 @@ impl ManisApp {
                 app.set_local_rule_group_enabled(group_index, checked, cx);
             },
         );
-        let mut rules = Self::rule_group_rows(compact, theme);
-        for (index, rule) in group.rules.iter().enumerate() {
-            rules = rules.child(self.manual_routing_rule_row(
-                *rule_order,
-                index,
-                rule,
-                RuleRowScope::Local(group_index),
-                theme,
-                language,
-                cx,
-            ));
-            *rule_order += 1;
-        }
-        let add_rule = self.local_rule_group_add_rule(group_index, language, cx);
         let expansion_key = rule_source_expansion_key(&group.id);
+        let open = rule_group_is_open(&self.node_workspace, &expansion_key);
+        let mut rules = Self::rule_group_rows(compact, theme);
+        if open {
+            for (index, rule) in group.rules.iter().enumerate() {
+                rules = rules.child(self.manual_routing_rule_row(
+                    *rule_order,
+                    index,
+                    rule,
+                    RuleRowScope::Local(group_index),
+                    theme,
+                    language,
+                    cx,
+                ));
+                *rule_order += 1;
+            }
+            let add_rule = self.local_rule_group_add_rule(group_index, language, cx);
+            rules = rules.child(add_rule);
+        } else {
+            *rule_order += group.rules.len();
+        }
         self.rule_group_card(
             RuleGroupCardView {
                 key: &expansion_key,
@@ -347,7 +388,7 @@ impl ManisApp {
                 controls: Some(controls),
                 enable_switch: Some(enable_switch),
             },
-            rules.child(add_rule),
+            rules,
             view,
             cx,
         )

@@ -289,6 +289,14 @@ impl Visit for EventFields {
     }
 }
 
+pub(crate) fn ui_log_count() -> usize {
+    diagnostics_state()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .logs
+        .len()
+}
+
 pub(crate) fn recent_ui_logs() -> Vec<UiLogEntry> {
     diagnostics_state()
         .lock()

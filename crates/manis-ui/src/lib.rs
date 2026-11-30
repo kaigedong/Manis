@@ -25,6 +25,7 @@ mod localization;
 mod macos_privileged;
 mod manual_rule;
 mod mcp;
+mod memory;
 mod mihomo;
 mod rule_source;
 mod single_instance;

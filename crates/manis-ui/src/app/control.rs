@@ -97,6 +97,8 @@ impl ManisApp {
                 active_connections,
                 upload_total_bytes,
                 download_total_bytes,
+                ui_memory_bytes: self.memory_usage.ui_bytes,
+                kernel_memory_bytes: self.memory_usage.kernel_bytes,
                 policy_group_count,
                 custom_doh_enabled_count,
                 custom_doh_total_count: self.custom_proxy_dns_entries.len(),

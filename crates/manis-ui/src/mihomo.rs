@@ -36,6 +36,7 @@ mod managed_apply;
 mod policy_store;
 mod preview;
 mod profile_compiler;
+mod qx_cache;
 mod routing_order;
 mod runtime;
 mod runtime_build;
@@ -64,6 +65,7 @@ use preview::{
     PreviewWorkspace, extract_subscription_proxy_nameservers,
     preview_secret_subscription_with_binary, preview_subscription_with_binary,
 };
+pub(crate) use qx_cache::{ParsedQxRuleIndex, parsed_qx_rules};
 pub(crate) use routing_order::{
     MoveDirection, load_routing_rule_group_order_in, move_routing_rule_group,
     normalized_routing_rule_group_order, place_routing_rule_group,
@@ -86,7 +88,7 @@ const CONTROLLER_ENV: &str = "MANIS_MIHOMO_CONTROLLER";
 const LEGACY_RELAY_CONTROLLER_ENV: &str = "RELAY_MIHOMO_CONTROLLER";
 const CONTROLLER_SECRET_ENV: &str = "MANIS_MIHOMO_SECRET";
 const LEGACY_RELAY_CONTROLLER_SECRET_ENV: &str = "RELAY_MIHOMO_SECRET";
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 const BINARY_ENV: &str = "MANIS_MIHOMO_BINARY";
 #[cfg(debug_assertions)]
 const LEGACY_RELAY_BINARY_ENV: &str = "RELAY_MIHOMO_BINARY";

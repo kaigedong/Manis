@@ -30,12 +30,6 @@ struct RuleDraft {
     prefills: Vec<ManualRulePrefill>,
 }
 
-struct ActivityConnectionView<'connection, 'matcher> {
-    connection: &'connection Connection,
-    rule_group: Option<&'matcher str>,
-    search_text: ConnectionSearchText,
-}
-
 /// The route the kernel observed for one connection, in the order a user reads it.
 ///
 /// `exit` keeps the raw stage so the view can decide whether it is a node with a measured
@@ -62,42 +56,43 @@ impl ManisApp {
             .unwrap_or_default();
         let normalized_query = query.to_lowercase();
         let language = self.language();
-        let group_order = crate::mihomo::normalized_routing_rule_group_order(
-            &self.rule_sources.group_order,
-            self.has_regular_manual_rules(),
-            &self.rule_sources.sources,
-            &self.local_rule_groups,
-        );
-        let rule_matcher = ActivityRuleMatcher::new(
-            &group_order,
-            &self.manual_rules,
-            &self.local_rule_groups,
-            &self.rule_sources.sources,
-            language,
-        );
-        let visible_connections = self
-            .active_connections
-            .iter()
-            .map(|connection| {
+        let (visible_indices, total_upload, total_download) = if normalized_query.is_empty() {
+            let mut upload = 0_u64;
+            let mut download = 0_u64;
+            for connection in &self.active_connections {
+                upload = upload.saturating_add(connection.upload);
+                download = download.saturating_add(connection.download);
+            }
+            (None, upload, download)
+        } else {
+            let group_order = crate::mihomo::normalized_routing_rule_group_order(
+                &self.rule_sources.group_order,
+                self.has_regular_manual_rules(),
+                &self.rule_sources.sources,
+                &self.local_rule_groups,
+            );
+            let rule_matcher = ActivityRuleMatcher::new(
+                &group_order,
+                &self.manual_rules,
+                &self.local_rule_groups,
+                &self.rule_sources.sources,
+                language,
+            );
+            let mut indices = Vec::new();
+            let mut upload = 0_u64;
+            let mut download = 0_u64;
+            for (index, connection) in self.active_connections.iter().enumerate() {
                 let rule_group = rule_matcher.matching_group(connection);
-                ActivityConnectionView {
-                    connection,
-                    rule_group,
-                    search_text: ConnectionSearchText::new(connection, rule_group),
+                if ConnectionSearchText::new(connection, rule_group).matches(&normalized_query) {
+                    upload = upload.saturating_add(connection.upload);
+                    download = download.saturating_add(connection.download);
+                    indices.push((index, rule_group.map(str::to_owned)));
                 }
-            })
-            .filter(|view| view.search_text.matches(&normalized_query))
-            .collect::<Vec<_>>();
-        let total_upload: u64 = visible_connections
-            .iter()
-            .map(|item| item.connection.upload)
-            .sum();
-        let total_download: u64 = visible_connections
-            .iter()
-            .map(|item| item.connection.download)
-            .sum();
-        let visible_count = visible_connections.len();
+            }
+            (Some(indices), upload, download)
+        };
         let total_count = self.active_connections.len();
+        let visible_count = visible_indices.as_ref().map_or(total_count, Vec::len);
         let summary = activity_summary(
             language,
             query.is_empty(),
@@ -117,8 +112,9 @@ impl ManisApp {
         )
         .on_click(cx.listener(|this, _, _, cx| this.connect_mihomo(cx)))
         .into_any_element();
-        let rows = self.activity_rows(
-            &visible_connections,
+        let rows = Self::activity_rows(
+            visible_indices,
+            visible_count,
             query.is_empty(),
             compact,
             language,
@@ -175,75 +171,136 @@ impl ManisApp {
             .child(reconnect)
     }
 
+    fn activity_empty_state(
+        no_query: bool,
+        language: Language,
+        theme: Theme,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        if no_query {
+            empty_state(
+                language.message(Message::NoActiveConnections),
+                language.localized(
+                    copy::activity::LIVE_TRAFFIC_APPEARS_HERE_AS_SOON_AS_THE_KERNEL_REPORTS,
+                ),
+                Some(
+                    action_button(
+                        "refresh-activity-empty",
+                        language.message(Message::RefreshData),
+                        ActionRole::Secondary,
+                        ControlSize::Compact,
+                    )
+                    .accessibility_label(language.localized(
+                        copy::activity::REFRESH_ACTIVITY_DATA_BY_RECONNECTING_THE_KERNEL,
+                    ))
+                    .border_color(theme.outline_subtle)
+                    .bg(theme.surface_base)
+                    .text_color(theme.text_primary)
+                    .on_click(cx.listener(|this, _, _, cx| this.connect_mihomo(cx)))
+                    .into_any_element(),
+                ),
+                theme,
+            )
+        } else {
+            empty_state(
+                language.message(Message::NoFilterMatches),
+                language
+                    .localized(copy::activity::TRY_A_TARGET_HOST_PROCESS_NAME_RULE_OR_ROUTE_STAGE),
+                None,
+                theme,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn activity_rows(
-        &self,
-        visible_connections: &[ActivityConnectionView<'_, '_>],
+        visible_indices: Option<Vec<(usize, Option<String>)>>,
+        visible_count: usize,
         no_query: bool,
         compact: bool,
         language: Language,
         theme: Theme,
         cx: &mut gpui::Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let rows = div()
-            .id("activity-scroll")
+    ) -> Div {
+        let padding = if compact {
+            Space::Lg.px()
+        } else {
+            Space::Xl.px()
+        };
+        if visible_count == 0 {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .p(padding)
+                .child(Self::activity_empty_state(no_query, language, theme, cx));
+        }
+        let last_index = visible_count.saturating_sub(1);
+        let list = gpui::uniform_list(
+            "activity-scroll",
+            visible_count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                let matcher = visible_indices.is_none().then(|| {
+                    let group_order = crate::mihomo::normalized_routing_rule_group_order(
+                        &this.rule_sources.group_order,
+                        this.has_regular_manual_rules(),
+                        &this.rule_sources.sources,
+                        &this.local_rule_groups,
+                    );
+                    ActivityRuleMatcher::new(
+                        &group_order,
+                        &this.manual_rules,
+                        &this.local_rule_groups,
+                        &this.rule_sources.sources,
+                        language,
+                    )
+                });
+                let mut rows = Vec::with_capacity(range.len());
+                for visible_idx in range {
+                    let (conn_idx, precomputed_group) = match &visible_indices {
+                        Some(indices) => match indices.get(visible_idx) {
+                            Some((idx, group)) => (*idx, group.as_deref()),
+                            None => continue,
+                        },
+                        None => (visible_idx, None),
+                    };
+                    let Some(connection) = this.active_connections.get(conn_idx) else {
+                        continue;
+                    };
+                    let rule_group = precomputed_group.or_else(|| {
+                        matcher
+                            .as_ref()
+                            .and_then(|matcher| matcher.matching_group(connection))
+                    });
+                    rows.push(this.activity_row(
+                        connection,
+                        rule_group,
+                        theme,
+                        language,
+                        visible_idx,
+                        visible_idx == last_index,
+                        cx,
+                    ));
+                }
+                rows
+            }),
+        )
+        .flex_1()
+        .w_full();
+
+        let card = card_surface(theme)
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .p(if compact {
-                Space::Lg.px()
-            } else {
-                Space::Xl.px()
-            });
-        if visible_connections.is_empty() {
-            return rows.child(if no_query {
-                empty_state(
-                    language.message(Message::NoActiveConnections),
-                    language.localized(
-                        copy::activity::LIVE_TRAFFIC_APPEARS_HERE_AS_SOON_AS_THE_KERNEL_REPORTS,
-                    ),
-                    Some(
-                        action_button(
-                            "refresh-activity-empty",
-                            language.message(Message::RefreshData),
-                            ActionRole::Secondary,
-                            ControlSize::Compact,
-                        )
-                        .accessibility_label(language.localized(
-                            copy::activity::REFRESH_ACTIVITY_DATA_BY_RECONNECTING_THE_KERNEL,
-                        ))
-                        .border_color(theme.outline_subtle)
-                        .bg(theme.surface_base)
-                        .text_color(theme.text_primary)
-                        .on_click(cx.listener(|this, _, _, cx| this.connect_mihomo(cx)))
-                        .into_any_element(),
-                    ),
-                    theme,
-                )
-            } else {
-                empty_state(
-                    language.message(Message::NoFilterMatches),
-                    language.localized(
-                        copy::activity::TRY_A_TARGET_HOST_PROCESS_NAME_RULE_OR_ROUTE_STAGE,
-                    ),
-                    None,
-                    theme,
-                )
-            });
-        }
-        let mut card = card_surface(theme).overflow_hidden().flex().flex_col();
-        let last = visible_connections.len().saturating_sub(1);
-        for (index, view) in visible_connections.iter().enumerate() {
-            card = card.child(self.activity_row(
-                view.connection,
-                view.rule_group,
-                theme,
-                language,
-                index,
-                index == last,
-                cx,
-            ));
-        }
-        rows.child(card)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(list);
+        div()
+            .flex_1()
+            .min_h_0()
+            .p(padding)
+            .flex()
+            .flex_col()
+            .child(card)
     }
 
     #[allow(clippy::too_many_arguments)] // One row needs its connection, route, theme and slot.

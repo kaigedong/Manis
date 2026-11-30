@@ -1,10 +1,11 @@
+use std::sync::Arc;
+
 use manis_mihomo::Connection;
-use manis_profile::{QxRule, QxRuleKind, QxRuleList};
 
 use crate::{
     localization::{Language, copy},
     manual_rule::ManualRule,
-    mihomo::{LocalRoutingRuleGroup, StoredQxRuleSource},
+    mihomo::{LocalRoutingRuleGroup, ParsedQxRuleIndex, StoredQxRuleSource, parsed_qx_rules},
 };
 
 enum ActivityRuleGroup<'a> {
@@ -18,7 +19,7 @@ enum ActivityRuleGroup<'a> {
     },
     Remote {
         label: String,
-        rules: Vec<QxRule>,
+        index: Arc<ParsedQxRuleIndex>,
     },
 }
 
@@ -65,7 +66,7 @@ impl<'a> ActivityRuleMatcher<'a> {
                             .unwrap_or_else(|| {
                                 copy::common::numbered_rule_source(language, index + 1)
                             }),
-                        rules: QxRuleList::parse(&source.content).rules,
+                        index: parsed_qx_rules(source),
                     })
             })
             .collect();
@@ -82,17 +83,21 @@ impl<'a> ActivityRuleMatcher<'a> {
     /// Mihomo's connection chain omits the source rule group. The configured order mirrors profile
     /// compilation order, so the first matching group recovers the same first-match semantics.
     pub(super) fn matching_group(&self, connection: &Connection) -> Option<&str> {
+        let normalized_kind = connection.rule.as_deref().map(normalized_rule_kind);
+        let payload = connection.rule_payload.as_deref().map(str::trim);
         if let Some(matched) = self.groups.iter().find_map(|group| match group {
             ActivityRuleGroup::Manual { label, rules }
             | ActivityRuleGroup::Local { label, rules }
-                if rules
-                    .iter()
-                    .any(|rule| manual_rule_matches_connection(rule, connection)) =>
+                if rules.iter().any(|rule| {
+                    manual_rule_matches_parts(rule, normalized_kind.as_deref(), payload)
+                }) =>
             {
                 Some(label.as_str())
             }
-            ActivityRuleGroup::Remote { label, rules }
-                if qx_rules_match_connection(rules, connection) =>
+            ActivityRuleGroup::Remote { label, index }
+                if normalized_kind.as_deref().is_some_and(|kind| {
+                    payload.is_some_and(|value| index.matches_normalized(kind, value))
+                }) =>
             {
                 Some(label.as_str())
             }
@@ -119,21 +124,39 @@ fn normalized_rule_kind(value: &str) -> String {
         .collect()
 }
 
-fn manual_rule_matches_connection(rule: &ManualRule, connection: &Connection) -> bool {
+fn manual_rule_matches_parts(
+    rule: &ManualRule,
+    normalized_kind: Option<&str>,
+    payload: Option<&str>,
+) -> bool {
     if !rule.is_enabled() || rule.is_final() {
         return false;
     }
-    let Some(kind) = connection.rule.as_deref().map(str::trim) else {
+    let Some(kind) = normalized_kind else {
         return false;
     };
     let [condition] = rule.conditions() else {
         return false;
     };
-    normalized_rule_kind(kind) == normalized_rule_kind(condition.kind().display_label())
-        && connection.rule_payload.as_deref().map(str::trim) == Some(condition.parameter())
+    kind == normalized_rule_kind(condition.kind().display_label())
+        && payload == Some(condition.parameter())
 }
 
-fn qx_rules_match_connection(rules: &[QxRule], connection: &Connection) -> bool {
+#[cfg(test)]
+fn manual_rule_matches_connection(rule: &ManualRule, connection: &Connection) -> bool {
+    manual_rule_matches_parts(
+        rule,
+        connection
+            .rule
+            .as_deref()
+            .map(normalized_rule_kind)
+            .as_deref(),
+        connection.rule_payload.as_deref().map(str::trim),
+    )
+}
+
+#[cfg(test)]
+fn qx_rules_match_connection(rules: &[manis_profile::QxRule], connection: &Connection) -> bool {
     let Some(kind) = connection.rule.as_deref().map(normalized_rule_kind) else {
         return false;
     };
@@ -142,9 +165,9 @@ fn qx_rules_match_connection(rules: &[QxRule], connection: &Connection) -> bool 
     };
     rules.iter().any(|rule| {
         let source_kind = match rule.kind {
-            QxRuleKind::Domain => "domain",
-            QxRuleKind::DomainKeyword => "domainkeyword",
-            QxRuleKind::DomainSuffix => "domainsuffix",
+            manis_profile::QxRuleKind::Domain => "domain",
+            manis_profile::QxRuleKind::DomainKeyword => "domainkeyword",
+            manis_profile::QxRuleKind::DomainSuffix => "domainsuffix",
         };
         kind == source_kind && rule.value == payload
     })
