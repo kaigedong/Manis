@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use gpui::{AssetSource, Result, SharedString};
 
@@ -8,6 +9,26 @@ pub(crate) const BRAND_MARK: &[u8] = include_bytes!("../../../assets/brand/manis
 #[cfg(any(target_os = "macos", test))]
 pub(crate) const TRAY_TEMPLATE: &[u8] =
     include_bytes!("../../../assets/brand/manis-tray-template.svg");
+
+/// Serves `BRAND_MARK` with explicit `width="64" height="64"` attributes so GPUI's `img()` SVG
+/// rasterizer (which multiplies intrinsic dimensions by `SMOOTH_SVG_SCALE_FACTOR = 2.0`) decodes
+/// a crisp 128×128 texture (~64 KiB) instead of a 2508×2508 texture (~24 MiB CPU + ~25.5 MiB GPU).
+fn brand_mark_ui_svg() -> &'static [u8] {
+    static NORMALIZED: OnceLock<Vec<u8>> = OnceLock::new();
+    NORMALIZED
+        .get_or_init(|| {
+            const TARGET: &str = r#"<svg version="1.1" viewBox="0 0 1254 1254""#;
+            const REPLACEMENT: &str =
+                r#"<svg version="1.1" width="64" height="64" viewBox="0 0 1254 1254""#;
+            if let Ok(svg) = std::str::from_utf8(BRAND_MARK)
+                && svg.contains(TARGET)
+            {
+                return svg.replacen(TARGET, REPLACEMENT, 1).into_bytes();
+            }
+            BRAND_MARK.to_vec()
+        })
+        .as_slice()
+}
 
 /// Serves Manis-owned assets alongside the icons bundled by gpui-component.
 pub struct Assets;
@@ -21,7 +42,7 @@ gpui_component_assets::icon_assets!(
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == BRAND_MARK_PATH {
-            return Ok(Some(Cow::Borrowed(BRAND_MARK)));
+            return Ok(Some(Cow::Borrowed(brand_mark_ui_svg())));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
@@ -81,5 +102,10 @@ mod tests {
             .expect("brand mark exists");
         assert_safe_embedded_svg(&bytes);
         assert_safe_embedded_svg(TRAY_TEMPLATE);
+        let svg = std::str::from_utf8(&bytes).expect("brand mark UTF-8");
+        assert!(
+            svg.contains(r#"width="64" height="64""#),
+            "UI brand mark SVG must declare explicit small dimensions to avoid multi-megapixel rasterization"
+        );
     }
 }

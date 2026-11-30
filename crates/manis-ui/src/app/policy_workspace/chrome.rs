@@ -427,20 +427,32 @@ impl ManisApp {
         if ui.is_none() && kernel.is_none() {
             return None;
         }
-        let summary = format_memory_summary(ui, kernel, language);
+        let (left, right) = format_memory_columns(ui, kernel, language);
         let tooltip = format_memory_tooltip(ui, kernel, language);
         Some(
             div()
                 .id("rail-telemetry-memory")
                 .debug_selector(|| "rail-telemetry-memory".to_owned())
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
                 .font_family(crate::theme::MONO_FAMILY)
                 .text_size(TextRole::Metadata.size())
                 .line_height(TextRole::Metadata.line_height())
                 .text_color(theme.text_tertiary)
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(summary),
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(left),
+                )
+                .when_some(right, |row, right_label| {
+                    row.child(div().flex_shrink_0().whitespace_nowrap().child(right_label))
+                }),
         )
     }
 
@@ -1170,29 +1182,43 @@ impl ManisApp {
     }
 }
 
-fn format_memory_summary(
+fn format_compact_memory(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    if (100 * MIB..1024 * MIB).contains(&bytes) {
+        let rounded_mib = (bytes + MIB / 2) / MIB;
+        format!("{rounded_mib} MiB")
+    } else {
+        format_bytes(bytes)
+    }
+}
+
+fn format_memory_columns(
     ui_bytes: Option<u64>,
     kernel_bytes: Option<u64>,
     language: super::Language,
-) -> String {
+) -> (String, Option<String>) {
     match (language, ui_bytes, kernel_bytes) {
-        (super::Language::SimplifiedChinese, Some(ui), Some(kernel)) => {
-            format!("内存 {} · 内核 {}", format_bytes(ui), format_bytes(kernel))
-        }
+        (super::Language::SimplifiedChinese, Some(ui), Some(kernel)) => (
+            format!("内存 {}", format_compact_memory(ui)),
+            Some(format!("内核 {}", format_compact_memory(kernel))),
+        ),
         (super::Language::SimplifiedChinese, Some(ui), None) => {
-            format!("内存 {}", format_bytes(ui))
+            (format!("内存 {}", format_compact_memory(ui)), None)
         }
         (super::Language::SimplifiedChinese, None, Some(kernel)) => {
-            format!("内核内存 {}", format_bytes(kernel))
+            (format!("内核 {}", format_compact_memory(kernel)), None)
         }
-        (super::Language::English, Some(ui), Some(kernel)) => {
-            format!("RAM {} · Core {}", format_bytes(ui), format_bytes(kernel))
+        (super::Language::English, Some(ui), Some(kernel)) => (
+            format!("RAM {}", format_compact_memory(ui)),
+            Some(format!("Core {}", format_compact_memory(kernel))),
+        ),
+        (super::Language::English, Some(ui), None) => {
+            (format!("RAM {}", format_compact_memory(ui)), None)
         }
-        (super::Language::English, Some(ui), None) => format!("RAM {}", format_bytes(ui)),
         (super::Language::English, None, Some(kernel)) => {
-            format!("Core RAM {}", format_bytes(kernel))
+            (format!("Core {}", format_compact_memory(kernel)), None)
         }
-        (_, None, None) => String::new(),
+        (_, None, None) => (String::new(), None),
     }
 }
 
@@ -1230,22 +1256,22 @@ mod tests {
     use gpui::{AppContext as _, Modifiers};
     use manis_core::PrimaryWorkspace;
 
-    use super::{format_memory_summary, format_memory_tooltip};
+    use super::{format_memory_columns, format_memory_tooltip};
     use crate::app::{ControllerState, Language, ManisApp};
 
     #[test]
     fn memory_summary_and_tooltip_format_ui_and_kernel_split() {
         assert_eq!(
-            format_memory_summary(
-                Some(64 * 1024 * 1024),
-                Some(24 * 1024 * 1024),
+            format_memory_columns(
+                Some(271 * 1024 * 1024 + 102_400),
+                Some(68 * 1024 * 1024 + 512 * 1024),
                 Language::SimplifiedChinese,
             ),
-            "内存 64.0 MiB · 内核 24.0 MiB"
+            ("内存 271 MiB".to_owned(), Some("内核 68.5 MiB".to_owned()))
         );
         assert_eq!(
-            format_memory_summary(Some(64 * 1024 * 1024), None, Language::English),
-            "RAM 64.0 MiB"
+            format_memory_columns(Some(64 * 1024 * 1024), None, Language::English),
+            ("RAM 64.0 MiB".to_owned(), None)
         );
         let tip = format_memory_tooltip(
             Some(64 * 1024 * 1024),
