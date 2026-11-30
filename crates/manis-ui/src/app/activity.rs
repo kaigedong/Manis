@@ -9,9 +9,19 @@ use crate::manual_rule::ManualRuleKind;
 
 mod matching;
 mod search;
+mod traffic;
 
 use matching::ActivityRuleMatcher;
 use search::{ConnectionSearchText, user_route_stages};
+pub(in crate::app) use traffic::TrafficViewState;
+
+/// Top-level sub-view switch inside the Activity workspace (`Live` connections vs `Traffic` stats).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in crate::app) enum ActivityWorkspaceTab {
+    #[default]
+    Live,
+    Traffic,
+}
 
 use super::{ManisApp, ManualRulePrefill, format_bytes};
 use crate::{
@@ -86,6 +96,18 @@ struct RouteChain {
 
 impl ManisApp {
     pub(super) fn activity_workspace(
+        &self,
+        theme: Theme,
+        size_class: WindowSizeClass,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        match self.activity_tab {
+            ActivityWorkspaceTab::Live => self.activity_live_workspace(theme, size_class, cx),
+            ActivityWorkspaceTab::Traffic => self.traffic_workspace(theme, size_class, cx),
+        }
+    }
+
+    fn activity_live_workspace(
         &self,
         theme: Theme,
         size_class: WindowSizeClass,
@@ -215,6 +237,7 @@ impl ManisApp {
         } else {
             Space::Xl.px()
         };
+        let view_tabs = self.activity_view_tabs(language, theme, cx);
         let filter_tabs = self.activity_filter_bar(counts, language, theme, cx);
 
         let traffic_readout = div()
@@ -254,6 +277,7 @@ impl ManisApp {
             .flex_wrap()
             .items_center()
             .gap(Space::Sm.px())
+            .child(view_tabs)
             .child(filter_tabs)
             .when_some(self.inputs.activity_search.clone(), |toolbar, input| {
                 toolbar.child(

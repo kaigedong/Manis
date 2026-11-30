@@ -17,7 +17,11 @@ impl ManisApp {
         self.live_generation = self.live_generation.wrapping_add(1);
         let generation = self.live_generation;
         self.managed_health_tick = 0;
-        self.live_runtime = match LiveRuntimeSession::start(endpoint, controller_secret) {
+        self.live_runtime = match LiveRuntimeSession::start(
+            endpoint,
+            controller_secret,
+            Some(self.traffic_collector.clone()),
+        ) {
             Ok(session) => Some(session),
             Err(error) => {
                 self.live_status = LiveStreamStatus {
@@ -163,7 +167,8 @@ impl ManisApp {
                 });
             let activity_visible_changed = self.primary_workspace
                 == manis_core::PrimaryWorkspace::Activity
-                && self.active_connections != connections.connections;
+                && (self.activity_tab == crate::app::activity::ActivityWorkspaceTab::Traffic
+                    || self.active_connections != connections.connections);
             if visible_summary_changed || activity_visible_changed {
                 changed = true;
             }
@@ -320,6 +325,7 @@ impl ManisApp {
         true
     }
     pub(in crate::app) fn shutdown_for_quit(&mut self, _cx: &mut Context<Self>) -> Task<()> {
+        self.traffic_collector.flush();
         let language = self.language();
         let operation = begin_operation(
             "app.shutdown.requested",

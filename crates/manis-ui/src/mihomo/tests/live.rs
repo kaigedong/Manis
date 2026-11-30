@@ -73,6 +73,7 @@ fn successful_activity_snapshots_use_the_poll_interval_without_reconnecting() {
         super::LiveController::loopback(config),
         cancelled.clone(),
         mailbox.clone(),
+        None,
     );
     let first = times_rx.recv_timeout(Duration::from_secs(3));
     std::thread::sleep(Duration::from_millis(500));

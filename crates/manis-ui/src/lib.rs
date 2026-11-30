@@ -32,6 +32,7 @@ mod single_instance;
 mod subscription;
 mod subscription_input;
 mod system_proxy;
+mod telemetry;
 mod theme;
 mod tray;
 

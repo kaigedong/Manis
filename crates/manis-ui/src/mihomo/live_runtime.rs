@@ -81,11 +81,17 @@ impl LiveRuntimeSession {
     pub(crate) fn start(
         endpoint: &str,
         controller_secret: Option<&str>,
+        traffic_collector: Option<crate::telemetry::TrafficCollector>,
     ) -> Result<Self, LoadError> {
         let controller = live_controller(endpoint, controller_secret)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let mailbox = Arc::new(Mutex::new(LiveMailbox::default()));
-        spawn_connection_stream(controller.clone(), cancelled.clone(), mailbox.clone());
+        spawn_connection_stream(
+            controller.clone(),
+            cancelled.clone(),
+            mailbox.clone(),
+            traffic_collector,
+        );
         spawn_log_stream(controller.clone(), cancelled.clone(), mailbox.clone());
         spawn_memory_stream(controller, cancelled.clone(), mailbox.clone());
         Ok(Self { cancelled, mailbox })
@@ -162,6 +168,7 @@ pub(super) fn spawn_connection_stream(
     controller: LiveController,
     cancelled: Arc<AtomicBool>,
     mailbox: Arc<Mutex<LiveMailbox>>,
+    traffic_collector: Option<crate::telemetry::TrafficCollector>,
 ) {
     thread::spawn(move || {
         let mut first_request = true;
@@ -174,6 +181,9 @@ pub(super) fn spawn_connection_stream(
                 LIVE_CONNECTION_INTERVAL,
                 &cancelled,
                 |connections| {
+                    if let Some(collector) = traffic_collector.as_ref() {
+                        collector.ingest_mihomo(&connections);
+                    }
                     if let Ok(mut mailbox) = mailbox.lock() {
                         mailbox.latest_connections = Some(connections);
                         mailbox.status.activity = LiveStreamPhase::Live;

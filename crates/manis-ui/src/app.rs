@@ -192,7 +192,10 @@ pub struct ManisApp {
     system_proxy: Arc<Mutex<SystemProxySession>>,
     tun_dns: Arc<Mutex<TunDnsSession>>,
     active_connections: Vec<Connection>,
+    activity_tab: activity::ActivityWorkspaceTab,
     activity_filter: activity::ActivityRouteFilter,
+    traffic_state: activity::TrafficViewState,
+    traffic_collector: crate::telemetry::TrafficCollector,
     live_runtime: Option<LiveRuntimeSession>,
     live_generation: u64,
     managed_health_tick: u8,
@@ -357,6 +360,11 @@ impl ManisApp {
             custom_proxy_dns_entries,
             error: source_store_error,
         } = stored_workspace;
+        let traffic_collector = if cfg!(test) || runtime.is_fixture() {
+            crate::telemetry::TrafficCollector::in_memory()
+        } else {
+            crate::telemetry::TrafficCollector::open(crate::brand::data_dir())
+        };
         let default_rule_target = managed_policy_groups
             .first()
             .map_or_else(|| "DIRECT".to_owned(), |group| group.name.clone());
@@ -413,7 +421,10 @@ impl ManisApp {
             system_proxy: Arc::new(Mutex::new(SystemProxySession::default())),
             tun_dns: Arc::new(Mutex::new(TunDnsSession::default())),
             active_connections: Vec::new(),
+            activity_tab: activity::ActivityWorkspaceTab::Live,
             activity_filter: activity::ActivityRouteFilter::All,
+            traffic_state: activity::TrafficViewState::default(),
+            traffic_collector,
             live_runtime: None,
             live_generation: 0,
             managed_health_tick: 0,
