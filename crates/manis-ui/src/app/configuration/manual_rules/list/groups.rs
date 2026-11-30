@@ -289,7 +289,7 @@ impl ManisApp {
                         range
                             .map(|offset| {
                                 let rule = &parsed.rules[offset];
-                                div().pb(px(6.0)).child(Self::routing_rule_row(
+                                div().w_full().pb(px(6.0)).child(Self::routing_rule_row(
                                     start_order + offset,
                                     Self::qx_rule_kind_label(rule.kind),
                                     &rule.value,

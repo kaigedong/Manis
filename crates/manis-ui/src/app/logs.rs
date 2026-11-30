@@ -535,6 +535,7 @@ fn log_row(
     theme: Theme,
 ) -> Div {
     div()
+        .w_full()
         .flex_shrink_0()
         .flex()
         .items_start()

@@ -432,16 +432,6 @@ pub(crate) fn route_segment(
         .child(label.into())
 }
 
-/// The arrow between two Route Truth Chain segments.
-pub(crate) fn route_arrow(theme: Theme) -> Div {
-    div()
-        .flex_shrink_0()
-        .text_size(px(11.0))
-        .line_height(px(22.0))
-        .text_color(theme.text_tertiary)
-        .child("→")
-}
-
 /// A section header: 15px title, tertiary sub-line, trailing actions.
 pub(crate) fn section_header(
     title: impl Into<SharedString>,

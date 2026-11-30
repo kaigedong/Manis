@@ -523,6 +523,7 @@ impl ManisApp {
         div()
             .id(row_id)
             .debug_selector(move || selector.clone())
+            .w_full()
             .min_h(if compact { px(56.0) } else { px(44.0) })
             .px(if compact { px(12.0) } else { Space::Lg.px() })
             .py(Space::Sm.px())

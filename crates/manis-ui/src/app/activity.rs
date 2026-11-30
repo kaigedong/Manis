@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 
 use gpui::{AnyElement, Div, FontWeight, ParentElement, Styled, div, prelude::*, px};
+use gpui_component::tooltip::Tooltip;
 use manis_core::WindowSizeClass;
 use manis_mihomo::Connection;
 
@@ -14,13 +15,55 @@ use search::{ConnectionSearchText, user_route_stages};
 
 use super::{ManisApp, ManualRulePrefill, format_bytes};
 use crate::{
-    components::{
-        ActionRole, RouteSegmentKind, StatusTone, action_button, card_surface, empty_state,
-        latency_pill_with_tooltip, route_arrow, route_segment, status_badge,
-    },
+    components::{ActionRole, action_button, card_surface, compact_latency_badge, empty_state},
     localization::{Language, Message, copy},
-    theme::{ControlSize, MONO_FAMILY, Space, TextRole, Theme},
+    theme::{ControlSize, MONO_FAMILY, Radius, Space, TextRole, Theme},
 };
+
+/// Quick route-outcome filter in the Network Activity toolbar.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in crate::app) enum ActivityRouteFilter {
+    #[default]
+    All,
+    Proxied,
+    Direct,
+    Rejected,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ActivityRouteCounts {
+    all: usize,
+    proxied: usize,
+    direct: usize,
+    rejected: usize,
+}
+
+impl ActivityRouteCounts {
+    fn from_connections(connections: &[Connection]) -> Self {
+        let mut counts = Self {
+            all: connections.len(),
+            ..Self::default()
+        };
+        for connection in connections {
+            match classify_connection_route(connection) {
+                ActivityRouteFilter::Proxied => counts.proxied += 1,
+                ActivityRouteFilter::Direct => counts.direct += 1,
+                ActivityRouteFilter::Rejected => counts.rejected += 1,
+                ActivityRouteFilter::All => {}
+            }
+        }
+        counts
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ActivityRowContext {
+    compact: bool,
+    language: Language,
+    theme: Theme,
+    index: usize,
+    is_last: bool,
+}
 
 /// What the rule editor should be prefilled with when a connection row is clicked.
 struct RuleDraft {
@@ -35,6 +78,7 @@ struct RuleDraft {
 /// `exit` keeps the raw stage so the view can decide whether it is a node with a measured
 /// delay, a direct connection or a rejection.
 struct RouteChain {
+    #[cfg_attr(not(test), allow(dead_code))]
     rule: String,
     group: Option<String>,
     exit: Option<String>,
@@ -56,7 +100,11 @@ impl ManisApp {
             .unwrap_or_default();
         let normalized_query = query.to_lowercase();
         let language = self.language();
-        let (visible_indices, total_upload, total_download) = if normalized_query.is_empty() {
+        let route_counts = ActivityRouteCounts::from_connections(&self.active_connections);
+        let active_filter = self.activity_filter;
+        let unfiltered = normalized_query.is_empty() && active_filter == ActivityRouteFilter::All;
+
+        let (visible_indices, total_upload, total_download) = if unfiltered {
             let mut upload = 0_u64;
             let mut download = 0_u64;
             for connection in &self.active_connections {
@@ -65,25 +113,34 @@ impl ManisApp {
             }
             (None, upload, download)
         } else {
-            let group_order = crate::mihomo::normalized_routing_rule_group_order(
-                &self.rule_sources.group_order,
-                self.has_regular_manual_rules(),
-                &self.rule_sources.sources,
-                &self.local_rule_groups,
-            );
-            let rule_matcher = ActivityRuleMatcher::new(
-                &group_order,
-                &self.manual_rules,
-                &self.local_rule_groups,
-                &self.rule_sources.sources,
-                language,
-            );
+            let rule_matcher = (!normalized_query.is_empty()).then(|| {
+                let group_order = crate::mihomo::normalized_routing_rule_group_order(
+                    &self.rule_sources.group_order,
+                    self.has_regular_manual_rules(),
+                    &self.rule_sources.sources,
+                    &self.local_rule_groups,
+                );
+                ActivityRuleMatcher::new(
+                    &group_order,
+                    &self.manual_rules,
+                    &self.local_rule_groups,
+                    &self.rule_sources.sources,
+                    language,
+                )
+            });
             let mut indices = Vec::new();
             let mut upload = 0_u64;
             let mut download = 0_u64;
             for (index, connection) in self.active_connections.iter().enumerate() {
-                let rule_group = rule_matcher.matching_group(connection);
-                if ConnectionSearchText::new(connection, rule_group).matches(&normalized_query) {
+                if !matches_route_filter(connection, active_filter) {
+                    continue;
+                }
+                let rule_group = rule_matcher
+                    .as_ref()
+                    .and_then(|matcher| matcher.matching_group(connection));
+                if normalized_query.is_empty()
+                    || ConnectionSearchText::new(connection, rule_group).matches(&normalized_query)
+                {
                     upload = upload.saturating_add(connection.upload);
                     download = download.saturating_add(connection.download);
                     indices.push((index, rule_group.map(str::to_owned)));
@@ -93,14 +150,6 @@ impl ManisApp {
         };
         let total_count = self.active_connections.len();
         let visible_count = visible_indices.as_ref().map_or(total_count, Vec::len);
-        let summary = activity_summary(
-            language,
-            query.is_empty(),
-            visible_count,
-            total_count,
-            total_download,
-            total_upload,
-        );
         let reconnect: AnyElement = action_button(
             "refresh-activity",
             language.message(Message::RefreshData),
@@ -115,7 +164,7 @@ impl ManisApp {
         let rows = Self::activity_rows(
             visible_indices,
             visible_count,
-            query.is_empty(),
+            unfiltered,
             compact,
             language,
             theme,
@@ -129,31 +178,83 @@ impl ManisApp {
             .flex()
             .flex_col()
             .bg(theme.surface_base)
-            .child(self.activity_toolbar(compact, summary, reconnect, theme))
+            .child(self.activity_toolbar(
+                compact,
+                route_counts,
+                visible_count,
+                total_count,
+                unfiltered,
+                total_download,
+                total_upload,
+                reconnect,
+                language,
+                theme,
+                cx,
+            ))
             .child(rows)
     }
 
-    /// Search, the live traffic summary and a refresh command. The command bar above already
-    /// names the workspace, so the toolbar carries only what filters and refreshes the list.
+    /// Filter chips, search input, live tabular traffic totals and a refresh command.
+    #[allow(clippy::too_many_arguments)]
     fn activity_toolbar(
         &self,
         compact: bool,
-        summary: String,
+        counts: ActivityRouteCounts,
+        visible_count: usize,
+        total_count: usize,
+        unfiltered: bool,
+        total_download: u64,
+        total_upload: u64,
         reconnect: AnyElement,
+        language: Language,
         theme: Theme,
+        cx: &mut gpui::Context<Self>,
     ) -> Div {
+        let pad_x = if compact {
+            Space::Lg.px()
+        } else {
+            Space::Xl.px()
+        };
+        let filter_tabs = self.activity_filter_bar(counts, language, theme, cx);
+
+        let traffic_readout = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(4.0))
+            .font_family(MONO_FAMILY)
+            .text_size(TextRole::Metadata.size())
+            .line_height(TextRole::Metadata.line_height())
+            .when(!unfiltered, |el| {
+                el.child(
+                    div()
+                        .text_color(theme.text_primary)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("{visible_count}/{total_count}")),
+                )
+            })
+            .child(
+                div()
+                    .text_color(theme.text_secondary)
+                    .child(format!("↓ {}", format_bytes(total_download))),
+            )
+            .child(
+                div()
+                    .text_color(theme.text_tertiary)
+                    .child(format!("↑ {}", format_bytes(total_upload))),
+            );
+
         div()
             .flex_shrink_0()
-            .px(if compact {
-                Space::Lg.px()
-            } else {
-                Space::Xl.px()
-            })
-            .py(Space::Md.px())
+            .px(pad_x)
+            .pt(Space::Md.px())
+            .pb(px(10.0))
             .flex()
             .flex_wrap()
             .items_center()
             .gap(Space::Sm.px())
+            .child(filter_tabs)
             .when_some(self.inputs.activity_search.clone(), |toolbar, input| {
                 toolbar.child(
                     div()
@@ -163,12 +264,144 @@ impl ManisApp {
                         .child(input),
                 )
             })
+            .child(traffic_readout)
+            .child(reconnect)
+    }
+
+    fn activity_filter_bar(
+        &self,
+        counts: ActivityRouteCounts,
+        language: Language,
+        theme: Theme,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let active_filter = self.activity_filter;
+        let show_rejected = counts.rejected > 0 || active_filter == ActivityRouteFilter::Rejected;
+        let mut filter_tabs = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .p(px(2.0))
+            .rounded(Radius::Control.px())
+            .bg(theme.surface_low)
+            .border_1()
+            .border_color(theme.outline_subtle)
+            .child(Self::activity_filter_tab(
+                "activity-filter-all",
+                ActivityRouteFilter::All,
+                active_filter == ActivityRouteFilter::All,
+                match language {
+                    Language::SimplifiedChinese => "全部",
+                    Language::English => "All",
+                },
+                counts.all,
+                theme,
+                cx,
+            ))
+            .child(Self::activity_filter_tab(
+                "activity-filter-proxied",
+                ActivityRouteFilter::Proxied,
+                active_filter == ActivityRouteFilter::Proxied,
+                match language {
+                    Language::SimplifiedChinese => "代理",
+                    Language::English => "Proxy",
+                },
+                counts.proxied,
+                theme,
+                cx,
+            ))
+            .child(Self::activity_filter_tab(
+                "activity-filter-direct",
+                ActivityRouteFilter::Direct,
+                active_filter == ActivityRouteFilter::Direct,
+                match language {
+                    Language::SimplifiedChinese => "直连",
+                    Language::English => "Direct",
+                },
+                counts.direct,
+                theme,
+                cx,
+            ));
+        if show_rejected {
+            filter_tabs = filter_tabs.child(Self::activity_filter_tab(
+                "activity-filter-rejected",
+                ActivityRouteFilter::Rejected,
+                active_filter == ActivityRouteFilter::Rejected,
+                match language {
+                    Language::SimplifiedChinese => "拦截",
+                    Language::English => "Reject",
+                },
+                counts.rejected,
+                theme,
+                cx,
+            ));
+        }
+        filter_tabs
+    }
+
+    fn activity_filter_tab(
+        id: &'static str,
+        filter: ActivityRouteFilter,
+        selected: bool,
+        label: &'static str,
+        count: usize,
+        theme: Theme,
+        cx: &mut gpui::Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        div()
+            .id(id)
+            .h(px(26.0))
+            .px(px(9.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .cursor_pointer()
+            .border_1()
+            .border_color(if selected {
+                theme.outline_subtle
+            } else {
+                gpui::rgba(0x0000_0000)
+            })
+            .bg(if selected {
+                theme.surface_elevated
+            } else {
+                gpui::rgba(0x0000_0000)
+            })
+            .text_size(px(12.0))
+            .line_height(px(16.0))
+            .font_weight(if selected {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(if selected {
+                theme.text_primary
+            } else {
+                theme.text_secondary
+            })
+            .when(!selected, |tab| {
+                tab.hover(move |style| style.text_color(theme.text_primary))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.activity_filter != filter {
+                    this.activity_filter = filter;
+                    cx.notify();
+                }
+            }))
+            .child(label)
             .child(
                 div()
-                    .flex_shrink_0()
-                    .child(status_badge(summary, StatusTone::Neutral, theme)),
+                    .font_family(MONO_FAMILY)
+                    .text_size(px(10.5))
+                    .text_color(if selected {
+                        theme.text_secondary
+                    } else {
+                        theme.text_tertiary
+                    })
+                    .child(count.to_string()),
             )
-            .child(reconnect)
     }
 
     fn activity_empty_state(
@@ -222,7 +455,7 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let padding = if compact {
+        let pad_x = if compact {
             Space::Lg.px()
         } else {
             Space::Xl.px()
@@ -231,7 +464,8 @@ impl ManisApp {
             return div()
                 .flex_1()
                 .min_h_0()
-                .p(padding)
+                .px(pad_x)
+                .pb(Space::Lg.px())
                 .child(Self::activity_empty_state(no_query, language, theme, cx));
         }
         let last_index = visible_count.saturating_sub(1);
@@ -274,10 +508,13 @@ impl ManisApp {
                     rows.push(this.activity_row(
                         connection,
                         rule_group,
-                        theme,
-                        language,
-                        visible_idx,
-                        visible_idx == last_index,
+                        ActivityRowContext {
+                            compact,
+                            language,
+                            theme,
+                            index: visible_idx,
+                            is_last: visible_idx == last_index,
+                        },
                         cx,
                     ));
                 }
@@ -293,167 +530,337 @@ impl ManisApp {
             .overflow_hidden()
             .flex()
             .flex_col()
+            .when(!compact, |card| {
+                card.child(activity_table_header(language, theme))
+            })
             .child(list);
         div()
             .flex_1()
             .min_h_0()
-            .p(padding)
+            .px(pad_x)
+            .pb(Space::Lg.px())
             .flex()
             .flex_col()
             .child(card)
     }
 
-    #[allow(clippy::too_many_arguments)] // One row needs its connection, route, theme and slot.
     fn activity_row(
         &self,
         connection: &Connection,
         rule_group: Option<&str>,
-        theme: Theme,
-        language: Language,
-        index: usize,
-        last: bool,
+        row_ctx: ActivityRowContext,
         cx: &mut gpui::Context<Self>,
     ) -> gpui::Stateful<Div> {
+        let ActivityRowContext {
+            compact,
+            language,
+            theme,
+            index,
+            is_last,
+        } = row_ctx;
         let chain = observed_route(connection, rule_group, language);
         let draft = rule_draft_from_connection(connection);
         let policy_hint = connection.chains.first().cloned();
+        let row_body = if compact {
+            self.activity_row_compact(connection, &chain, row_ctx)
+        } else {
+            self.activity_row_table(connection, &chain, row_ctx)
+        };
         let mut row = div()
             .id(gpui::ElementId::Name(
                 format!("activity-connection-{index}").into(),
             ))
             .debug_selector(move || format!("activity-connection-{index}"))
+            .w_full()
+            .h(if compact { px(64.0) } else { px(58.0) })
             .flex_shrink_0()
             .px(Space::Lg.px())
-            .py(Space::Md.px())
             .flex()
-            .flex_col()
-            .gap(px(7.0))
-            .when(!last, |row| {
+            .items_center()
+            .when(!is_last, |row| {
                 row.border_b_1().border_color(theme.outline_subtle)
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(Space::Md.px())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .min_w(px(0.0))
-                            .child(
-                                div()
-                                    .min_w(px(0.0))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .font_family(MONO_FAMILY)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(TextRole::Label.size())
-                                    .line_height(TextRole::Label.line_height())
-                                    .text_color(theme.text_primary)
-                                    .child(connection_target(connection, language)),
-                            )
-                            .child(div().flex_shrink_0().child(status_badge(
-                                connection_process(connection, language),
-                                StatusTone::Neutral,
-                                theme,
-                            ))),
-                    )
-                    .child(traffic_cell(connection, theme)),
-            )
-            .child(self.route_chain_row(&chain, index, language, theme));
+            .child(row_body);
         if let Some(draft) = draft {
             let RuleDraft {
                 kind,
                 value,
                 prefills,
             } = draft;
+            let click_hint = match language {
+                Language::SimplifiedChinese => "点击为该连接创建分流规则",
+                Language::English => "Click to create a routing rule for this connection",
+            };
             row = row
                 .cursor_pointer()
-                .hover(move |style| style.bg(theme.surface_low));
-            row = row.on_click(cx.listener(move |this, _, window, cx| {
-                this.open_manual_rule_editor_for_connection(
-                    kind,
-                    value.clone(),
-                    policy_hint.clone(),
-                    prefills.clone(),
-                    window,
-                    cx,
-                );
-            }));
+                .hover(move |style| style.bg(theme.surface_low))
+                .tooltip(move |window, cx| Tooltip::new(click_hint).build(window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_manual_rule_editor_for_connection(
+                        kind,
+                        value.clone(),
+                        policy_hint.clone(),
+                        prefills.clone(),
+                        window,
+                        cx,
+                    );
+                }));
         }
         row
     }
 
-    /// The signature Route Truth Chain: matched rule, policy group, then the observed exit.
-    fn route_chain_row(
+    fn activity_row_table(
+        &self,
+        connection: &Connection,
+        chain: &RouteChain,
+        row_ctx: ActivityRowContext,
+    ) -> Div {
+        let ActivityRowContext {
+            language,
+            theme,
+            index,
+            ..
+        } = row_ctx;
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Space::Md.px())
+            .child(target_process_column(connection, language, theme))
+            .child(rule_group_column(connection, chain, language, theme))
+            .child(self.exit_column(chain, index, language, theme))
+            .child(traffic_column(connection, theme))
+    }
+
+    fn activity_row_compact(
+        &self,
+        connection: &Connection,
+        chain: &RouteChain,
+        row_ctx: ActivityRowContext,
+    ) -> Div {
+        let ActivityRowContext {
+            language, theme, ..
+        } = row_ctx;
+        let (host, port) = split_target_host_port(connection, language);
+        let process = display_process_name(connection);
+        let (rule_tag, rule_value) = display_rule_parts(connection, language);
+        let exit_chip = self.compact_exit_pill(chain, language, theme);
+
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(Space::Sm.px())
+                    .child(target_line(
+                        host,
+                        port,
+                        connection_network(connection),
+                        theme,
+                    ))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(MONO_FAMILY)
+                            .text_size(px(11.0))
+                            .text_color(theme.text_secondary)
+                            .child(format!(
+                                "↓ {} · ↑ {}",
+                                format_bytes(connection.download),
+                                format_bytes(connection.upload)
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(Space::Sm.px())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.5))
+                                    .text_color(if process.is_some() {
+                                        theme.text_secondary
+                                    } else {
+                                        theme.text_tertiary
+                                    })
+                                    .child(process.unwrap_or("—").to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text_tertiary)
+                                    .child("·"),
+                            )
+                            .child(rule_kind_tag(rule_tag, theme))
+                            .when_some(rule_value, |line, value| {
+                                line.child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .font_family(MONO_FAMILY)
+                                        .text_size(px(11.0))
+                                        .text_color(theme.text_tertiary)
+                                        .child(value),
+                                )
+                            }),
+                    )
+                    .child(exit_chip),
+            )
+    }
+
+    fn exit_column(
         &self,
         chain: &RouteChain,
         row_index: usize,
         language: Language,
         theme: Theme,
     ) -> Div {
-        let mut line = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap(px(6.0))
-            .min_w(px(0.0))
-            .child(route_segment(
-                chain.rule.clone(),
-                RouteSegmentKind::Rule,
+        let (pill, subline): (Div, Option<AnyElement>) = match chain.exit.as_deref() {
+            Some("DIRECT") => (
+                exit_status_pill(
+                    route_stage_label("DIRECT", language),
+                    theme.text_secondary,
+                    theme.surface_low,
+                    Some(theme.outline_subtle),
+                    None,
+                ),
+                Some(
+                    div()
+                        .text_size(px(11.0))
+                        .line_height(px(15.0))
+                        .text_color(theme.text_tertiary)
+                        .child(match language {
+                            Language::SimplifiedChinese => "本地直连",
+                            Language::English => "Local direct",
+                        })
+                        .into_any_element(),
+                ),
+            ),
+            Some("REJECT") => (
+                exit_status_pill(
+                    match language {
+                        Language::SimplifiedChinese => "拦截",
+                        Language::English => "Reject",
+                    },
+                    theme.status_error,
+                    theme.status_error_soft,
+                    None,
+                    Some(theme.status_error),
+                ),
                 None,
-                theme,
-            ));
-        if let Some(group) = chain.group.as_deref() {
-            line = line.child(route_arrow(theme)).child(route_segment(
-                group,
-                RouteSegmentKind::Group,
-                None,
-                theme,
-            ));
-        }
-        match chain.exit.as_deref() {
-            Some("DIRECT") => line.child(route_arrow(theme)).child(route_segment(
-                route_stage_label("DIRECT", language),
-                RouteSegmentKind::Direct,
-                None,
-                theme,
-            )),
-            Some("REJECT") => line.child(route_arrow(theme)).child(route_segment(
-                "REJECT",
-                RouteSegmentKind::Reject,
-                None,
-                theme,
-            )),
+            ),
             Some(node) => {
                 let (latency, measured_at) = self.exit_latency(node);
-                line.child(route_arrow(theme))
-                    .child(route_segment(
-                        node.to_owned(),
-                        RouteSegmentKind::Exit,
-                        latency,
-                        theme,
-                    ))
-                    .child(latency_pill_with_tooltip(
+                let dot_color = theme.latency_color(latency);
+                let latency_el = latency.map(|ms| {
+                    compact_latency_badge(
                         format!("activity-latency-{row_index}"),
-                        latency,
+                        Some(ms),
                         measured_at,
+                        format!("{ms} ms"),
+                        dot_color,
+                        px(11.0),
                         language,
-                        theme,
-                    ))
+                    )
+                    .into_any_element()
+                });
+                (
+                    exit_status_pill(
+                        node,
+                        theme.text_primary,
+                        theme.status_success_soft,
+                        None,
+                        Some(dot_color),
+                    ),
+                    latency_el,
+                )
             }
-            // The kernel reported no route for this connection, so the chain says so instead
-            // of claiming an exit it never observed.
-            None => line.child(route_segment(
-                language.localized(copy::activity::ROUTE_UNAVAILABLE),
-                RouteSegmentKind::Direct,
+            None => (
+                exit_status_pill(
+                    language.localized(copy::activity::ROUTE_UNAVAILABLE),
+                    theme.text_tertiary,
+                    theme.surface_low,
+                    Some(theme.outline_subtle),
+                    None,
+                ),
                 None,
-                theme,
-            )),
+            ),
+        };
+
+        div()
+            .w(px(210.0))
+            .flex_shrink_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .items_start()
+            .gap(px(3.0))
+            .child(pill)
+            .when_some(subline, |col, sub| col.child(div().pl(px(2.0)).child(sub)))
+    }
+
+    fn compact_exit_pill(&self, chain: &RouteChain, language: Language, theme: Theme) -> Div {
+        match chain.exit.as_deref() {
+            Some("DIRECT") => exit_status_pill(
+                route_stage_label("DIRECT", language),
+                theme.text_secondary,
+                theme.surface_low,
+                Some(theme.outline_subtle),
+                None,
+            ),
+            Some("REJECT") => exit_status_pill(
+                match language {
+                    Language::SimplifiedChinese => "拦截",
+                    Language::English => "Reject",
+                },
+                theme.status_error,
+                theme.status_error_soft,
+                None,
+                Some(theme.status_error),
+            ),
+            Some(node) => {
+                let (latency, _) = self.exit_latency(node);
+                exit_status_pill(
+                    node,
+                    theme.text_primary,
+                    theme.status_success_soft,
+                    None,
+                    Some(theme.latency_color(latency)),
+                )
+            }
+            None => exit_status_pill(
+                language.localized(copy::activity::ROUTE_UNAVAILABLE),
+                theme.text_tertiary,
+                theme.surface_low,
+                Some(theme.outline_subtle),
+                None,
+            ),
         }
     }
 
@@ -469,44 +876,421 @@ impl ManisApp {
     }
 }
 
-/// The toolbar summary. The active connection count already lives in the command bar, so an
-/// unfiltered row shows only traffic; a filtered row adds the match count it cannot show there.
-fn activity_summary(
-    language: Language,
-    unfiltered: bool,
-    visible_count: usize,
-    total_count: usize,
-    total_download: u64,
-    total_upload: u64,
-) -> String {
-    let traffic = format!(
-        "↓ {} · ↑ {}",
-        format_bytes(total_download),
-        format_bytes(total_upload)
-    );
-    if unfiltered {
-        return traffic;
-    }
-    format!(
-        "{visible_count}/{total_count} {} · {traffic}",
-        language.localized(copy::activity::CONNECTIONS)
-    )
+fn activity_table_header(language: Language, theme: Theme) -> Div {
+    let (target_label, rule_label, exit_label, traffic_label) = match language {
+        Language::SimplifiedChinese => ("目标 / 进程", "命中规则", "出口", "流量"),
+        Language::English => ("TARGET / PROCESS", "RULE", "EXIT", "TRAFFIC"),
+    };
+    let header_cell = |text: &'static str| {
+        div()
+            .text_size(px(11.0))
+            .line_height(px(16.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text_tertiary)
+            .child(text)
+    };
+    div()
+        .w_full()
+        .h(px(32.0))
+        .flex_shrink_0()
+        .px(Space::Lg.px())
+        .bg(theme.surface_low)
+        .border_b_1()
+        .border_color(theme.outline_subtle)
+        .flex()
+        .items_center()
+        .gap(Space::Md.px())
+        .child(div().flex_1().min_w_0().child(header_cell(target_label)))
+        .child(
+            div()
+                .w(px(230.0))
+                .flex_shrink_0()
+                .child(header_cell(rule_label)),
+        )
+        .child(
+            div()
+                .w(px(210.0))
+                .flex_shrink_0()
+                .child(header_cell(exit_label)),
+        )
+        .child(
+            div()
+                .w(px(116.0))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .child(header_cell(traffic_label)),
+        )
 }
 
-fn traffic_cell(connection: &Connection, theme: Theme) -> Div {
+fn target_process_column(connection: &Connection, language: Language, theme: Theme) -> Div {
+    let (host, port) = split_target_host_port(connection, language);
+    let network = connection_network(connection);
+    let process = display_process_name(connection);
+
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(3.0))
+        .child(target_line(host, port, network, theme))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(if process.is_some() {
+                    theme.text_secondary
+                } else {
+                    theme.text_tertiary
+                })
+                .child(process.unwrap_or("—").to_owned()),
+        )
+}
+
+fn target_line(
+    host: String,
+    port: Option<String>,
+    network: Option<&'static str>,
+    theme: Theme,
+) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .items_baseline()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .font_family(MONO_FAMILY)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(12.5))
+                        .line_height(px(18.0))
+                        .text_color(theme.text_primary)
+                        .child(host),
+                )
+                .when_some(port, |el, port| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(MONO_FAMILY)
+                            .text_size(px(11.5))
+                            .line_height(px(18.0))
+                            .text_color(theme.text_tertiary)
+                            .child(format!(":{port}")),
+                    )
+                }),
+        )
+        .when_some(network, |el, proto| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .h(px(16.0))
+                    .px(px(5.0))
+                    .rounded(px(4.0))
+                    .bg(theme.surface_low)
+                    .flex()
+                    .items_center()
+                    .font_family(MONO_FAMILY)
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_tertiary)
+                    .child(proto),
+            )
+        })
+}
+
+fn rule_group_column(
+    connection: &Connection,
+    chain: &RouteChain,
+    language: Language,
+    theme: Theme,
+) -> Div {
+    let (rule_tag, rule_value) = display_rule_parts(connection, language);
+    let group_label = chain.group.as_deref();
+    let (primary_value, secondary_group) = match (rule_value, group_label) {
+        (Some(value), group) => (Some(value), group),
+        (None, Some(group)) => (Some(group.to_owned()), None),
+        (None, None) => (None, None),
+    };
+
+    div()
+        .w(px(230.0))
+        .flex_shrink_0()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(3.0))
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(rule_kind_tag(rule_tag, theme))
+                .when_some(primary_value, |row, value| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(MONO_FAMILY)
+                            .text_size(px(11.5))
+                            .line_height(px(17.0))
+                            .text_color(theme.text_primary)
+                            .child(value),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(11.0))
+                .line_height(px(15.0))
+                .text_color(theme.text_tertiary)
+                .child(secondary_group.unwrap_or("—").to_owned()),
+        )
+}
+
+fn rule_kind_tag(label: String, theme: Theme) -> Div {
     div()
         .flex_shrink_0()
+        .h(px(18.0))
+        .px(px(6.0))
+        .rounded(px(4.0))
+        .bg(theme.route_soft)
         .flex()
-        .justify_end()
+        .items_center()
+        .text_size(px(10.5))
+        .line_height(px(14.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.route_trace)
+        .child(label)
+}
+
+fn exit_status_pill(
+    label: &str,
+    text_color: gpui::Rgba,
+    bg_color: gpui::Rgba,
+    border_color: Option<gpui::Rgba>,
+    dot_color: Option<gpui::Rgba>,
+) -> Div {
+    div()
+        .max_w_full()
+        .h(px(22.0))
+        .px(px(8.0))
+        .rounded(Radius::Badge.px())
+        .bg(bg_color)
+        .when_some(border_color, |el, color| el.border_1().border_color(color))
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .when_some(dot_color, |el, color| {
+            el.child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(color))
+        })
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text_color)
+                .child(label.to_owned()),
+        )
+}
+
+fn traffic_column(connection: &Connection, theme: Theme) -> Div {
+    let down_color = if connection.download > 0 {
+        theme.text_primary
+    } else {
+        theme.text_tertiary
+    };
+    let up_color = if connection.upload > 0 {
+        theme.text_secondary
+    } else {
+        theme.text_tertiary
+    };
+    div()
+        .w(px(116.0))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .items_end()
+        .gap(px(2.0))
         .font_family(MONO_FAMILY)
-        .text_size(TextRole::Metadata.size())
-        .line_height(TextRole::Metadata.line_height())
-        .text_color(theme.text_secondary)
-        .child(format!(
-            "↓ {} · ↑ {}",
-            format_bytes(connection.download),
-            format_bytes(connection.upload)
-        ))
+        .text_size(px(11.5))
+        .line_height(px(16.0))
+        .child(
+            div()
+                .text_color(down_color)
+                .whitespace_nowrap()
+                .child(format!("↓ {}", format_bytes(connection.download))),
+        )
+        .child(
+            div()
+                .text_color(up_color)
+                .whitespace_nowrap()
+                .child(format!("↑ {}", format_bytes(connection.upload))),
+        )
+}
+
+fn classify_connection_route(connection: &Connection) -> ActivityRouteFilter {
+    match user_route_stages(&connection.chains).next() {
+        Some("DIRECT") | None => ActivityRouteFilter::Direct,
+        Some("REJECT") => ActivityRouteFilter::Rejected,
+        Some(_) => ActivityRouteFilter::Proxied,
+    }
+}
+
+fn matches_route_filter(connection: &Connection, filter: ActivityRouteFilter) -> bool {
+    filter == ActivityRouteFilter::All || classify_connection_route(connection) == filter
+}
+
+fn connection_network(connection: &Connection) -> Option<&'static str> {
+    let raw = connection.metadata.network.as_deref()?.trim();
+    if raw.eq_ignore_ascii_case("tcp") {
+        Some("TCP")
+    } else if raw.eq_ignore_ascii_case("udp") {
+        Some("UDP")
+    } else {
+        None
+    }
+}
+
+fn split_target_host_port(connection: &Connection, language: Language) -> (String, Option<String>) {
+    let host = connection.metadata.target_host();
+    let port = connection
+        .metadata
+        .destination_port
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match (host, port) {
+        (Some(host), Some(port)) if host.contains(':') && !host.starts_with('[') => {
+            (format!("[{host}]"), Some(port.to_owned()))
+        }
+        (Some(host), Some(port)) => (host.to_owned(), Some(port.to_owned())),
+        (Some(host), None) => (host.to_owned(), None),
+        (None, Some(port)) => (copy::activity::unknown_target_port(language, port), None),
+        (None, None) => (
+            language
+                .localized(copy::activity::UNKNOWN_TARGET)
+                .to_owned(),
+            None,
+        ),
+    }
+}
+
+/// Simplifies noisy macOS Chromium/Electron helper names (e.g. `Google Chrome Helper (Aperitif)`
+/// -> `Google Chrome`) while keeping full process metadata intact for search and rule creation.
+fn humanize_process_name(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let basename = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|part| !part.is_empty())
+        .unwrap_or(trimmed);
+    if let Some((prefix, suffix)) = basename.split_once(" Helper")
+        && !prefix.is_empty()
+        && (suffix.is_empty() || suffix.starts_with(" ("))
+    {
+        return prefix;
+    }
+    basename
+}
+
+fn display_process_name(connection: &Connection) -> Option<&str> {
+    connection
+        .metadata
+        .process
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            connection
+                .metadata
+                .process_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+        .map(humanize_process_name)
+        .filter(|value| !value.is_empty())
+}
+
+fn display_rule_parts(connection: &Connection, language: Language) -> (String, Option<String>) {
+    let Some(kind) = connection
+        .rule
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return (
+            language
+                .localized(copy::activity::NO_MATCHED_RULE)
+                .to_owned(),
+            None,
+        );
+    };
+    let label = format_rule_kind(kind, language);
+    let payload = connection
+        .rule_payload
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    (label, payload)
+}
+
+fn format_rule_kind(kind: &str, language: Language) -> String {
+    let normalized = kind.to_ascii_lowercase();
+    let compact = normalized.replace(['-', '_'], "");
+    match (language, compact.as_str()) {
+        (Language::SimplifiedChinese, "domain" | "domainsuffix") => "域名".to_owned(),
+        (Language::SimplifiedChinese, "domainkeyword") => "关键词".to_owned(),
+        (Language::SimplifiedChinese, "domainregex") => "正则".to_owned(),
+        (Language::SimplifiedChinese, "processname") => "进程".to_owned(),
+        (Language::SimplifiedChinese, "processpath") => "路径".to_owned(),
+        (Language::SimplifiedChinese, "geoip") => "地区".to_owned(),
+        (Language::SimplifiedChinese, "geosite" | "ruleset") => "规则集".to_owned(),
+        (Language::SimplifiedChinese | Language::English, "ipcidr" | "ipcidr6" | "srcipcidr") => {
+            "IP".to_owned()
+        }
+        (Language::SimplifiedChinese, "match") => "兜底".to_owned(),
+        (Language::English, "domain" | "domainsuffix") => "Domain".to_owned(),
+        (Language::English, "domainkeyword") => "Keyword".to_owned(),
+        (Language::English, "domainregex") => "Regex".to_owned(),
+        (Language::English, "processname") => "Process".to_owned(),
+        (Language::English, "processpath") => "Path".to_owned(),
+        (Language::English, "geoip") => "GeoIP".to_owned(),
+        (Language::English, "geosite") => "GeoSite".to_owned(),
+        (Language::English, "ruleset") => "RuleSet".to_owned(),
+        (Language::English, "match") => "Match".to_owned(),
+        _ => kind.to_owned(),
+    }
 }
 
 /// Reads the observed chain in display order, hiding the runtime groups the kernel adds.
@@ -619,43 +1403,12 @@ fn route_stage_label(stage: &str, language: Language) -> &str {
     }
 }
 
-fn connection_process(connection: &Connection, language: Language) -> String {
-    connection
-        .metadata
-        .process
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            connection
-                .metadata
-                .process_path
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-        })
-        .unwrap_or_else(|| language.localized(copy::activity::UNKNOWN_PROCESS))
-        .to_owned()
-}
-
+#[cfg(test)]
 fn connection_target(connection: &Connection, language: Language) -> String {
-    let host = connection.metadata.target_host();
-    let port = connection
-        .metadata
-        .destination_port
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    match (host, port) {
-        (Some(host), Some(port)) if host.contains(':') && !host.starts_with('[') => {
-            format!("[{host}]:{port}")
-        }
-        (Some(host), Some(port)) => format!("{host}:{port}"),
-        (Some(host), None) => host.to_owned(),
-        (None, Some(port)) => copy::activity::unknown_target_port(language, port),
-        (None, None) => language
-            .localized(copy::activity::UNKNOWN_TARGET)
-            .to_owned(),
+    let (host, port) = split_target_host_port(connection, language);
+    match port {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
     }
 }
 
@@ -981,6 +1734,59 @@ mod tests {
                 crate::localization::Language::SimplifiedChinese
             ),
             "未知目标 · 端口 443"
+        );
+    }
+
+    #[test]
+    fn activity_helpers_humanize_process_names_rules_and_route_filters() {
+        assert_eq!(
+            super::humanize_process_name("Google Chrome Helper (Aperitif)"),
+            "Google Chrome"
+        );
+        assert_eq!(super::humanize_process_name("Arc Helper"), "Arc");
+        assert_eq!(
+            super::humanize_process_name("/Applications/Telegram.app/Contents/MacOS/Telegram"),
+            "Telegram"
+        );
+        assert_eq!(
+            super::format_rule_kind(
+                "DomainSuffix",
+                crate::localization::Language::SimplifiedChinese
+            ),
+            "域名"
+        );
+        assert_eq!(
+            super::format_rule_kind(
+                "ProcessName",
+                crate::localization::Language::SimplifiedChinese
+            ),
+            "进程"
+        );
+        assert_eq!(
+            super::format_rule_kind("GeoIP", crate::localization::Language::SimplifiedChinese),
+            "地区"
+        );
+        assert_eq!(
+            super::format_rule_kind("Match", crate::localization::Language::SimplifiedChinese),
+            "兜底"
+        );
+
+        let proxied = connection(serde_json::json!({
+            "chains": ["JP 01", "默认兜底", "__MANIS_GLOBAL__", "GLOBAL"]
+        }));
+        let direct = connection(serde_json::json!({ "chains": ["DIRECT"] }));
+        let rejected = connection(serde_json::json!({ "chains": ["REJECT"] }));
+        assert_eq!(
+            super::classify_connection_route(&proxied),
+            super::ActivityRouteFilter::Proxied
+        );
+        assert_eq!(
+            super::classify_connection_route(&direct),
+            super::ActivityRouteFilter::Direct
+        );
+        assert_eq!(
+            super::classify_connection_route(&rejected),
+            super::ActivityRouteFilter::Rejected
         );
     }
 }
