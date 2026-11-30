@@ -29,8 +29,22 @@ if [[ -n "${MANIS_ANDROID_VERSION_CODE:-}" ]]; then
   gradle_args+=("-PmanisVersionCode=${MANIS_ANDROID_VERSION_CODE}")
 fi
 
+gradle_cmd="./gradlew"
 if [[ -n "${MANIS_GRADLE:-}" ]]; then
-  "$MANIS_GRADLE" "${gradle_args[@]}" assembleDebug
-else
-  ./gradlew "${gradle_args[@]}" assembleDebug
+  gradle_cmd="$MANIS_GRADLE"
 fi
+
+max_attempts="${MANIS_GRADLE_RETRIES:-3}"
+attempt=1
+while true; do
+  if "$gradle_cmd" "${gradle_args[@]}" assembleDebug; then
+    break
+  fi
+  if (( attempt >= max_attempts )); then
+    exit 1
+  fi
+  wait_secs=$(( attempt * 15 ))
+  echo "Gradle assembleDebug failed (attempt ${attempt}/${max_attempts}); retrying in ${wait_secs}s..." >&2
+  sleep "$wait_secs"
+  attempt=$(( attempt + 1 ))
+done
