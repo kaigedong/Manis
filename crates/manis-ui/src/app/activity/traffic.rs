@@ -70,6 +70,7 @@ impl ManisApp {
             }
             _ => None,
         };
+        let show_direct = self.traffic_collector.show_direct();
         let query = TrafficQuery {
             range: active_range,
             dimension: self.traffic_state.dimension,
@@ -77,6 +78,7 @@ impl ManisApp {
             tz_offset_secs,
             selected_slot: self.traffic_state.selected_slot,
             selected_key: self.traffic_state.selected_key.clone(),
+            include_direct: show_direct,
         };
         let report = self.traffic_collector.query(&query);
         let rate_bps = self.traffic_collector.current_rate_bps();
@@ -97,6 +99,7 @@ impl ManisApp {
             .bg(theme.surface_base)
             .child(self.traffic_toolbar(
                 compact,
+                show_direct,
                 record_domains,
                 billing_reset_day,
                 language,
@@ -118,11 +121,18 @@ impl ManisApp {
                             .flex_col()
                             .gap(Space::Md.px())
                             .child(traffic_kpi_strip(
-                                &report, rate_bps, compact, language, theme,
+                                &report,
+                                rate_bps,
+                                show_direct,
+                                compact,
+                                language,
+                                theme,
+                                cx,
                             ))
                             .child(self.traffic_trend_card(
                                 &report,
                                 billing_cycle_info,
+                                show_direct,
                                 compact,
                                 language,
                                 theme,
@@ -130,6 +140,7 @@ impl ManisApp {
                             ))
                             .child(self.traffic_rankings_card(
                                 &report,
+                                show_direct,
                                 record_domains,
                                 compact,
                                 language,
@@ -144,6 +155,7 @@ impl ManisApp {
     fn traffic_toolbar(
         &self,
         compact: bool,
+        show_direct: bool,
         record_domains: bool,
         billing_reset_day: u8,
         language: Language,
@@ -157,6 +169,7 @@ impl ManisApp {
         };
         let view_tabs = self.activity_view_tabs(language, theme, cx);
         let range_tabs = self.traffic_range_bar(billing_reset_day, language, theme, cx);
+        let direct_toggle = traffic_direct_toggle(show_direct, language, theme, cx);
         let domain_toggle = traffic_domain_toggle(record_domains, language, theme, cx);
         let clear_button = self.traffic_clear_button(language, cx);
 
@@ -184,6 +197,7 @@ impl ManisApp {
                     .flex()
                     .items_center()
                     .gap(Space::Sm.px())
+                    .child(direct_toggle)
                     .child(domain_toggle)
                     .child(clear_button),
             )
@@ -361,10 +375,12 @@ impl ManisApp {
             }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn traffic_trend_card(
         &self,
         report: &TrafficReport,
         billing_cycle_info: Option<(u8, i64)>,
+        show_direct: bool,
         compact: bool,
         language: Language,
         theme: Theme,
@@ -374,7 +390,13 @@ impl ManisApp {
         let max_bytes = report
             .series
             .iter()
-            .map(TrafficSeriesPoint::total)
+            .map(|point| {
+                if show_direct {
+                    point.total()
+                } else {
+                    point.proxy_bytes
+                }
+            })
             .max()
             .unwrap_or(0);
 
@@ -405,9 +427,16 @@ impl ManisApp {
                     index,
                     point,
                     max_bytes,
-                    report.hourly_granularity,
-                    selected_slot == Some(point.slot_key),
-                    show_label,
+                    TrendBarStyle {
+                        hourly: report.hourly_granularity,
+                        scope: if show_direct {
+                            TrafficDisplayScope::All
+                        } else {
+                            TrafficDisplayScope::ProxyOnly
+                        },
+                        selected: selected_slot == Some(point.slot_key),
+                        show_label,
+                    },
                     language,
                     theme,
                     cx,
@@ -425,6 +454,7 @@ impl ManisApp {
                 report.hourly_granularity,
                 billing_cycle_info,
                 selected_slot,
+                show_direct,
                 language,
                 theme,
                 cx,
@@ -432,10 +462,12 @@ impl ManisApp {
             .child(chart_body)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn traffic_trend_header(
         hourly_granularity: bool,
         billing_cycle_info: Option<(u8, i64)>,
         selected_slot: Option<i64>,
+        show_direct: bool,
         language: Language,
         theme: Theme,
         cx: &mut gpui::Context<Self>,
@@ -501,9 +533,22 @@ impl ManisApp {
                     .child(format!("{slot_text} · {clear_label}")),
             );
         }
-        header_right = header_right
-            .child(legend_dot(proxy_label, theme.action_primary, theme))
-            .child(legend_dot(direct_label, theme.outline_strong, theme));
+        header_right = header_right.child(legend_dot(proxy_label, theme.action_primary, theme));
+        if show_direct {
+            header_right =
+                header_right.child(legend_dot(direct_label, theme.outline_strong, theme));
+        } else {
+            header_right = header_right.child(
+                div()
+                    .text_size(px(11.0))
+                    .line_height(px(16.0))
+                    .text_color(theme.text_tertiary)
+                    .child(match language {
+                        Language::SimplifiedChinese => "仅显示代理",
+                        Language::English => "Proxy only",
+                    }),
+            );
+        }
 
         div()
             .flex()
@@ -587,22 +632,25 @@ impl ManisApp {
         index: usize,
         point: &TrafficSeriesPoint,
         max_bytes: u64,
-        hourly: bool,
-        selected: bool,
-        show_label: bool,
+        style: TrendBarStyle,
         language: Language,
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Stateful<Div> {
         let slot_key = point.slot_key;
-        let total = point.total();
-        let (proxy_h, direct_h, unattr_h) = compute_bar_heights(point, max_bytes);
-        let axis_label = if show_label {
-            format_slot_axis_label(slot_key, hourly)
+        let show_direct = style.scope == TrafficDisplayScope::All;
+        let visible_total = if show_direct {
+            point.total()
+        } else {
+            point.proxy_bytes
+        };
+        let (proxy_h, direct_h, unattr_h) = compute_bar_heights(point, max_bytes, show_direct);
+        let axis_label = if style.show_label {
+            format_slot_axis_label(slot_key, style.hourly)
         } else {
             String::new()
         };
-        let tooltip_text = format_slot_tooltip(point, hourly, language);
+        let tooltip_text = format_slot_tooltip(point, style.hourly, show_direct, language);
         let selected_bg = theme.surface_base.blend(theme.action_primary.opacity(0.10));
 
         let mut stack = div()
@@ -622,7 +670,7 @@ impl ManisApp {
         if proxy_h > 0.0 {
             stack = stack.child(div().w_full().h(px(proxy_h)).bg(theme.action_primary));
         }
-        if total == 0 {
+        if visible_total == 0 {
             stack = stack.child(
                 div()
                     .w_full()
@@ -641,9 +689,9 @@ impl ManisApp {
             .pt(px(4.0))
             .rounded(px(6.0))
             .cursor_pointer()
-            .when(selected, |col| col.bg(selected_bg))
-            .when(!selected, |col| {
-                col.hover(move |style| style.bg(theme.surface_low))
+            .when(style.selected, |col| col.bg(selected_bg))
+            .when(!style.selected, |col| {
+                col.hover(move |s| s.bg(theme.surface_low))
             })
             .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -676,7 +724,7 @@ impl ManisApp {
                     .font_family(MONO_FAMILY)
                     .text_size(px(10.0))
                     .line_height(px(16.0))
-                    .text_color(if selected {
+                    .text_color(if style.selected {
                         theme.action_primary
                     } else {
                         theme.text_tertiary
@@ -689,6 +737,7 @@ impl ManisApp {
     fn traffic_rankings_card(
         &self,
         report: &TrafficReport,
+        show_direct: bool,
         record_domains: bool,
         compact: bool,
         language: Language,
@@ -731,7 +780,17 @@ impl ManisApp {
         let body = if dimension == TrafficDimension::Domain && !record_domains {
             Self::traffic_domains_paused_state(language, theme, cx)
         } else if report.rankings.is_empty() {
-            traffic_rankings_empty_state(language, theme)
+            if !show_direct && (report.direct_bytes() > 0 || report.proxy_bytes() > 0) {
+                Self::traffic_direct_hidden_empty_state(
+                    dimension,
+                    report.proxy_bytes() > 0,
+                    language,
+                    theme,
+                    cx,
+                )
+            } else {
+                traffic_rankings_empty_state(language, theme)
+            }
         } else {
             let max_row_bytes = report.rankings.first().map_or(0, TrafficRankingRow::total);
             let total_rows = report.rankings.len().min(60);
@@ -821,6 +880,58 @@ impl ManisApp {
             Some(enable_btn),
             theme,
         ))
+    }
+
+    fn traffic_direct_hidden_empty_state(
+        dimension: TrafficDimension,
+        has_proxy_bytes: bool,
+        language: Language,
+        theme: Theme,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let show_btn = action_button(
+            "traffic-show-direct-empty",
+            match language {
+                Language::SimplifiedChinese => "显示直连流量",
+                Language::English => "Show direct traffic",
+            },
+            ActionRole::Secondary,
+            ControlSize::Compact,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.traffic_collector.set_show_direct(true);
+            this.traffic_state.confirm_clear = false;
+            cx.notify();
+        }))
+        .into_any_element();
+        let legacy_dimension = has_proxy_bytes
+            && matches!(dimension, TrafficDimension::Rule | TrafficDimension::Domain);
+        let (title, body) = if legacy_dimension {
+            match language {
+                Language::SimplifiedChinese => (
+                    "暂无分离后的代理维度数据",
+                    "隐藏直连后，按规则与按域名仅统计新采集的代理流量；历史数据可开启「显示直连」查看。",
+                ),
+                Language::English => (
+                    "No separated proxy rows yet",
+                    "Rule and domain proxy-only rows populate for newly collected traffic. Enable Show Direct to inspect earlier history.",
+                ),
+            }
+        } else {
+            match language {
+                Language::SimplifiedChinese => (
+                    "当前时段仅有直连流量",
+                    "已隐藏直连流量，因此该时间范围内暂无代理记录。可开启「显示直连」查看全部流量。",
+                ),
+                Language::English => (
+                    "Only direct traffic in this window",
+                    "Direct traffic is hidden and no proxied traffic was recorded here. Enable Show Direct to view all traffic.",
+                ),
+            }
+        };
+        div()
+            .p(Space::Lg.px())
+            .child(empty_state(title, body, Some(show_btn), theme))
     }
 
     fn traffic_dimension_bar(
@@ -1024,6 +1135,20 @@ impl ManisApp {
         }
         drawer
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrafficDisplayScope {
+    All,
+    ProxyOnly,
+}
+
+#[derive(Clone, Copy)]
+struct TrendBarStyle {
+    hourly: bool,
+    scope: TrafficDisplayScope,
+    selected: bool,
+    show_label: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1233,18 +1358,172 @@ fn cross_drawer_row(row: &TrafficRankingRow, language: Language, theme: Theme) -
 fn traffic_kpi_strip(
     report: &TrafficReport,
     rate_bps: (u64, u64),
+    show_direct: bool,
     compact: bool,
     language: Language,
     theme: Theme,
+    cx: &mut gpui::Context<ManisApp>,
 ) -> Div {
     let total = report.total_bytes();
     let proxy = report.proxy_bytes();
-    let direct = report.direct_bytes();
     let proxy_bps = share_bps_u64(proxy, total);
-    let direct_bps = share_bps_u64(direct, total);
+
+    let (first_label, first_value, first_sub, first_color) = if show_direct {
+        (
+            match language {
+                Language::SimplifiedChinese => "总流量",
+                Language::English => "Total Traffic",
+            },
+            format_bytes(total),
+            format!(
+                "↓ {} · ↑ {}",
+                format_bytes(report.total_download),
+                format_bytes(report.total_upload)
+            ),
+            theme.text_primary,
+        )
+    } else {
+        (
+            match language {
+                Language::SimplifiedChinese => "代理流量",
+                Language::English => "Proxied Traffic",
+            },
+            format_bytes(proxy),
+            format!(
+                "↓ {} · ↑ {}",
+                format_bytes(report.proxy_download),
+                format_bytes(report.proxy_upload)
+            ),
+            theme.action_primary,
+        )
+    };
+
+    let (second_label, second_value, second_sub, second_color) = if show_direct {
+        (
+            match language {
+                Language::SimplifiedChinese => "代理流量",
+                Language::English => "Proxied",
+            },
+            format_bytes(proxy),
+            match language {
+                Language::SimplifiedChinese => format!("占比 {}", format_share_percent(proxy_bps)),
+                Language::English => format!("{} share", format_share_percent(proxy_bps)),
+            },
+            theme.action_primary,
+        )
+    } else {
+        (
+            match language {
+                Language::SimplifiedChinese => "代理占比",
+                Language::English => "Proxy Share",
+            },
+            format_share_percent(proxy_bps),
+            match language {
+                Language::SimplifiedChinese => format!("全量总计 {}", format_bytes(total)),
+                Language::English => format!("of {} total", format_bytes(total)),
+            },
+            theme.text_primary,
+        )
+    };
+
+    div()
+        .w_full()
+        .flex()
+        .when(compact, gpui::Styled::flex_wrap)
+        .gap(Space::Sm.px())
+        .child(traffic_kpi_card(
+            "traffic-kpi-total",
+            first_label,
+            first_value,
+            first_sub,
+            first_color,
+            None,
+            compact,
+            theme,
+        ))
+        .child(traffic_kpi_card(
+            "traffic-kpi-proxy",
+            second_label,
+            second_value,
+            second_sub,
+            second_color,
+            None,
+            compact,
+            theme,
+        ))
+        .child(direct_kpi_card(
+            report,
+            show_direct,
+            compact,
+            language,
+            theme,
+            cx,
+        ))
+        .child(rate_kpi_card(report, rate_bps, compact, language, theme))
+}
+
+fn direct_kpi_card(
+    report: &TrafficReport,
+    show_direct: bool,
+    compact: bool,
+    language: Language,
+    theme: Theme,
+    cx: &mut gpui::Context<ManisApp>,
+) -> Stateful<Div> {
+    let direct = report.direct_bytes();
+    let direct_bps = share_bps_u64(direct, report.total_bytes());
+    let direct_tooltip = match (language, show_direct) {
+        (Language::SimplifiedChinese, true) => "点击隐藏直连流量，仅展示代理流量",
+        (Language::SimplifiedChinese, false) => "已隐藏直连流量，点击恢复显示",
+        (Language::English, true) => "Click to hide direct traffic and focus on proxied traffic",
+        (Language::English, false) => "Direct traffic hidden — click to show again",
+    };
+    let direct_label = match (language, show_direct) {
+        (Language::SimplifiedChinese, true) => "直连流量",
+        (Language::SimplifiedChinese, false) => "直连流量 · 已隐藏",
+        (Language::English, true) => "Direct",
+        (Language::English, false) => "Direct · Hidden",
+    };
+    let direct_sub = match (language, show_direct) {
+        (Language::SimplifiedChinese, true) => format!("占比 {}", format_share_percent(direct_bps)),
+        (Language::SimplifiedChinese, false) => {
+            format!("占比 {} · 点击显示", format_share_percent(direct_bps))
+        }
+        (Language::English, true) => format!("{} share", format_share_percent(direct_bps)),
+        (Language::English, false) => {
+            format!("{} · Click to show", format_share_percent(direct_bps))
+        }
+    };
+    traffic_kpi_card(
+        "traffic-kpi-direct",
+        direct_label,
+        format_bytes(direct),
+        direct_sub,
+        if show_direct {
+            theme.text_primary
+        } else {
+            theme.text_tertiary
+        },
+        Some(direct_tooltip.to_owned()),
+        compact,
+        theme,
+    )
+    .cursor_pointer()
+    .hover(move |style| style.bg(theme.surface_low))
+    .on_click(cx.listener(move |this, _, _, cx| {
+        toggle_show_direct(this, !show_direct, cx);
+    }))
+}
+
+fn rate_kpi_card(
+    report: &TrafficReport,
+    rate_bps: (u64, u64),
+    compact: bool,
+    language: Language,
+    theme: Theme,
+) -> Stateful<Div> {
     let attr_bps = report.attribution_bps();
     let unattr = report.unattributed_bytes();
-
     let attr_tooltip = match language {
         Language::SimplifiedChinese => format!(
             "总流量来自内核精确计数器；短连接/尾包未归因部分：{}（已归因 {}）",
@@ -1257,78 +1536,46 @@ fn traffic_kpi_strip(
             format_share_percent(attr_bps),
         ),
     };
-
-    let (t_total, t_proxy, t_direct, t_rate) = match language {
-        Language::SimplifiedChinese => ("总流量", "代理流量", "直连流量", "实时速率"),
-        Language::English => ("Total Traffic", "Proxied", "Direct", "Live Rate"),
+    let rate_label = match language {
+        Language::SimplifiedChinese => "实时速率",
+        Language::English => "Live Rate",
     };
-
-    div()
-        .w_full()
-        .flex()
-        .when(compact, gpui::Styled::flex_wrap)
-        .gap(Space::Sm.px())
-        .child(traffic_kpi_card(
-            "traffic-kpi-total",
-            t_total,
-            format_bytes(total),
-            format!(
-                "↓ {} · ↑ {}",
-                format_bytes(report.total_download),
-                format_bytes(report.total_upload)
+    traffic_kpi_card(
+        "traffic-kpi-rate",
+        rate_label,
+        format!("↓ {}/s", format_bytes(rate_bps.1)),
+        match language {
+            Language::SimplifiedChinese => format!(
+                "↑ {}/s · 归因 {}",
+                format_bytes(rate_bps.0),
+                format_share_percent(attr_bps)
             ),
-            theme.text_primary,
-            None,
-            compact,
-            theme,
-        ))
-        .child(traffic_kpi_card(
-            "traffic-kpi-proxy",
-            t_proxy,
-            format_bytes(proxy),
-            match language {
-                Language::SimplifiedChinese => format!("占比 {}", format_share_percent(proxy_bps)),
-                Language::English => format!("{} share", format_share_percent(proxy_bps)),
-            },
-            theme.action_primary,
-            None,
-            compact,
-            theme,
-        ))
-        .child(traffic_kpi_card(
-            "traffic-kpi-direct",
-            t_direct,
-            format_bytes(direct),
-            match language {
-                Language::SimplifiedChinese => format!("占比 {}", format_share_percent(direct_bps)),
-                Language::English => format!("{} share", format_share_percent(direct_bps)),
-            },
-            theme.text_primary,
-            None,
-            compact,
-            theme,
-        ))
-        .child(traffic_kpi_card(
-            "traffic-kpi-rate",
-            t_rate,
-            format!("↓ {}/s", format_bytes(rate_bps.1)),
-            match language {
-                Language::SimplifiedChinese => format!(
-                    "↑ {}/s · 归因 {}",
-                    format_bytes(rate_bps.0),
-                    format_share_percent(attr_bps)
-                ),
-                Language::English => format!(
-                    "↑ {}/s · {} attr",
-                    format_bytes(rate_bps.0),
-                    format_share_percent(attr_bps)
-                ),
-            },
-            theme.text_primary,
-            Some(attr_tooltip),
-            compact,
-            theme,
-        ))
+            Language::English => format!(
+                "↑ {}/s · {} attr",
+                format_bytes(rate_bps.0),
+                format_share_percent(attr_bps)
+            ),
+        },
+        theme.text_primary,
+        Some(attr_tooltip),
+        compact,
+        theme,
+    )
+}
+
+fn toggle_show_direct(this: &mut ManisApp, enabled: bool, cx: &mut gpui::Context<ManisApp>) {
+    this.traffic_collector.set_show_direct(enabled);
+    this.traffic_state.confirm_clear = false;
+    if !enabled
+        && this
+            .traffic_state
+            .selected_key
+            .as_deref()
+            .is_some_and(|key| key.eq_ignore_ascii_case("DIRECT"))
+    {
+        this.traffic_state.selected_key = None;
+    }
+    cx.notify();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1381,6 +1628,65 @@ fn traffic_kpi_card(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(subline),
+        )
+}
+
+fn traffic_direct_toggle(
+    enabled: bool,
+    language: Language,
+    theme: Theme,
+    cx: &mut gpui::Context<ManisApp>,
+) -> Stateful<Div> {
+    let label = match language {
+        Language::SimplifiedChinese => "显示直连",
+        Language::English => "Show Direct",
+    };
+    let tip = match language {
+        Language::SimplifiedChinese => {
+            "关闭后隐藏直连流量，趋势图与榜单自动按代理流量重新缩放（后台仍完整记录）"
+        }
+        Language::English => {
+            "When off, hides direct traffic and rescales trend bars and rankings to proxied traffic (recording continues)"
+        }
+    };
+    div()
+        .id("traffic-toggle-direct")
+        .debug_selector(|| "traffic-toggle-direct".to_owned())
+        .h(ControlSize::Compact.height())
+        .px(px(10.0))
+        .rounded(Radius::Control.px())
+        .border_1()
+        .border_color(theme.outline_subtle)
+        .bg(if enabled {
+            theme.surface_elevated
+        } else {
+            theme.surface_low
+        })
+        .cursor_pointer()
+        .hover(move |style| style.bg(theme.surface_high))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            toggle_show_direct(this, !enabled, cx);
+        }))
+        .child(div().size(px(6.0)).rounded_full().bg(if enabled {
+            theme.status_success
+        } else {
+            theme.text_tertiary
+        }))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .line_height(px(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if enabled {
+                    theme.text_primary
+                } else {
+                    theme.text_tertiary
+                })
+                .child(label),
         )
 }
 
@@ -1508,7 +1814,21 @@ fn legend_dot(label: &'static str, color: gpui::Rgba, theme: Theme) -> Div {
         )
 }
 
-fn compute_bar_heights(point: &TrafficSeriesPoint, max_bytes: u64) -> (f32, f32, f32) {
+fn compute_bar_heights(
+    point: &TrafficSeriesPoint,
+    max_bytes: u64,
+    show_direct: bool,
+) -> (f32, f32, f32) {
+    if !show_direct {
+        if point.proxy_bytes == 0 || max_bytes == 0 {
+            return (0.0, 0.0, 0.0);
+        }
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        let proxy_h = ((point.proxy_bytes as f64 / max_bytes as f64)
+            * f64::from(TREND_BAR_MAX_HEIGHT))
+        .clamp(4.0, f64::from(TREND_BAR_MAX_HEIGHT)) as f32;
+        return (proxy_h, 0.0, 0.0);
+    }
     let total = point.total();
     if total == 0 || max_bytes == 0 {
         return (0.0, 0.0, 0.0);
@@ -1605,8 +1925,53 @@ fn format_slot_title(slot_key: i64, hourly: bool) -> String {
     }
 }
 
-fn format_slot_tooltip(point: &TrafficSeriesPoint, hourly: bool, language: Language) -> String {
+fn format_slot_tooltip(
+    point: &TrafficSeriesPoint,
+    hourly: bool,
+    show_direct: bool,
+    language: Language,
+) -> String {
     let title = format_slot_title(point.slot_key, hourly);
+    if !show_direct {
+        return match language {
+            Language::SimplifiedChinese => {
+                if point.direct_bytes > 0 {
+                    format!(
+                        "{title}\n代理 {}（↓ {} · ↑ {}）\n已隐藏直连 {}",
+                        format_bytes(point.proxy_bytes),
+                        format_bytes(point.proxy_download),
+                        format_bytes(point.proxy_upload),
+                        format_bytes(point.direct_bytes),
+                    )
+                } else {
+                    format!(
+                        "{title}\n代理 {}（↓ {} · ↑ {}）",
+                        format_bytes(point.proxy_bytes),
+                        format_bytes(point.proxy_download),
+                        format_bytes(point.proxy_upload),
+                    )
+                }
+            }
+            Language::English => {
+                if point.direct_bytes > 0 {
+                    format!(
+                        "{title}\nProxy {} (↓ {} · ↑ {})\nHidden direct {}",
+                        format_bytes(point.proxy_bytes),
+                        format_bytes(point.proxy_download),
+                        format_bytes(point.proxy_upload),
+                        format_bytes(point.direct_bytes),
+                    )
+                } else {
+                    format!(
+                        "{title}\nProxy {} (↓ {} · ↑ {})",
+                        format_bytes(point.proxy_bytes),
+                        format_bytes(point.proxy_download),
+                        format_bytes(point.proxy_upload),
+                    )
+                }
+            }
+        };
+    }
     match language {
         Language::SimplifiedChinese => format!(
             "{title}\n总计 {}（↓ {} · ↑ {}）\n代理 {} · 直连 {}",
@@ -1759,8 +2124,97 @@ mod tests {
                 tz_offset_secs: 0,
                 selected_slot: None,
                 selected_key: None,
+                include_direct: true,
             });
             assert_eq!(report.total_bytes(), 0);
         });
+    }
+
+    #[gpui::test]
+    fn traffic_tab_toggles_direct_visibility_via_toolbar_and_kpi_card(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let entity = cx.new(|_| {
+                let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
+                let now_ms = now_unix_secs() * 1_000;
+                app.traffic_collector.ingest_mihomo_at(
+                    now_ms,
+                    &ConnectionsState {
+                        download_total: 0,
+                        upload_total: 0,
+                        connections: Vec::new(),
+                    },
+                );
+                app.traffic_collector.ingest_mihomo_at(
+                    now_ms + 1_000,
+                    &ConnectionsState {
+                        download_total: 100_000,
+                        upload_total: 10_000,
+                        connections: vec![
+                            fixture_connection(
+                                "d1",
+                                9_000,
+                                90_000,
+                                "DIRECT",
+                                "Chrome",
+                                "bilibili.com",
+                            ),
+                            fixture_connection(
+                                "p1",
+                                1_000,
+                                10_000,
+                                "US-03",
+                                "Cursor",
+                                "api.github.com",
+                            ),
+                        ],
+                    },
+                );
+                app.primary_workspace = manis_core::PrimaryWorkspace::Activity;
+                app.activity_tab = ActivityWorkspaceTab::Traffic;
+                app.traffic_state.selected_key = Some("DIRECT".to_owned());
+                app
+            });
+            app = Some(entity.clone());
+            crate::root(entity, window, cx)
+        });
+        let app = app.expect("fixture app");
+
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("traffic-rank-row-0").is_some());
+        assert!(cx.debug_bounds("traffic-rank-row-1").is_some());
+
+        // Toggle direct OFF from toolbar pill -> DIRECT disappears and its selection clears.
+        let toggle = cx
+            .debug_bounds("traffic-toggle-direct")
+            .expect("show direct toggle");
+        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        app.read_with(cx, |app, _| {
+            assert!(!app.traffic_collector.show_direct());
+            assert_eq!(app.traffic_state.selected_key, None);
+        });
+        assert!(cx.debug_bounds("traffic-rank-row-0").is_some());
+        assert!(cx.debug_bounds("traffic-rank-row-1").is_none());
+
+        // Clicking the muted Direct KPI card restores direct traffic.
+        let direct_kpi = cx
+            .debug_bounds("traffic-kpi-direct")
+            .expect("direct KPI card");
+        cx.simulate_click(direct_kpi.center(), gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        app.read_with(cx, |app, _| {
+            assert!(app.traffic_collector.show_direct());
+        });
+        assert!(cx.debug_bounds("traffic-rank-row-1").is_some());
     }
 }

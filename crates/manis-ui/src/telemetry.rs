@@ -26,6 +26,7 @@ const TELEMETRY_SUBDIR: &str = "telemetry";
 struct CollectorState {
     ledger: TrafficLedger,
     billing_reset_day: Option<u8>,
+    show_direct: bool,
     store: Option<TelemetryStore>,
     dirty_days: BTreeSet<u64>,
     archive_dirty: bool,
@@ -60,6 +61,7 @@ impl TrafficCollector {
             state: Arc::new(Mutex::new(CollectorState {
                 ledger: TrafficLedger::default(),
                 billing_reset_day: None,
+                show_direct: true,
                 store: None,
                 dirty_days: BTreeSet::new(),
                 archive_dirty: false,
@@ -78,6 +80,7 @@ impl TrafficCollector {
         let store = TelemetryStore::new(root);
         let settings = store.load_settings();
         let billing_reset_day = settings.billing_reset_day.map(|day| day.clamp(1, 31));
+        let show_direct = settings.show_direct;
         let mut ledger = TrafficLedger::new(settings.record_domains);
         ledger.load_hourly_buckets(store.load_hourly_buckets());
         ledger.load_daily_archive(store.load_archive());
@@ -97,6 +100,7 @@ impl TrafficCollector {
             state: Arc::new(Mutex::new(CollectorState {
                 ledger,
                 billing_reset_day,
+                show_direct,
                 store: Some(store),
                 dirty_days: BTreeSet::new(),
                 archive_dirty: false,
@@ -202,6 +206,34 @@ impl TrafficCollector {
                 TelemetrySettings {
                     record_domains: enabled,
                     billing_reset_day: guard.billing_reset_day,
+                    show_direct: guard.show_direct,
+                },
+            )
+        };
+        if let Some(store) = store {
+            store.save_settings(settings);
+        }
+    }
+
+    /// Whether direct (`DIRECT`) traffic is shown in traffic charts and rankings.
+    #[must_use]
+    pub(crate) fn show_direct(&self) -> bool {
+        self.state.lock().map_or(true, |guard| guard.show_direct)
+    }
+
+    /// Toggles displaying direct traffic in UI views and persists the preference.
+    pub(crate) fn set_show_direct(&self, enabled: bool) {
+        let (store, settings) = {
+            let Ok(mut guard) = self.state.lock() else {
+                return;
+            };
+            guard.show_direct = enabled;
+            (
+                guard.store.clone(),
+                TelemetrySettings {
+                    record_domains: guard.ledger.record_domains(),
+                    billing_reset_day: guard.billing_reset_day,
+                    show_direct: enabled,
                 },
             )
         };
@@ -232,6 +264,7 @@ impl TrafficCollector {
                 TelemetrySettings {
                     record_domains: guard.ledger.record_domains(),
                     billing_reset_day: normalized,
+                    show_direct: guard.show_direct,
                 },
             )
         };
@@ -483,6 +516,7 @@ mod tests {
             tz_offset_secs: 0,
             selected_slot: None,
             selected_key: Some("Google Chrome".to_owned()),
+            include_direct: true,
         });
 
         assert_eq!(report.total_upload, 500);

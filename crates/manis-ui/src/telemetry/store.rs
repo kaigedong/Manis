@@ -18,11 +18,17 @@ const DAILY_PREFIX: &str = "day-";
 const DAILY_SUFFIX: &str = ".json";
 const MAX_SHARD_BYTES: u64 = 4 * 1024 * 1024;
 
+const fn default_show_direct() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TelemetrySettings {
     pub record_domains: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing_reset_day: Option<u8>,
+    #[serde(default = "default_show_direct")]
+    pub show_direct: bool,
 }
 
 impl Default for TelemetrySettings {
@@ -30,6 +36,7 @@ impl Default for TelemetrySettings {
         Self {
             record_domains: true,
             billing_reset_day: None,
+            show_direct: true,
         }
     }
 }
@@ -93,6 +100,10 @@ struct StoredHourlyBucket {
     rules: BTreeMap<String, StoredCounters>,
     #[serde(default)]
     domains: BTreeMap<String, StoredCounters>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    proxy_rules: BTreeMap<String, StoredCounters>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    proxy_domains: BTreeMap<String, StoredCounters>,
 }
 
 impl From<&HourlyTrafficBucket> for StoredHourlyBucket {
@@ -127,6 +138,16 @@ impl From<&HourlyTrafficBucket> for StoredHourlyBucket {
                 .collect(),
             domains: bucket
                 .by_domain
+                .iter()
+                .map(|(key, counters)| (key.clone(), StoredCounters::from(*counters)))
+                .collect(),
+            proxy_rules: bucket
+                .proxy_by_rule
+                .iter()
+                .map(|(key, counters)| (key.clone(), StoredCounters::from(*counters)))
+                .collect(),
+            proxy_domains: bucket
+                .proxy_by_domain
                 .iter()
                 .map(|(key, counters)| (key.clone(), StoredCounters::from(*counters)))
                 .collect(),
@@ -172,6 +193,16 @@ impl From<StoredHourlyBucket> for HourlyTrafficBucket {
                 .into_iter()
                 .map(|(key, counters)| (key, TrafficCounters::from(counters)))
                 .collect(),
+            proxy_by_rule: stored
+                .proxy_rules
+                .into_iter()
+                .map(|(key, counters)| (key, TrafficCounters::from(counters)))
+                .collect(),
+            proxy_by_domain: stored
+                .proxy_domains
+                .into_iter()
+                .map(|(key, counters)| (key, TrafficCounters::from(counters)))
+                .collect(),
         }
     }
 }
@@ -195,6 +226,8 @@ struct StoredDailySummary {
     node_app: Vec<StoredNodeApp>,
     #[serde(default)]
     rules: BTreeMap<String, StoredCounters>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    proxy_rules: BTreeMap<String, StoredCounters>,
 }
 
 impl From<&DailyTrafficSummary> for StoredDailySummary {
@@ -224,6 +257,11 @@ impl From<&DailyTrafficSummary> for StoredDailySummary {
                 .collect(),
             rules: summary
                 .by_rule
+                .iter()
+                .map(|(key, counters)| (key.clone(), StoredCounters::from(*counters)))
+                .collect(),
+            proxy_rules: summary
+                .proxy_by_rule
                 .iter()
                 .map(|(key, counters)| (key.clone(), StoredCounters::from(*counters)))
                 .collect(),
@@ -261,6 +299,11 @@ impl From<StoredDailySummary> for DailyTrafficSummary {
                 .collect(),
             by_rule: stored
                 .rules
+                .into_iter()
+                .map(|(key, counters)| (key, TrafficCounters::from(counters)))
+                .collect(),
+            proxy_by_rule: stored
+                .proxy_rules
                 .into_iter()
                 .map(|(key, counters)| (key, TrafficCounters::from(counters)))
                 .collect(),
@@ -405,13 +448,16 @@ mod tests {
 
         assert!(store.load_settings().record_domains);
         assert_eq!(store.load_settings().billing_reset_day, None);
+        assert!(store.load_settings().show_direct);
         store.save_settings(TelemetrySettings {
             record_domains: false,
             billing_reset_day: Some(15),
+            show_direct: false,
         });
         let loaded_settings = store.load_settings();
         assert!(!loaded_settings.record_domains);
         assert_eq!(loaded_settings.billing_reset_day, Some(15));
+        assert!(!loaded_settings.show_direct);
 
         let day = 20_500_u64;
         let mut bucket = HourlyTrafficBucket::new(day * 24 + 5);

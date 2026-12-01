@@ -128,6 +128,10 @@ pub struct HourlyTrafficBucket {
     pub node_app: BTreeMap<(String, String), TrafficCounters>,
     pub by_rule: BTreeMap<String, TrafficCounters>,
     pub by_domain: BTreeMap<String, TrafficCounters>,
+    /// Non-direct (`Proxy` / `Reject`) subset of `by_rule` for direct-hidden views.
+    pub proxy_by_rule: BTreeMap<String, TrafficCounters>,
+    /// Non-direct (`Proxy` / `Reject`) subset of `by_domain` for direct-hidden views.
+    pub proxy_by_domain: BTreeMap<String, TrafficCounters>,
 }
 
 impl HourlyTrafficBucket {
@@ -167,50 +171,61 @@ impl HourlyTrafficBucket {
         for (key, counters) in other.by_domain {
             self.by_domain.entry(key).or_default().add_assign(counters);
         }
+        for (key, counters) in other.proxy_by_rule {
+            self.proxy_by_rule
+                .entry(key)
+                .or_default()
+                .add_assign(counters);
+        }
+        for (key, counters) in other.proxy_by_domain {
+            self.proxy_by_domain
+                .entry(key)
+                .or_default()
+                .add_assign(counters);
+        }
         self.prune_domains();
     }
 
-    /// Bounds the per-hour domain table to [`MAX_DOMAINS_PER_HOUR`] top entries plus `_other`.
+    /// Bounds the per-hour domain tables to [`MAX_DOMAINS_PER_HOUR`] top entries plus `_other`.
     pub fn prune_domains(&mut self) {
-        let non_other_count = self
-            .by_domain
-            .keys()
-            .filter(|key| key.as_str() != OTHER_DOMAIN_KEY)
-            .count();
-        if non_other_count <= MAX_DOMAINS_PER_HOUR {
-            return;
-        }
-        let mut ranked: Vec<(String, TrafficCounters)> = self
-            .by_domain
-            .iter()
-            .filter(|(key, _)| key.as_str() != OTHER_DOMAIN_KEY)
-            .map(|(key, counters)| (key.clone(), *counters))
-            .collect();
-        ranked.sort_by(|left, right| {
-            right
-                .1
-                .total()
-                .cmp(&left.1.total())
-                .then_with(|| left.0.cmp(&right.0))
-        });
-        let mut other_total = self
-            .by_domain
-            .get(OTHER_DOMAIN_KEY)
-            .copied()
-            .unwrap_or_default();
-        let mut next = BTreeMap::new();
-        for (index, (domain, counters)) in ranked.into_iter().enumerate() {
-            if index < MAX_DOMAINS_PER_HOUR {
-                next.insert(domain, counters);
-            } else {
-                other_total.add_assign(counters);
-            }
-        }
-        if !other_total.is_empty() {
-            next.insert(OTHER_DOMAIN_KEY.to_owned(), other_total);
-        }
-        self.by_domain = next;
+        prune_domain_map(&mut self.by_domain);
+        prune_domain_map(&mut self.proxy_by_domain);
     }
+}
+
+fn prune_domain_map(domains: &mut BTreeMap<String, TrafficCounters>) {
+    let non_other_count = domains
+        .keys()
+        .filter(|key| key.as_str() != OTHER_DOMAIN_KEY)
+        .count();
+    if non_other_count <= MAX_DOMAINS_PER_HOUR {
+        return;
+    }
+    let mut ranked: Vec<(String, TrafficCounters)> = domains
+        .iter()
+        .filter(|(key, _)| key.as_str() != OTHER_DOMAIN_KEY)
+        .map(|(key, counters)| (key.clone(), *counters))
+        .collect();
+    ranked.sort_by(|left, right| {
+        right
+            .1
+            .total()
+            .cmp(&left.1.total())
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    let mut other_total = domains.get(OTHER_DOMAIN_KEY).copied().unwrap_or_default();
+    let mut next = BTreeMap::new();
+    for (index, (domain, counters)) in ranked.into_iter().enumerate() {
+        if index < MAX_DOMAINS_PER_HOUR {
+            next.insert(domain, counters);
+        } else {
+            other_total.add_assign(counters);
+        }
+    }
+    if !other_total.is_empty() {
+        next.insert(OTHER_DOMAIN_KEY.to_owned(), other_total);
+    }
+    *domains = next;
 }
 
 /// Compact daily rollup archived once hourly data ages past [`HOURLY_RETENTION_DAYS`].
@@ -229,6 +244,8 @@ pub struct DailyTrafficSummary {
     pub rejected_connections: u64,
     pub node_app: BTreeMap<(String, String), TrafficCounters>,
     pub by_rule: BTreeMap<String, TrafficCounters>,
+    /// Non-direct (`Proxy` / `Reject`) subset of `by_rule`.
+    pub proxy_by_rule: BTreeMap<String, TrafficCounters>,
 }
 
 impl DailyTrafficSummary {
@@ -271,6 +288,12 @@ impl DailyTrafficSummary {
                 .or_default()
                 .add_assign(*counters);
         }
+        for (key, counters) in &bucket.proxy_by_rule {
+            self.proxy_by_rule
+                .entry(key.clone())
+                .or_default()
+                .add_assign(*counters);
+        }
     }
 }
 
@@ -285,6 +308,8 @@ pub struct TrafficQuery {
     pub selected_slot: Option<i64>,
     /// Optional ranking row key selected for 2D cross-breakdown (`Node -> Apps` or `App -> Nodes`).
     pub selected_key: Option<String>,
+    /// Whether `DIRECT` traffic is included in rankings and cross-breakdowns.
+    pub include_direct: bool,
 }
 
 /// One bar/column on the traffic trend chart.
@@ -294,6 +319,8 @@ pub struct TrafficSeriesPoint {
     pub slot_key: i64,
     pub upload: u64,
     pub download: u64,
+    pub proxy_upload: u64,
+    pub proxy_download: u64,
     pub proxy_bytes: u64,
     pub direct_bytes: u64,
     pub unattributed_bytes: u64,
@@ -528,7 +555,9 @@ impl TrafficLedger {
             .saturating_add(unattributed_down);
         bucket.connections = bucket.connections.saturating_add(new_conns);
         bucket.rejected_connections = bucket.rejected_connections.saturating_add(rejected_conns);
-        if bucket.by_domain.len() > DOMAIN_PRUNE_THRESHOLD {
+        if bucket.by_domain.len() > DOMAIN_PRUNE_THRESHOLD
+            || bucket.proxy_by_domain.len() > DOMAIN_PRUNE_THRESHOLD
+        {
             bucket.prune_domains();
         }
         Some(timestamp_secs / SECS_PER_DAY)
@@ -609,6 +638,7 @@ impl TrafficLedger {
             accumulate_report_from_hourly(
                 &mut report,
                 bucket,
+                query.include_direct,
                 &mut node_app_totals,
                 &mut rule_totals,
                 &mut domain_totals,
@@ -632,6 +662,7 @@ impl TrafficLedger {
                 accumulate_report_from_daily(
                     &mut report,
                     summary,
+                    query.include_direct,
                     &mut node_app_totals,
                     &mut rule_totals,
                 );
@@ -790,12 +821,20 @@ impl TrafficLedger {
                 .entry((conn.exit_node.clone(), conn.app_name.clone()))
                 .or_default()
                 .add_assign(delta);
+            let is_non_direct = conn.route_category != RouteCategory::Direct;
             if !conn.rule.is_empty() {
                 bucket
                     .by_rule
                     .entry(conn.rule.clone())
                     .or_default()
                     .add_assign(delta);
+                if is_non_direct {
+                    bucket
+                        .proxy_by_rule
+                        .entry(conn.rule.clone())
+                        .or_default()
+                        .add_assign(delta);
+                }
             }
             if self.record_domains
                 && let Some(domain) = conn.domain.as_deref()
@@ -806,6 +845,13 @@ impl TrafficLedger {
                     .entry(domain.to_owned())
                     .or_default()
                     .add_assign(delta);
+                if is_non_direct {
+                    bucket
+                        .proxy_by_domain
+                        .entry(domain.to_owned())
+                        .or_default()
+                        .add_assign(delta);
+                }
             }
         }
 
@@ -954,6 +1000,8 @@ fn accumulate_series_from_hourly(
         });
     point.upload = point.upload.saturating_add(bucket.total_upload);
     point.download = point.download.saturating_add(bucket.total_download);
+    point.proxy_upload = point.proxy_upload.saturating_add(bucket.proxy_upload);
+    point.proxy_download = point.proxy_download.saturating_add(bucket.proxy_download);
     point.proxy_bytes = point
         .proxy_bytes
         .saturating_add(bucket.proxy_upload.saturating_add(bucket.proxy_download));
@@ -980,6 +1028,8 @@ fn accumulate_series_from_daily(
         });
     point.upload = point.upload.saturating_add(summary.total_upload);
     point.download = point.download.saturating_add(summary.total_download);
+    point.proxy_upload = point.proxy_upload.saturating_add(summary.proxy_upload);
+    point.proxy_download = point.proxy_download.saturating_add(summary.proxy_download);
     point.proxy_bytes = point
         .proxy_bytes
         .saturating_add(summary.proxy_upload.saturating_add(summary.proxy_download));
@@ -998,6 +1048,7 @@ fn accumulate_series_from_daily(
 fn accumulate_report_from_hourly(
     report: &mut TrafficReport,
     bucket: &HourlyTrafficBucket,
+    include_direct: bool,
     node_app: &mut BTreeMap<(String, String), TrafficCounters>,
     by_rule: &mut BTreeMap<String, TrafficCounters>,
     by_domain: &mut BTreeMap<String, TrafficCounters>,
@@ -1022,18 +1073,31 @@ fn accumulate_report_from_hourly(
         .saturating_add(bucket.rejected_connections);
 
     for (key, counters) in &bucket.node_app {
+        if !include_direct && key.0.eq_ignore_ascii_case("DIRECT") {
+            continue;
+        }
         node_app
             .entry(key.clone())
             .or_default()
             .add_assign(*counters);
     }
-    for (key, counters) in &bucket.by_rule {
+    let rules_source = if include_direct {
+        &bucket.by_rule
+    } else {
+        &bucket.proxy_by_rule
+    };
+    for (key, counters) in rules_source {
         by_rule
             .entry(key.clone())
             .or_default()
             .add_assign(*counters);
     }
-    for (key, counters) in &bucket.by_domain {
+    let domains_source = if include_direct {
+        &bucket.by_domain
+    } else {
+        &bucket.proxy_by_domain
+    };
+    for (key, counters) in domains_source {
         by_domain
             .entry(key.clone())
             .or_default()
@@ -1044,6 +1108,7 @@ fn accumulate_report_from_hourly(
 fn accumulate_report_from_daily(
     report: &mut TrafficReport,
     summary: &DailyTrafficSummary,
+    include_direct: bool,
     node_app: &mut BTreeMap<(String, String), TrafficCounters>,
     by_rule: &mut BTreeMap<String, TrafficCounters>,
 ) {
@@ -1067,12 +1132,20 @@ fn accumulate_report_from_daily(
         .saturating_add(summary.rejected_connections);
 
     for (key, counters) in &summary.node_app {
+        if !include_direct && key.0.eq_ignore_ascii_case("DIRECT") {
+            continue;
+        }
         node_app
             .entry(key.clone())
             .or_default()
             .add_assign(*counters);
     }
-    for (key, counters) in &summary.by_rule {
+    let rules_source = if include_direct {
+        &summary.by_rule
+    } else {
+        &summary.proxy_by_rule
+    };
+    for (key, counters) in rules_source {
         by_rule
             .entry(key.clone())
             .or_default()
@@ -1447,6 +1520,7 @@ mod tests {
             tz_offset_secs: 0,
             selected_slot: None,
             selected_key: Some("HK-01".to_owned()),
+            include_direct: true,
         });
 
         assert_eq!(report.total_upload, 100);
@@ -1512,6 +1586,7 @@ mod tests {
             tz_offset_secs: 0,
             selected_slot: None,
             selected_key: Some("Safari".to_owned()),
+            include_direct: true,
         });
         assert_eq!(after_clear.total_upload, 50);
         assert_eq!(after_clear.total_download, 100);
@@ -1536,6 +1611,7 @@ mod tests {
             tz_offset_secs: 0,
             selected_slot: None,
             selected_key: None,
+            include_direct: true,
         });
         assert_eq!(after_restart.total_upload, 60);
         assert_eq!(after_restart.total_download, 140);
@@ -1674,9 +1750,126 @@ mod tests {
             tz_offset_secs: 0,
             selected_slot: None,
             selected_key: None,
+            include_direct: true,
         });
         assert!(!report.hourly_granularity);
         assert_eq!(report.total_download, 2_500);
         assert_eq!(report.series.len(), 16); // Nov 15..=Nov 30
+    }
+
+    #[test]
+    fn exclude_direct_filters_nodes_apps_rules_domains_and_cross_breakdown() {
+        let mut ledger = TrafficLedger::default();
+        let base_ms = 1_764_500_000_000_u64;
+
+        // Baseline seed.
+        ledger.ingest_snapshot(base_ms, 0, 0, &[]);
+
+        let mut proxy_conn = sample_conn(
+            "p1",
+            100,
+            400,
+            "US-03",
+            RouteCategory::Proxy,
+            "Chrome",
+            Some("github.com"),
+        );
+        proxy_conn.rule = "DOMAIN-SUFFIX(github.com)".to_owned();
+        let mut direct_conn = sample_conn(
+            "d1",
+            2_000,
+            8_000,
+            "DIRECT",
+            RouteCategory::Direct,
+            "Chrome",
+            Some("bilibili.com"),
+        );
+        direct_conn.rule = "GEOIP(cn)".to_owned();
+        let mut direct_only_app = sample_conn(
+            "d2",
+            500,
+            500,
+            "DIRECT",
+            RouteCategory::Direct,
+            "WeChat",
+            Some("qq.com"),
+        );
+        direct_only_app.rule = "GEOIP(cn)".to_owned();
+
+        ledger.ingest_snapshot(
+            base_ms + 1_000,
+            8_900,
+            2_600,
+            &[proxy_conn, direct_conn, direct_only_app],
+        );
+
+        let now_secs = (base_ms + 1_000) / 1_000;
+
+        // Nodes without direct: only US-03 with 100% share.
+        let nodes = ledger.query(&TrafficQuery {
+            range: TrafficTimeRange::Last24Hours,
+            dimension: TrafficDimension::Node,
+            now_secs,
+            tz_offset_secs: 0,
+            selected_slot: None,
+            selected_key: None,
+            include_direct: false,
+        });
+        assert_eq!(nodes.rankings.len(), 1);
+        assert_eq!(nodes.rankings[0].key, "US-03");
+        assert_eq!(nodes.rankings[0].total(), 500);
+        assert_eq!(nodes.rankings[0].share_bps, 10_000);
+        assert_eq!(nodes.direct_bytes(), 11_000);
+        assert_eq!(nodes.proxy_bytes(), 500);
+        let active_slot = nodes
+            .series
+            .iter()
+            .find(|point| point.proxy_bytes > 0)
+            .expect("active slot");
+        assert_eq!(active_slot.proxy_upload, 100);
+        assert_eq!(active_slot.proxy_download, 400);
+
+        // Apps without direct: WeChat disappears, Chrome only counts its 500 B proxied bytes,
+        // and Chrome's node cross-breakdown only lists US-03.
+        let apps = ledger.query(&TrafficQuery {
+            range: TrafficTimeRange::Last24Hours,
+            dimension: TrafficDimension::App,
+            now_secs,
+            tz_offset_secs: 0,
+            selected_slot: None,
+            selected_key: Some("Chrome".to_owned()),
+            include_direct: false,
+        });
+        assert_eq!(apps.rankings.len(), 1);
+        assert_eq!(apps.rankings[0].key, "Chrome");
+        assert_eq!(apps.rankings[0].total(), 500);
+        assert_eq!(apps.cross_breakdown.len(), 1);
+        assert_eq!(apps.cross_breakdown[0].key, "US-03");
+
+        // Rules without direct: GEOIP(cn) excluded.
+        let rules = ledger.query(&TrafficQuery {
+            range: TrafficTimeRange::Last24Hours,
+            dimension: TrafficDimension::Rule,
+            now_secs,
+            tz_offset_secs: 0,
+            selected_slot: None,
+            selected_key: None,
+            include_direct: false,
+        });
+        assert_eq!(rules.rankings.len(), 1);
+        assert_eq!(rules.rankings[0].key, "DOMAIN-SUFFIX(github.com)");
+
+        // Domains without direct: bilibili.com and qq.com excluded.
+        let domains = ledger.query(&TrafficQuery {
+            range: TrafficTimeRange::Last24Hours,
+            dimension: TrafficDimension::Domain,
+            now_secs,
+            tz_offset_secs: 0,
+            selected_slot: None,
+            selected_key: None,
+            include_direct: false,
+        });
+        assert_eq!(domains.rankings.len(), 1);
+        assert_eq!(domains.rankings[0].key, "github.com");
     }
 }

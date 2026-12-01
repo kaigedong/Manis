@@ -33,6 +33,8 @@ pub(crate) struct TrafficParams {
     pub(crate) limit: Option<usize>,
     #[serde(default)]
     pub(crate) include_series: Option<bool>,
+    #[serde(default)]
+    pub(crate) include_direct: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
@@ -314,6 +316,7 @@ pub(crate) struct TrafficData {
     pub(crate) group_by: String,
     pub(crate) hourly_granularity: bool,
     pub(crate) record_domains: bool,
+    pub(crate) include_direct: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) billing_reset_day: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]

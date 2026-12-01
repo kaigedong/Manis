@@ -306,6 +306,10 @@ fn tool_definitions() -> Value {
                     "include_series": {
                         "type": "boolean",
                         "description": "Whether to include hourly/daily time-series buckets (default true)"
+                    },
+                    "include_direct": {
+                        "type": "boolean",
+                        "description": "Whether to include DIRECT traffic in rankings and cross-breakdowns (default true; set false for proxy-only)"
                     }
                 },
                 "additionalProperties": false

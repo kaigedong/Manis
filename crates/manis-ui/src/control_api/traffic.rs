@@ -79,6 +79,7 @@ pub(crate) fn build_traffic_data_at(
         .unwrap_or(DEFAULT_TRAFFIC_LIMIT)
         .clamp(1, MAX_TRAFFIC_LIMIT);
     let include_series = params.include_series.unwrap_or(true);
+    let include_direct = params.include_direct.unwrap_or(true);
 
     let report = collector.query(&TrafficQuery {
         range,
@@ -87,19 +88,10 @@ pub(crate) fn build_traffic_data_at(
         tz_offset_secs,
         selected_slot: None,
         selected_key: selected_key.clone(),
+        include_direct,
     });
 
-    let cycle_start_date = match range {
-        TrafficTimeRange::BillingCycle { reset_day } => {
-            let local_day = i64::try_from(now_secs)
-                .unwrap_or(i64::MAX)
-                .saturating_add(tz_offset_secs)
-                .div_euclid(86_400);
-            let start_day = billing_cycle_start_day(local_day, reset_day);
-            Some(format_civil_date(start_day))
-        }
-        _ => None,
-    };
+    let cycle_start_date = resolve_cycle_start_date(range, now_secs, tz_offset_secs);
 
     let current_rate = if include_live_rate {
         let (upload_bps, download_bps) = collector.current_rate_bps();
@@ -132,6 +124,7 @@ pub(crate) fn build_traffic_data_at(
         group_by: dimension_wire.to_owned(),
         hourly_granularity: report.hourly_granularity,
         record_domains: collector.record_domains(),
+        include_direct,
         billing_reset_day: match range {
             TrafficTimeRange::BillingCycle { reset_day } => Some(reset_day),
             _ => configured_reset_day,
@@ -155,6 +148,25 @@ pub(crate) fn build_traffic_data_at(
             .collect(),
         series,
     })
+}
+
+fn resolve_cycle_start_date(
+    range: TrafficTimeRange,
+    now_secs: u64,
+    tz_offset_secs: i64,
+) -> Option<String> {
+    match range {
+        TrafficTimeRange::BillingCycle { reset_day } => {
+            let local_day = i64::try_from(now_secs)
+                .unwrap_or(i64::MAX)
+                .saturating_add(tz_offset_secs)
+                .div_euclid(86_400);
+            Some(format_civil_date(billing_cycle_start_day(
+                local_day, reset_day,
+            )))
+        }
+        _ => None,
+    }
 }
 
 fn normalize_filter(raw: Option<&str>) -> Option<String> {
@@ -374,6 +386,7 @@ mod tests {
                 reset_day: Some(15),
                 limit: Some(10),
                 include_series: Some(false),
+                include_direct: Some(false),
             },
             now_secs + 1,
             0,
@@ -383,6 +396,7 @@ mod tests {
 
         assert_eq!(data.range, "cycle");
         assert_eq!(data.group_by, "node");
+        assert!(!data.include_direct);
         assert_eq!(data.billing_reset_day, Some(15));
         assert_eq!(data.cycle_start_date.as_deref(), Some("2026-11-15"));
         assert_eq!(data.totals.total_bytes, 6_000);

@@ -60,6 +60,7 @@ TRAFFIC OPTIONS:
   --app <name>                           Show node breakdown for a specific app
   --reset-day <1-31>                     Billing reset day override for --range cycle
   --limit <n>                            Maximum ranking rows (default 20, max 200)
+  --no-direct, --proxy-only              Exclude DIRECT traffic from rankings and breakdowns
   --no-series                            Omit time-series buckets from JSON output";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -266,6 +267,7 @@ fn parse_traffic_args(args: &[&str]) -> Result<CliAction, String> {
                     .map_err(|_| format!("invalid --limit '{raw}'"))?;
                 params.limit = Some(parsed);
             }
+            "--no-direct" | "--proxy-only" => params.include_direct = Some(false),
             "--no-series" => params.include_series = Some(false),
             "-h" | "--help" => return Ok(CliAction::Help),
             other => return Err(format!("unexpected argument '{other}' for traffic")),
@@ -605,8 +607,13 @@ fn print_traffic(data: &serde_json::Value, source_tag: &str) {
         (Some(day), Some(start)) => format!(", cycle since {start} [reset day {day}]"),
         _ => String::new(),
     };
+    let scope_suffix = if traffic.include_direct {
+        ""
+    } else {
+        ", proxy-only"
+    };
     println!(
-        "Traffic ({source_tag}, range={}, by={}{cycle_suffix})",
+        "Traffic ({source_tag}, range={}, by={}{scope_suffix}{cycle_suffix})",
         traffic.range, traffic.group_by
     );
     println!(
@@ -764,6 +771,7 @@ mod tests {
                 "15",
                 "--limit",
                 "10",
+                "--no-direct",
                 "--no-series",
                 "--json"
             ]),
@@ -776,6 +784,7 @@ mod tests {
                     reset_day: Some(15),
                     limit: Some(10),
                     include_series: Some(false),
+                    include_direct: Some(false),
                 }),
                 json: true,
                 store_dir: None,
