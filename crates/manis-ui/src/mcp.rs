@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::control_api::{
-    self, ConnectionsFilter, ControlRequest, ExplainParams, SelectPolicyParams,
-    SetRoutingModeParams, TrafficParams, ValidateConfigParams,
+    self, AuditRoutesParams, ConnectionsFilter, ControlRequest, DnsQueryParams, ExplainParams,
+    LogsFilter, SelectPolicyParams, SetRoutingModeParams, TrafficParams, ValidateConfigParams,
 };
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -183,6 +183,21 @@ fn parse_tool_request(name: &str, args: &Value) -> Result<ControlRequest, String
                 .map_err(|error| format!("invalid arguments for {name}: {error}"))?;
             Ok(ControlRequest::Connections(filter))
         }
+        "manis_list_logs" => {
+            let filter: LogsFilter = serde_json::from_value(args.clone())
+                .map_err(|error| format!("invalid arguments for {name}: {error}"))?;
+            Ok(ControlRequest::Logs(filter))
+        }
+        "manis_query_dns" => {
+            let params: DnsQueryParams = serde_json::from_value(args.clone())
+                .map_err(|error| format!("invalid arguments for {name}: {error}"))?;
+            Ok(ControlRequest::DnsQuery(params))
+        }
+        "manis_audit_routes" => {
+            let params: AuditRoutesParams = serde_json::from_value(args.clone())
+                .map_err(|error| format!("invalid arguments for {name}: {error}"))?;
+            Ok(ControlRequest::AuditRoutes(params))
+        }
         "manis_get_traffic_stats" => {
             let params: TrafficParams = serde_json::from_value(args.clone())
                 .map_err(|error| format!("invalid arguments for {name}: {error}"))?;
@@ -258,6 +273,64 @@ fn tool_definitions() -> Value {
                     "process": { "type": "string", "description": "Case-insensitive substring match against process name or path" },
                     "policy": { "type": "string", "description": "Case-insensitive substring match against policy/exit chain" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum connections to return (default 50)" }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true
+            }
+        },
+        {
+            "name": "manis_list_logs",
+            "description": "Query recent Mihomo routing logs and Manis app diagnostic logs chronologically (newest first), with structured target host, process, matched rule, policy group, and exit node parsed out. Essential for inspecting short-lived or closed connections not visible in manis_list_connections.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string", "enum": ["all", "kernel", "app"], "description": "Log origin filter (default 'all')" },
+                    "level": { "type": "string", "enum": ["error", "warn", "info", "debug"], "description": "Severity filter" },
+                    "host": { "type": "string", "description": "Case-insensitive substring match against target host or message" },
+                    "process": { "type": "string", "description": "Case-insensitive substring match against process name or message" },
+                    "exit": { "type": "string", "description": "Case-insensitive substring match against policy group or exit node" },
+                    "query": { "type": "string", "description": "General case-insensitive substring match" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum log entries to return (default 50)" }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true
+            }
+        },
+        {
+            "name": "manis_query_dns",
+            "description": "Resolve a domain name directly through Mihomo's live DNS engine (/dns/query), returning raw DNS answers, resolved IPs, and whether Fake-IP (198.18.0.0/15) was returned. Essential for diagnosing GeoIP(cn) leaks and DNS routing issues.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string", "description": "Domain name to resolve (e.g. 'clientservices.googleapis.com')" },
+                    "record_type": { "type": "string", "enum": ["A", "AAAA", "TXT", "CNAME", "HTTPS"], "description": "DNS record type (default 'A')" }
+                },
+                "required": ["host"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true
+            }
+        },
+        {
+            "name": "manis_audit_routes",
+            "description": "Audit observed routing across both active live connections and recent Mihomo kernel logs, grouped by process and domain ecosystem (e.g. google, openai, anthropic, apple). Automatically flags split-routing leaks where one app sends related domains across DIRECT and proxy exits or multiple different proxy exits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "process": { "type": "string", "description": "Optional case-insensitive process name substring filter (e.g. 'Chrome')" },
+                    "domain": { "type": "string", "description": "Optional case-insensitive host or domain family filter (e.g. 'google')" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 300, "description": "Maximum host route rows to return (default 60)" }
                 },
                 "additionalProperties": false
             },
@@ -514,7 +587,7 @@ mod tests {
         let tools = list_json["result"]["tools"]
             .as_array()
             .expect("tools array");
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 13);
 
         // Seed persisted traffic telemetry and query via manis_get_traffic_stats
         seed_sample_traffic(&store);

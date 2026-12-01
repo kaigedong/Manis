@@ -33,7 +33,7 @@ mod activity;
 mod configuration;
 mod control;
 mod exit_ip;
-mod logs;
+pub(crate) mod logs;
 mod nodes;
 mod policy_presentation;
 mod policy_workspace;

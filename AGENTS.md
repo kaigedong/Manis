@@ -42,8 +42,12 @@ The `manis-ui` / `manis` binary launches the GPUI desktop app with no arguments 
 - `manis status --json` — runtime, version, proxy/routing mode, connection counts
 - `manis policies --json` — policy groups, strategies, current exits, candidates, latencies
 - `manis connections [--host ...] [--process ...] [--limit N] --json` — live connections
+- `manis logs [--source ...] [--level ...] [--host ...] [--process ...] [--exit ...] --json` — structured recent Mihomo routing & app diagnostic logs
+- `manis dns <host> [--type A|AAAA|...] --json` — live Mihomo `/dns/query` lookup with Fake-IP detection
+- `manis audit [--process ...] [--domain ...] --json` — split-routing & `DIRECT` leak audit across live connections and recent kernel logs
+- `manis traffic [--range ...] [--by ...] [--no-direct] --json` — time-bucketed traffic statistics
 - `manis rules --json` — ordered manual rules, local groups, remote rule sources, fallback
-- `manis explain <target> [--process ...] --json` — deterministic `rule → policy group → exit` trace
+- `manis explain <target> [--process ...] --json` — full `rule → policy group → exit` trace (manual + local + cached remote rules, live DNS, recent log reconciliation)
 - `manis select <group> <node> --json` — validated manual policy switch (persisted + applied live)
 - `manis routing-mode <rule|global|direct> --json` — switch routing mode
 - `manis config show --json` — redacted structured configuration view

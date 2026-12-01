@@ -492,6 +492,36 @@ impl RawProxy {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct DnsAnswer {
+    #[serde(default)]
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub record_type: u16,
+    #[serde(rename = "TTL", default, alias = "ttl")]
+    pub ttl: u32,
+    #[serde(default)]
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct DnsQueryResponse {
+    #[serde(rename = "Status", default, alias = "status")]
+    pub status: u16,
+    #[serde(rename = "Answer", default, alias = "answer")]
+    pub answers: Vec<DnsAnswer>,
+}
+
+impl DnsQueryResponse {
+    #[must_use]
+    pub fn ip_answers(&self) -> Vec<std::net::IpAddr> {
+        self.answers
+            .iter()
+            .filter_map(|answer| answer.data.trim().parse::<std::net::IpAddr>().ok())
+            .collect()
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct RulesResponse {
     #[serde(default)]

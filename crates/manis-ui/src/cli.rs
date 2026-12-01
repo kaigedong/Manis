@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::control_api::{
-    self, ConnectionsData, ConnectionsFilter, ControlRequest, ControlResponse, ExplainParams,
+    self, AuditRoutesData, AuditRoutesParams, ConnectionsData, ConnectionsFilter, ControlRequest,
+    ControlResponse, DnsQueryData, DnsQueryParams, ExplainParams, LogsData, LogsFilter,
     PoliciesData, ResponseSource, RulesData, SelectPolicyParams, SetRoutingModeParams, StatusData,
     TrafficData, TrafficParams, ValidateConfigParams, protocol,
 };
@@ -27,6 +28,9 @@ COMMANDS:
   status                                 Show runtime, version, proxy/routing mode, traffic
   policies                               List policy groups, current exits, and candidates
   connections                            List active live connections (requires running app)
+  logs                                   Query recent Mihomo routing & app diagnostic logs
+  dns <host>                             Resolve a host through Mihomo's live DNS engine
+  audit                                  Audit observed process/domain routes & split-routing leaks
   traffic                                Show aggregated traffic statistics by node/app/rule/domain
   rules                                  List ordered manual rules, groups, and fallback
   explain <target>                       Trace rule -> policy group -> exit for host/IP
@@ -52,6 +56,23 @@ CONNECTIONS OPTIONS:
   --process <substr>                     Filter by process name or path
   --policy <substr>                      Filter by policy or exit chain
   --limit <n>                            Maximum rows to return (default 50, max 500)
+
+LOGS OPTIONS:
+  --source <all|kernel|app>              Log origin filter (default all)
+  --level <error|warn|info|debug>        Severity filter
+  --host <substr>                        Filter by target host or message substring
+  --process <substr>                     Filter by process name or message substring
+  --exit <substr>                        Filter by policy group or exit node
+  --query <substr>                       General case-insensitive substring search
+  --limit <n>                            Maximum log entries to return (default 50, max 500)
+
+DNS OPTIONS:
+  --type <A|AAAA|TXT|CNAME|HTTPS>        DNS record type (default A)
+
+AUDIT OPTIONS:
+  --process <substr>                     Filter observed routes by process name
+  --domain <substr>                      Filter observed routes by host or ecosystem family
+  --limit <n>                            Maximum host rows to return (default 60, max 300)
 
 TRAFFIC OPTIONS:
   --range <today|24h|7d|30d|cycle|all>   Time window (default 24h)
@@ -142,6 +163,9 @@ fn parse_args(args: &[&str]) -> Result<CliAction, String> {
         "policies" => parse_simple_command(ControlRequest::Policies, rest),
         "rules" => parse_simple_command(ControlRequest::Rules, rest),
         "connections" => parse_connections_args(rest),
+        "logs" => parse_logs_args(rest),
+        "dns" => parse_dns_args(rest),
+        "audit" => parse_audit_args(rest),
         "traffic" => parse_traffic_args(rest),
         "explain" => parse_explain_args(rest),
         "select" => parse_select_args(rest),
@@ -225,6 +249,128 @@ fn parse_connections_args(args: &[&str]) -> Result<CliAction, String> {
     }
     Ok(CliAction::Control {
         request: ControlRequest::Connections(filter),
+        json,
+        store_dir,
+    })
+}
+
+fn parse_logs_args(args: &[&str]) -> Result<CliAction, String> {
+    let mut filter = LogsFilter::default();
+    let mut json = false;
+    let mut store_dir = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index] {
+            "--json" => json = true,
+            "--store-dir" => {
+                store_dir = Some(PathBuf::from(next_arg(args, &mut index, "--store-dir")?));
+            }
+            "--source" => {
+                filter.source = Some(next_arg(args, &mut index, "--source")?.to_owned());
+            }
+            "--level" => {
+                filter.level = Some(next_arg(args, &mut index, "--level")?.to_owned());
+            }
+            "--host" => {
+                filter.host = Some(next_arg(args, &mut index, "--host")?.to_owned());
+            }
+            "--process" => {
+                filter.process = Some(next_arg(args, &mut index, "--process")?.to_owned());
+            }
+            "--exit" => {
+                filter.exit = Some(next_arg(args, &mut index, "--exit")?.to_owned());
+            }
+            "--query" => {
+                filter.query = Some(next_arg(args, &mut index, "--query")?.to_owned());
+            }
+            "--limit" => {
+                let raw = next_arg(args, &mut index, "--limit")?;
+                let parsed = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --limit '{raw}'"))?;
+                filter.limit = Some(parsed);
+            }
+            "-h" | "--help" => return Ok(CliAction::Help),
+            other => return Err(format!("unexpected argument '{other}' for logs")),
+        }
+        index += 1;
+    }
+    Ok(CliAction::Control {
+        request: ControlRequest::Logs(filter),
+        json,
+        store_dir,
+    })
+}
+
+fn parse_dns_args(args: &[&str]) -> Result<CliAction, String> {
+    let mut host = None;
+    let mut record_type = None;
+    let mut json = false;
+    let mut store_dir = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index] {
+            "--json" => json = true,
+            "--store-dir" => {
+                store_dir = Some(PathBuf::from(next_arg(args, &mut index, "--store-dir")?));
+            }
+            "--type" | "-t" => {
+                record_type = Some(next_arg(args, &mut index, "--type")?.to_owned());
+            }
+            "-h" | "--help" => return Ok(CliAction::Help),
+            other if other.starts_with('-') => {
+                return Err(format!("unexpected option '{other}' for dns"));
+            }
+            positional => {
+                if host.is_some() {
+                    return Err(format!("unexpected extra host '{positional}' for dns"));
+                }
+                host = Some(positional.to_owned());
+            }
+        }
+        index += 1;
+    }
+    let Some(host) = host else {
+        return Err("dns requires a <host> argument".to_owned());
+    };
+    Ok(CliAction::Control {
+        request: ControlRequest::DnsQuery(DnsQueryParams { host, record_type }),
+        json,
+        store_dir,
+    })
+}
+
+fn parse_audit_args(args: &[&str]) -> Result<CliAction, String> {
+    let mut params = AuditRoutesParams::default();
+    let mut json = false;
+    let mut store_dir = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index] {
+            "--json" => json = true,
+            "--store-dir" => {
+                store_dir = Some(PathBuf::from(next_arg(args, &mut index, "--store-dir")?));
+            }
+            "--process" => {
+                params.process = Some(next_arg(args, &mut index, "--process")?.to_owned());
+            }
+            "--domain" => {
+                params.domain = Some(next_arg(args, &mut index, "--domain")?.to_owned());
+            }
+            "--limit" => {
+                let raw = next_arg(args, &mut index, "--limit")?;
+                let parsed = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --limit '{raw}'"))?;
+                params.limit = Some(parsed);
+            }
+            "-h" | "--help" => return Ok(CliAction::Help),
+            other => return Err(format!("unexpected argument '{other}' for audit")),
+        }
+        index += 1;
+    }
+    Ok(CliAction::Control {
+        request: ControlRequest::AuditRoutes(params),
         json,
         store_dir,
     })
@@ -474,6 +620,9 @@ fn print_human_response(request: &ControlRequest, response: &ControlResponse) {
         ControlRequest::Status => print_status(data, source_tag),
         ControlRequest::Policies => print_policies(data, source_tag),
         ControlRequest::Connections(_) => print_connections(data),
+        ControlRequest::Logs(_) => print_logs(data),
+        ControlRequest::DnsQuery(_) => print_dns(data),
+        ControlRequest::AuditRoutes(_) => print_audit(data),
         ControlRequest::Traffic(_) => print_traffic(data, source_tag),
         ControlRequest::Rules => print_rules(data, source_tag),
         ControlRequest::Explain(_) => print_explain(data, source_tag),
@@ -585,6 +734,9 @@ fn print_rules(data: &serde_json::Value, source_tag: &str) {
 fn print_explain(data: &serde_json::Value, source_tag: &str) {
     if let Ok(explain) = serde_json::from_value::<protocol::ExplainData>(data.clone()) {
         println!("Target:  {} ({source_tag})", explain.target);
+        if !explain.resolved_ips.is_empty() {
+            println!("DNS:     {}", explain.resolved_ips.join(", "));
+        }
         println!(
             "Match:   {} ({})",
             explain.matched_rule, explain.matched_source
@@ -592,6 +744,125 @@ fn print_explain(data: &serde_json::Value, source_tag: &str) {
         println!("Route:   {}", explain.policy_chain.join(" -> "));
         if let Some(note) = explain.note {
             println!("Note:    {note}");
+        }
+        for conn in explain.matching_live_connections.iter().take(3) {
+            let proc = conn.process.as_deref().unwrap_or("-");
+            let rule = conn.rule.as_deref().unwrap_or("-");
+            let exit = conn.exit.as_deref().unwrap_or("-");
+            println!("Live:    {} [{proc}]  {rule} -> {exit}", conn.target);
+        }
+        for entry in explain.matching_recent_logs.iter().take(3) {
+            let proc = entry.process.as_deref().unwrap_or("-");
+            let rule = entry.rule_kind.as_deref().unwrap_or("-");
+            let exit = entry.exit.as_deref().unwrap_or("-");
+            println!(
+                "Log:     {} [{proc}]  {rule} -> {exit}",
+                entry.target_host.as_deref().unwrap_or("-")
+            );
+        }
+    }
+}
+
+fn print_logs(data: &serde_json::Value) {
+    let Ok(logs) = serde_json::from_value::<LogsData>(data.clone()) else {
+        return;
+    };
+    println!(
+        "Logs: {} buffered (showing {})",
+        logs.total_buffered, logs.returned
+    );
+    for entry in logs.entries {
+        if let (Some(host), Some(exit)) = (entry.target_host.as_deref(), entry.exit.as_deref()) {
+            let proc = entry.process.as_deref().unwrap_or("-");
+            let rule = match (entry.rule_kind.as_deref(), entry.rule_payload.as_deref()) {
+                (Some(kind), Some(payload)) if !payload.is_empty() => format!("{kind}({payload})"),
+                (Some(kind), _) => kind.to_owned(),
+                _ => "-".to_owned(),
+            };
+            let group_prefix = entry
+                .policy_group
+                .as_deref()
+                .map_or_else(String::new, |group| format!("{group} -> "));
+            println!(
+                "  [{} #{}] {host} [{proc}]  {rule} -> {group_prefix}{exit}",
+                entry.source, entry.sequence
+            );
+        } else {
+            println!(
+                "  [{} #{} {}] {}",
+                entry.source, entry.sequence, entry.level, entry.message
+            );
+        }
+    }
+}
+
+fn print_dns(data: &serde_json::Value) {
+    let Ok(dns) = serde_json::from_value::<DnsQueryData>(data.clone()) else {
+        return;
+    };
+    let fake_tag = if dns.contains_fake_ip {
+        " (contains Fake-IP)"
+    } else {
+        ""
+    };
+    println!(
+        "DNS {} [{}] status={}{fake_tag}",
+        dns.host, dns.record_type, dns.status
+    );
+    if dns.answers.is_empty() {
+        println!("  (no answers)");
+    } else {
+        for answer in dns.answers {
+            println!(
+                "  {}  TTL={}  type={}  {}",
+                answer.name, answer.ttl, answer.record_type, answer.data
+            );
+        }
+    }
+}
+
+fn print_audit(data: &serde_json::Value) {
+    let Ok(audit) = serde_json::from_value::<AuditRoutesData>(data.clone()) else {
+        return;
+    };
+    println!(
+        "Route Audit: {} observation(s), {} split-routing warning(s)",
+        audit.total_observations,
+        audit.warnings.len()
+    );
+    for warning in &audit.warnings {
+        println!(
+            "  ⚠ [{} · {}] exits=[{}]  {}",
+            warning.process,
+            warning.domain_family,
+            warning.exits.join(", "),
+            warning.detail
+        );
+    }
+    if !audit.process_summaries.is_empty() {
+        println!("  Processes:");
+        for summary in audit.process_summaries.iter().take(15) {
+            let exits = summary
+                .exits
+                .iter()
+                .map(|e| format!("{} ({})", e.exit, e.count))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("    {:<24} -> {exits}", summary.process);
+        }
+    }
+    if !audit.hosts.is_empty() {
+        println!("  Observed host routes:");
+        for row in audit.hosts.iter().take(30) {
+            let rule = row.rule.as_deref().unwrap_or("-");
+            println!(
+                "    {} [{}]  {rule} -> {} ({}x, {})",
+                row.host,
+                row.process,
+                row.exit,
+                row.observations,
+                row.sources.join("+")
+            );
         }
     }
 }
@@ -793,5 +1064,71 @@ mod tests {
         assert!(parse_args(&["explain"]).is_err());
         assert!(parse_args(&["select", "only-one"]).is_err());
         assert!(parse_args(&["nonexistent"]).is_err());
+    }
+
+    #[test]
+    fn parses_diagnostic_cli_subcommands() {
+        assert_eq!(
+            parse_args(&[
+                "logs",
+                "--source",
+                "kernel",
+                "--level",
+                "warn",
+                "--host",
+                "googleapis",
+                "--process",
+                "Chrome",
+                "--exit",
+                "DIRECT",
+                "--limit",
+                "25",
+                "--json"
+            ]),
+            Ok(CliAction::Control {
+                request: ControlRequest::Logs(LogsFilter {
+                    source: Some("kernel".to_owned()),
+                    level: Some("warn".to_owned()),
+                    host: Some("googleapis".to_owned()),
+                    process: Some("Chrome".to_owned()),
+                    exit: Some("DIRECT".to_owned()),
+                    query: None,
+                    limit: Some(25),
+                }),
+                json: true,
+                store_dir: None,
+            })
+        );
+        assert_eq!(
+            parse_args(&["dns", "clientservices.googleapis.com", "--type", "AAAA"]),
+            Ok(CliAction::Control {
+                request: ControlRequest::DnsQuery(DnsQueryParams {
+                    host: "clientservices.googleapis.com".to_owned(),
+                    record_type: Some("AAAA".to_owned()),
+                }),
+                json: false,
+                store_dir: None,
+            })
+        );
+        assert_eq!(
+            parse_args(&[
+                "audit",
+                "--process",
+                "Chrome",
+                "--domain",
+                "google",
+                "--json"
+            ]),
+            Ok(CliAction::Control {
+                request: ControlRequest::AuditRoutes(AuditRoutesParams {
+                    process: Some("Chrome".to_owned()),
+                    domain: Some("google".to_owned()),
+                    limit: None,
+                }),
+                json: true,
+                store_dir: None,
+            })
+        );
+        assert!(parse_args(&["dns"]).is_err());
     }
 }

@@ -6,16 +6,16 @@ use crate::manual_rule::ManualRuleKind;
 /// Structured view of a standard Mihomo routing log line such as:
 /// `[TCP] 198.18.0.1:51702(agy) --> daily-cloudcode-pa.googleapis.com:443 match ProcessName(agy) using 🤖 AI Platforms[233boy-tcp-66.98.118.202]`
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ParsedTrafficLog<'a> {
-    pub(super) protocol: &'a str,
-    pub(super) source_addr: &'a str,
-    pub(super) process: Option<&'a str>,
-    pub(super) target_host: &'a str,
-    pub(super) target_port: Option<&'a str>,
-    pub(super) rule_kind: Option<&'a str>,
-    pub(super) rule_payload: Option<&'a str>,
-    pub(super) group: Option<&'a str>,
-    pub(super) exit: &'a str,
+pub(crate) struct ParsedTrafficLog<'a> {
+    pub(crate) protocol: &'a str,
+    pub(crate) source_addr: &'a str,
+    pub(crate) process: Option<&'a str>,
+    pub(crate) target_host: &'a str,
+    pub(crate) target_port: Option<&'a str>,
+    pub(crate) rule_kind: Option<&'a str>,
+    pub(crate) rule_payload: Option<&'a str>,
+    pub(crate) group: Option<&'a str>,
+    pub(crate) exit: &'a str,
 }
 
 pub(super) struct LogRuleDraft {
@@ -27,7 +27,7 @@ pub(super) struct LogRuleDraft {
 
 /// Parses a Mihomo connection routing log line when it matches the standard
 /// `[PROTO] <src>[(<proc>)] --> <dst> [match <rule>] using <route>` syntax.
-pub(super) fn parse_mihomo_traffic_log(payload: &str) -> Option<ParsedTrafficLog<'_>> {
+pub(crate) fn parse_mihomo_traffic_log(payload: &str) -> Option<ParsedTrafficLog<'_>> {
     let rest = payload.trim().strip_prefix('[')?;
     let close_proto = rest.find(']')?;
     let protocol = rest[..close_proto].trim();

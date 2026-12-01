@@ -25,7 +25,8 @@ use crate::{
     theme::{ControlSize, MONO_FAMILY, Radius, Space, TextRole, Theme},
 };
 use detail::log_detail_drawer;
-use parser::{ParsedTrafficLog, parse_mihomo_traffic_log};
+#[cfg_attr(windows, allow(unused_imports))]
+pub(crate) use parser::{ParsedTrafficLog, parse_mihomo_traffic_log};
 
 /// Persistent UI state for the Logs workspace: source filter, pause snapshot, clear watermarks,
 /// and the currently inspected entry.

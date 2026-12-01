@@ -6,12 +6,13 @@ use manis_core::{PolicyCandidateKind, PolicyGroupId, PolicyGroupKind, ProxyId, P
 use crate::{
     app_update,
     control_api::{
-        ConnectionsFilter, ControlRequest, ControlResponse, ExplainContext, ExplainParams,
-        PoliciesData, PolicyCandidateData, PolicyGroupData, RedactedSubscriptionData,
-        ResponseSource, SelectPolicyData, SelectPolicyParams, SetRoutingModeData,
-        SetRoutingModeParams, StatusData, TrafficParams, build_config_summary, build_rules_data,
-        build_traffic_data, explain_route, filter_connections, parse_routing_mode, redact_url_host,
-        strategy_wire_name, validate_config,
+        AuditRoutesParams, ConnectionsFilter, ControlRequest, ControlResponse, DnsQueryParams,
+        ExplainContext, ExplainParams, LogsFilter, PoliciesData, PolicyCandidateData,
+        PolicyGroupData, RedactedSubscriptionData, ResponseSource, SelectPolicyData,
+        SelectPolicyParams, SetRoutingModeData, SetRoutingModeParams, StatusData, TrafficParams,
+        audit_routes, build_config_summary, build_dns_query_data, build_rules_data,
+        build_traffic_data, explain_route, filter_connections, filter_logs, needs_dns_resolution,
+        parse_routing_mode, redact_url_host, strategy_wire_name, validate_config,
     },
     mihomo::{self, ControllerState},
 };
@@ -29,6 +30,9 @@ impl ManisApp {
             ControlRequest::Status => self.control_status(),
             ControlRequest::Policies => self.control_policies(),
             ControlRequest::Connections(filter) => self.control_connections(&filter),
+            ControlRequest::Logs(filter) => self.control_logs(&filter),
+            ControlRequest::DnsQuery(params) => self.control_dns_query(&params),
+            ControlRequest::AuditRoutes(params) => self.control_audit_routes(&params),
             ControlRequest::Traffic(params) => self.control_traffic(&params),
             ControlRequest::Rules => self.control_rules(),
             ControlRequest::Explain(params) => self.control_explain(&params),
@@ -37,6 +41,49 @@ impl ManisApp {
             ControlRequest::ConfigSummary => self.control_config_summary(),
             ControlRequest::ValidateConfig(params) => validate_config(&params.content),
         }
+    }
+
+    fn control_logs(&self, filter: &LogsFilter) -> ControlResponse {
+        let ui_logs = crate::diagnostics::recent_ui_logs();
+        ControlResponse::ok(
+            ResponseSource::LiveDaemon,
+            &filter_logs(&self.kernel_logs, &ui_logs, filter),
+        )
+    }
+
+    fn control_dns_query(&self, params: &DnsQueryParams) -> ControlResponse {
+        let host = params.host.trim();
+        if host.is_empty() {
+            return ControlResponse::err(
+                ResponseSource::LiveDaemon,
+                "invalid_argument",
+                "DNS query host must not be empty",
+            );
+        }
+        let record_type = params
+            .record_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("A");
+        match self.runtime.query_dns(host, record_type) {
+            Ok(response) => ControlResponse::ok(
+                ResponseSource::LiveDaemon,
+                &build_dns_query_data(host, record_type, &response),
+            ),
+            Err(error) => ControlResponse::err(
+                ResponseSource::LiveDaemon,
+                "dns_query_failed",
+                error.to_string(),
+            ),
+        }
+    }
+
+    fn control_audit_routes(&self, params: &AuditRoutesParams) -> ControlResponse {
+        ControlResponse::ok(
+            ResponseSource::LiveDaemon,
+            &audit_routes(&self.active_connections, &self.kernel_logs, params),
+        )
     }
 
     fn control_traffic(&self, params: &TrafficParams) -> ControlResponse {
@@ -280,7 +327,19 @@ impl ManisApp {
             },
         )
         .connections;
-        let ctx = ExplainContext {
+        let matching_logs = filter_logs(
+            &self.kernel_logs,
+            &[],
+            &LogsFilter {
+                source: Some("kernel".to_owned()),
+                host: Some(params.target.clone()),
+                process: params.process.clone(),
+                limit: Some(5),
+                ..LogsFilter::default()
+            },
+        )
+        .entries;
+        let mut ctx = ExplainContext {
             routing_mode: self.routing_mode,
             global_target: self.global_target(),
             group_order: &order,
@@ -288,8 +347,16 @@ impl ManisApp {
             local_groups: &self.local_rule_groups,
             remote_sources: &self.rule_sources.sources,
             policy_exits: &policy_exits,
+            resolved_ips: Vec::new(),
             live_connections: matching_live,
+            recent_logs: matching_logs,
         };
+        if needs_dns_resolution(params, &ctx)
+            && matches!(self.controller, ControllerState::Connected { .. })
+            && let Ok(dns) = self.runtime.query_dns(params.target.trim(), "A")
+        {
+            ctx.resolved_ips = dns.ip_answers();
+        }
         ControlResponse::ok(ResponseSource::LiveDaemon, &explain_route(params, &ctx))
     }
 

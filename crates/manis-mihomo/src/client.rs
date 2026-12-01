@@ -8,8 +8,8 @@ use serde_json::{Map, Value};
 
 use crate::models::{ProvidersResponse, ProxiesResponse, RulesResponse};
 use crate::{
-    ConnectionsState, ControllerConfig, ControllerTransport, MihomoError, MihomoPolicyGroup,
-    MihomoSnapshot, ProxyProvider, RuntimeConfig, VersionInfo,
+    ConnectionsState, ControllerConfig, ControllerTransport, DnsQueryResponse, MihomoError,
+    MihomoPolicyGroup, MihomoSnapshot, ProxyProvider, RuntimeConfig, VersionInfo,
 };
 
 const VERSION_ENDPOINT: &str = "/version";
@@ -18,6 +18,7 @@ const PROVIDERS_ENDPOINT: &str = "/providers/proxies";
 const RULES_ENDPOINT: &str = "/rules";
 const CONNECTIONS_ENDPOINT: &str = "/connections";
 const CONFIGS_ENDPOINT: &str = "/configs";
+const DNS_QUERY_ENDPOINT: &str = "/dns/query";
 const TUN_CONFIRM_INTERVAL: Duration = Duration::from_millis(35);
 const TUN_CONFIRM_READS: usize = 3;
 
@@ -179,6 +180,39 @@ where
     /// Returns an error if the controller request fails or the payload cannot be decoded.
     pub fn fetch_runtime_config(&self) -> Result<RuntimeConfig, MihomoError> {
         self.fetch_json::<RuntimeConfig>(CONFIGS_ENDPOINT)
+    }
+
+    /// Resolves a domain name through Mihomo's built-in `/dns/query` controller endpoint.
+    ///
+    /// # Errors
+    /// Returns an error if the host/type is invalid, the controller request fails, or the
+    /// response cannot be decoded as a DNS JSON payload.
+    pub fn query_dns(
+        &self,
+        host: &str,
+        record_type: &str,
+    ) -> Result<DnsQueryResponse, MihomoError> {
+        let trimmed_host = host.trim();
+        if trimmed_host.is_empty() {
+            return Err(MihomoError::InvalidConfig(
+                "DNS query host must not be empty".to_owned(),
+            ));
+        }
+        let normalized_type = record_type.trim().to_ascii_uppercase();
+        if normalized_type.is_empty()
+            || !normalized_type
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric())
+        {
+            return Err(MihomoError::InvalidConfig(format!(
+                "unsupported DNS record type '{record_type}'"
+            )));
+        }
+        let endpoint = format!(
+            "{DNS_QUERY_ENDPOINT}?name={}&type={normalized_type}",
+            percent_encode_component(trimmed_host)
+        );
+        self.fetch_json::<DnsQueryResponse>(&endpoint)
     }
 
     /// Switches Mihomo's routing mode through `/configs`.

@@ -23,6 +23,21 @@ pub(crate) fn execute_offline(store_dir: &Path, request: &ControlRequest) -> Con
             "daemon_not_running",
             "live connections require the Manis desktop app to be running",
         ),
+        ControlRequest::Logs(_) => ControlResponse::err(
+            ResponseSource::OfflineStore,
+            "daemon_not_running",
+            "live kernel/app logs require the Manis desktop app to be running",
+        ),
+        ControlRequest::DnsQuery(_) => ControlResponse::err(
+            ResponseSource::OfflineStore,
+            "daemon_not_running",
+            "live DNS queries require the Manis desktop app to be running",
+        ),
+        ControlRequest::AuditRoutes(_) => ControlResponse::err(
+            ResponseSource::OfflineStore,
+            "daemon_not_running",
+            "live route auditing requires the Manis desktop app to be running",
+        ),
         ControlRequest::Traffic(params) => offline_traffic(store_dir, params),
         ControlRequest::Rules => offline_rules(store_dir),
         ControlRequest::Explain(params) => offline_explain(store_dir, params),
@@ -300,7 +315,9 @@ fn offline_explain(store_dir: &Path, params: &super::protocol::ExplainParams) ->
         local_groups: &local_groups,
         remote_sources: &remote_sources,
         policy_exits: &policy_exits,
+        resolved_ips: Vec::new(),
         live_connections: Vec::new(),
+        recent_logs: Vec::new(),
     };
     ControlResponse::ok(ResponseSource::OfflineStore, &explain_route(params, &ctx))
 }

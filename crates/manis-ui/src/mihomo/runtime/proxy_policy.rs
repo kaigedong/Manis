@@ -471,4 +471,33 @@ impl ControllerRuntime {
         };
         select_policy_group_candidate(&endpoint, group_name, selected_name, controller_secret)
     }
+
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn query_dns(
+        &self,
+        host: &str,
+        record_type: &str,
+    ) -> Result<manis_mihomo::DnsQueryResponse, LoadError> {
+        let controller_secret = self.controller_secret();
+        let Self::Managed { manager, .. } = self else {
+            return Err(LoadError::Runtime(
+                "live DNS queries require a Manis-managed Mihomo controller".to_owned(),
+            ));
+        };
+        let endpoint = {
+            let mut manager = manager
+                .lock()
+                .map_err(|_poisoned| LoadError::Runtime(MANAGED_KERNEL_LOCK_POISONED.to_owned()))?;
+            manager
+                .running_endpoint()?
+                .ok_or_else(|| {
+                    LoadError::Runtime(
+                        "Mihomo is not running; start the managed kernel first".to_owned(),
+                    )
+                })?
+                .uri()
+        };
+        super::super::controller_io::query_dns(&endpoint, host, record_type, controller_secret)
+            .map_err(LoadError::from)
+    }
 }

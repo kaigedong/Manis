@@ -18,13 +18,25 @@ manis status --json
 manis policies --json
 
 # Live active connections (requires running desktop app)
-manis connections --process agy --limit 20 --json
+manis connections --process Chrome --limit 20 --json
+
+# Recent Mihomo routing & app diagnostic logs (parses host, process, rule, exit)
+manis logs --host googleapis --process Chrome --limit 30 --json
+
+# Live Mihomo DNS lookup (/dns/query) with Fake-IP detection
+manis dns clientservices.googleapis.com --type A --json
+
+# Process & domain-ecosystem split-routing leak audit (live connections + recent logs)
+manis audit --process Chrome --domain google --json
+
+# Aggregated traffic statistics by node / app / rule / domain
+manis traffic --range 24h --by node --no-direct --json
 
 # Ordered manual rules, local rule groups, remote rule sources, and fallback
 manis rules --json
 
-# Deterministic route trace: matching rule -> policy group -> resolved exit
-manis explain api.openai.com --process agy --port 443 --json
+# Route trace expanding manual, local, and cached remote rule sources + live DNS & logs
+manis explain clientservices.googleapis.com --process Chrome --port 443 --json
 
 # Switch a manual policy group (persisted to config.toml + applied live)
 manis select "🤖 AI Platforms" "233boy-tcp-66.98.118.202" --json
@@ -64,8 +76,12 @@ Register `manis mcp` in any MCP-compatible AI client (Claude Code, Claude Deskto
 | `manis_status` | Read-only | App/core version, controller status, proxy & routing mode, connection count |
 | `manis_list_policies` | Read-only | Policy groups, current exits, saved selections, latencies, candidates |
 | `manis_list_connections` | Read-only | Live Mihomo connections filtered by host, process, or policy chain |
+| `manis_list_logs` | Read-only | Structured recent Mihomo routing logs and app diagnostic logs |
+| `manis_query_dns` | Read-only | Live Mihomo `/dns/query` resolution with IPs and Fake-IP detection |
+| `manis_audit_routes` | Read-only | Process & domain-ecosystem split-routing / `DIRECT` leak auditor |
+| `manis_get_traffic_stats` | Read-only | Time-bucketed traffic totals, series, and Node/App/Rule/Domain rankings |
 | `manis_list_rules` | Read-only | Ordered manual rules, local groups, remote rule sources, fallback |
-| `manis_explain_route` | Read-only | Deterministic `rule → policy group → exit` trace + matching live connections |
+| `manis_explain_route` | Read-only | Full `rule → policy group → exit` trace (manual + local + cached remote rules, live DNS, GeoIP log reconciliation) |
 | `manis_select_policy` | Write | Validated manual policy switch (persisted + applied live) |
 | `manis_set_routing_mode` | Write | Switch routing mode (`rule` / `global` / `direct`) |
 | `manis_config_summary` | Read-only | Redacted configuration overview (no secrets) |

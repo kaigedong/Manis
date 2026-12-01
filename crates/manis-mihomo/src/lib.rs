@@ -21,7 +21,8 @@ pub use http::{ControllerTransport, StdHttpTransport, validate_windows_pipe_name
 pub use live::LiveController;
 pub use manis_core::RoutingMode;
 pub use models::{
-    Connection, ConnectionMetadata, ConnectionsState, DelayHistory, GroupKind, MihomoLogEntry,
-    MihomoMemoryUsage, MihomoPolicyGroup, MihomoSnapshot, ObservedRouteEvidence, PolicyGroup,
-    Proxy, ProxyProvider, Rule, RuleExtra, RuntimeConfig, RuntimeTunConfig, VersionInfo,
+    Connection, ConnectionMetadata, ConnectionsState, DelayHistory, DnsAnswer, DnsQueryResponse,
+    GroupKind, MihomoLogEntry, MihomoMemoryUsage, MihomoPolicyGroup, MihomoSnapshot,
+    ObservedRouteEvidence, PolicyGroup, Proxy, ProxyProvider, Rule, RuleExtra, RuntimeConfig,
+    RuntimeTunConfig, VersionInfo,
 };

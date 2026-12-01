@@ -7,20 +7,23 @@ use std::path::{Path, PathBuf};
 
 use manis_mihomo::Connection;
 
+mod diagnostics;
 mod explain;
 mod offline;
 pub(crate) mod protocol;
 mod server;
 mod traffic;
 
-pub(crate) use explain::{ExplainContext, explain_route};
+pub(crate) use diagnostics::{audit_routes, build_dns_query_data, filter_logs};
+pub(crate) use explain::{ExplainContext, explain_route, needs_dns_resolution};
 pub(crate) use offline::{
     build_config_summary, build_rules_data, parse_routing_mode, redact_url_host,
     strategy_wire_name, validate_config,
 };
 pub(crate) use protocol::{
-    ConnectionData, ConnectionsData, ConnectionsFilter, ControlRequest, ControlResponse,
-    ExplainParams, PoliciesData, PolicyCandidateData, PolicyGroupData, RedactedSubscriptionData,
+    AuditRoutesData, AuditRoutesParams, ConnectionData, ConnectionsData, ConnectionsFilter,
+    ControlRequest, ControlResponse, DnsQueryData, DnsQueryParams, ExplainParams, LogsData,
+    LogsFilter, PoliciesData, PolicyCandidateData, PolicyGroupData, RedactedSubscriptionData,
     ResponseSource, RulesData, SelectPolicyData, SelectPolicyParams, SetRoutingModeData,
     SetRoutingModeParams, StatusData, TrafficData, TrafficParams, ValidateConfigParams,
 };

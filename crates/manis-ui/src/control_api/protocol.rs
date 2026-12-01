@@ -8,6 +8,9 @@ pub(crate) enum ControlRequest {
     Status,
     Policies,
     Connections(ConnectionsFilter),
+    Logs(LogsFilter),
+    DnsQuery(DnsQueryParams),
+    AuditRoutes(AuditRoutesParams),
     Traffic(TrafficParams),
     Rules,
     Explain(ExplainParams),
@@ -15,6 +18,41 @@ pub(crate) enum ControlRequest {
     SetRoutingMode(SetRoutingModeParams),
     ConfigSummary,
     ValidateConfig(ValidateConfigParams),
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct LogsFilter {
+    #[serde(default)]
+    pub(crate) source: Option<String>,
+    #[serde(default)]
+    pub(crate) level: Option<String>,
+    #[serde(default)]
+    pub(crate) host: Option<String>,
+    #[serde(default)]
+    pub(crate) process: Option<String>,
+    #[serde(default)]
+    pub(crate) exit: Option<String>,
+    #[serde(default)]
+    pub(crate) query: Option<String>,
+    #[serde(default)]
+    pub(crate) limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct DnsQueryParams {
+    pub(crate) host: String,
+    #[serde(default)]
+    pub(crate) record_type: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct AuditRoutesParams {
+    #[serde(default)]
+    pub(crate) process: Option<String>,
+    #[serde(default)]
+    pub(crate) domain: Option<String>,
+    #[serde(default)]
+    pub(crate) limit: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
@@ -246,8 +284,12 @@ pub(crate) struct ExplainData {
     pub(crate) target_policy: String,
     pub(crate) policy_chain: Vec<String>,
     pub(crate) resolved_exit: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) resolved_ips: Vec<String>,
     pub(crate) note: Option<String>,
     pub(crate) matching_live_connections: Vec<ConnectionData>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) matching_recent_logs: Vec<LogEntryData>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -378,4 +420,103 @@ pub(crate) struct TrafficSeriesPointData {
     pub(crate) proxy_bytes: u64,
     pub(crate) direct_bytes: u64,
     pub(crate) unattributed_bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct LogsData {
+    pub(crate) total_buffered: usize,
+    pub(crate) returned: usize,
+    pub(crate) entries: Vec<LogEntryData>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct LogEntryData {
+    pub(crate) source: String,
+    pub(crate) sequence: u64,
+    pub(crate) timestamp_ms: u64,
+    pub(crate) level: String,
+    pub(crate) message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) process: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target_port: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rule_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rule_payload: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) policy_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) exit: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct DnsQueryData {
+    pub(crate) host: String,
+    pub(crate) record_type: String,
+    pub(crate) status: u16,
+    pub(crate) ips: Vec<String>,
+    pub(crate) contains_fake_ip: bool,
+    pub(crate) answers: Vec<DnsAnswerData>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct DnsAnswerData {
+    pub(crate) name: String,
+    pub(crate) record_type: u16,
+    pub(crate) ttl: u32,
+    pub(crate) data: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct AuditRoutesData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) process_filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) domain_filter: Option<String>,
+    pub(crate) total_observations: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) warnings: Vec<SplitRoutingWarningData>,
+    pub(crate) process_summaries: Vec<ProcessRouteSummaryData>,
+    pub(crate) hosts: Vec<HostRouteAuditData>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct SplitRoutingWarningData {
+    pub(crate) process: String,
+    pub(crate) domain_family: String,
+    pub(crate) exits: Vec<String>,
+    pub(crate) sample_hosts: Vec<String>,
+    pub(crate) detail: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct ProcessRouteSummaryData {
+    pub(crate) process: String,
+    pub(crate) total_observations: usize,
+    pub(crate) exits: Vec<ExitCountData>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct ExitCountData {
+    pub(crate) exit: String,
+    pub(crate) count: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct HostRouteAuditData {
+    pub(crate) process: String,
+    pub(crate) host: String,
+    pub(crate) domain_family: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) policy_group: Option<String>,
+    pub(crate) exit: String,
+    pub(crate) observations: usize,
+    pub(crate) sources: Vec<String>,
 }

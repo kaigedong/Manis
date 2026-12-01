@@ -498,6 +498,22 @@ pub(super) fn set_routing_mode(
     controller_client(endpoint, controller_secret, |config| config)?.set_routing_mode(mode)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
+pub(super) fn query_dns(
+    endpoint: &str,
+    host: &str,
+    record_type: &str,
+    controller_secret: Option<&str>,
+) -> Result<manis_mihomo::DnsQueryResponse, MihomoError> {
+    controller_client(endpoint, controller_secret, |config| {
+        config.with_timeouts(
+            std::time::Duration::from_millis(800),
+            std::time::Duration::from_millis(2_000),
+        )
+    })?
+    .query_dns(host, record_type)
+}
+
 pub(super) fn fetch_version(endpoint: &str) -> Result<VersionInfo, MihomoError> {
     fetch_version_with_secret(endpoint, None)
 }
