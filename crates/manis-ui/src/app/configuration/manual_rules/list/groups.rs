@@ -2,8 +2,9 @@ use gpui::{MouseButton, SharedString, StatefulInteractiveElement};
 use gpui_component::Disableable;
 
 use crate::components::{
-    ActionRole, StatusTone, anchored_popover, card_surface, popover_menu_list, popover_menu_option,
-    row_action_button, status_badge, style_select_trigger, toggle_switch,
+    ActionRole, StatusTone, anchored_popover, card_surface, nested_uniform_list_viewport,
+    popover_menu_list, popover_menu_option, row_action_button, status_badge, style_select_trigger,
+    toggle_switch,
 };
 use crate::theme::{ControlSize, MONO_FAMILY};
 
@@ -280,28 +281,36 @@ impl ManisApp {
                     ));
                 }
             } else {
-                let list_id = SharedString::from(format!("remote-rules-virtual-{}", source.id));
+                let list_key = format!("remote-rules-virtual-{}", source.id);
+                let wrapper_id = SharedString::from(format!("remote-rules-viewport-{}", source.id));
+                let scrollbar_id =
+                    SharedString::from(format!("remote-rules-scrollbar-{}", source.id));
+                let scroll = self.nested_list_scroll(&list_key);
+                let list_id = SharedString::from(list_key);
                 let target_for_list = target.clone();
                 let visible_rows = u16::try_from(rule_count.min(10)).unwrap_or(10);
                 let viewport_height = px(f32::from(visible_rows) * 34.0);
-                rules = rules.child(
-                    gpui::uniform_list(list_id, rule_count, move |range, _window, _cx| {
-                        range
-                            .map(|offset| {
-                                let rule = &parsed.rules[offset];
-                                div().w_full().pb(px(6.0)).child(Self::routing_rule_row(
-                                    start_order + offset,
-                                    Self::qx_rule_kind_label(rule.kind),
-                                    &rule.value,
-                                    &target_for_list,
-                                    theme,
-                                ))
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .w_full()
-                    .h(viewport_height),
-                );
+                let list = gpui::uniform_list(list_id, rule_count, move |range, _window, _cx| {
+                    range
+                        .map(|offset| {
+                            let rule = &parsed.rules[offset];
+                            div().w_full().pb(px(6.0)).child(Self::routing_rule_row(
+                                start_order + offset,
+                                Self::qx_rule_kind_label(rule.kind),
+                                &rule.value,
+                                &target_for_list,
+                                theme,
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                });
+                rules = rules.child(nested_uniform_list_viewport(
+                    wrapper_id,
+                    scrollbar_id,
+                    viewport_height,
+                    list,
+                    &scroll,
+                ));
             }
         }
         self.rule_group_card(

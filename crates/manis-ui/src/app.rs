@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -158,6 +159,7 @@ pub struct ManisApp {
     configuration_scroll: gpui::ScrollHandle,
     routing_rules_scroll: gpui::ScrollHandle,
     configuration_navigation_scroll: gpui::ScrollHandle,
+    nested_list_scrolls: RefCell<HashMap<String, crate::components::NestedUniformListScroll>>,
     configuration_add_section: Option<ConfigurationSection>,
     configuration_transfer: configuration::ConfigurationTransfer,
     settings_disclosure: configuration::SettingsDisclosureState,
@@ -378,6 +380,7 @@ impl ManisApp {
             configuration_scroll: gpui::ScrollHandle::new(),
             routing_rules_scroll: gpui::ScrollHandle::new(),
             configuration_navigation_scroll: gpui::ScrollHandle::new(),
+            nested_list_scrolls: RefCell::new(HashMap::new()),
             configuration_add_section: None,
             configuration_transfer: configuration::ConfigurationTransfer::default(),
             settings_disclosure: configuration::SettingsDisclosureState::default(),
@@ -494,6 +497,19 @@ impl ManisApp {
     #[must_use]
     pub(super) fn language(&self) -> Language {
         self.localizer.language()
+    }
+
+    pub(in crate::app) fn nested_list_scroll(
+        &self,
+        key: &str,
+    ) -> crate::components::NestedUniformListScroll {
+        let mut scrolls = self.nested_list_scrolls.borrow_mut();
+        if let Some(existing) = scrolls.get(key) {
+            return existing.clone();
+        }
+        let handle = crate::components::NestedUniformListScroll::new();
+        scrolls.insert(key.to_owned(), handle.clone());
+        handle
     }
 
     #[must_use]

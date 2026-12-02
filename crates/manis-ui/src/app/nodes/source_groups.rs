@@ -8,7 +8,8 @@ use super::{
     region_code, style_action_button,
 };
 use crate::components::{
-    StatusTone, card_surface, latency_pill_with_tooltip, mono_text, region_code_badge, status_badge,
+    StatusTone, card_surface, latency_pill_with_tooltip, mono_text, nested_uniform_list_viewport,
+    region_code_badge, status_badge,
 };
 use crate::theme::{MONO_FAMILY, Radius};
 use gpui_component::IconName;
@@ -340,7 +341,7 @@ impl ManisApp {
             + group.saved_nodes.len();
         let mut table = div().border_t_1().border_color(theme.outline_subtle);
         if total_rows > SOURCE_GROUP_VIRTUAL_THRESHOLD {
-            return Self::source_group_virtual_table(table, group, total_rows, view, cx);
+            return self.source_group_virtual_table(table, group, total_rows, view, cx);
         }
 
         let mut flat_index = 0;
@@ -388,6 +389,7 @@ impl ManisApp {
     }
 
     fn source_group_virtual_table(
+        &self,
         table: Div,
         group: &NodeSourceGroup<'_>,
         total_rows: usize,
@@ -420,43 +422,50 @@ impl ManisApp {
         }
         let source_id = group.id.clone();
         let benchmark_key = Self::source_group_benchmark_key(&group.id);
-        let list_id = gpui::SharedString::from(format!("source-group-virtual-{}", group.id));
+        let list_key = format!("source-group-virtual-{}", group.id);
+        let wrapper_id = gpui::SharedString::from(format!("source-group-viewport-{}", group.id));
+        let scrollbar_id = gpui::SharedString::from(format!("source-group-scrollbar-{}", group.id));
+        let scroll = self.nested_list_scroll(&list_key);
+        let list_id = gpui::SharedString::from(list_key);
         let row_height = if view.compact { 56.0 } else { 44.0 };
         let viewport_height = px(row_height * 10.0);
-        table.child(
-            gpui::uniform_list(
-                list_id,
-                rows.len(),
-                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                    let live_benchmark = this
-                        .managed_policies
-                        .benchmarks
-                        .get(&benchmark_key)
-                        .unwrap_or(&GroupBenchmarkState::Idle);
-                    let mut rendered = Vec::with_capacity(range.len());
-                    let total_virtual = rows.len();
-                    for row_index in range {
-                        let Some((row_id, node)) = rows.get(row_index) else {
-                            continue;
-                        };
-                        rendered.push(this.workspace_node_row(
-                            node,
-                            live_benchmark,
-                            WorkspaceNodeRowContext {
-                                row_id: row_id.clone(),
-                                source_id: source_id.clone(),
-                                is_last: row_index + 1 == total_virtual,
-                                view,
-                            },
-                            cx,
-                        ));
-                    }
-                    rendered
-                }),
-            )
-            .w_full()
-            .h(viewport_height),
-        )
+        let list = gpui::uniform_list(
+            list_id,
+            rows.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                let live_benchmark = this
+                    .managed_policies
+                    .benchmarks
+                    .get(&benchmark_key)
+                    .unwrap_or(&GroupBenchmarkState::Idle);
+                let mut rendered = Vec::with_capacity(range.len());
+                let total_virtual = rows.len();
+                for row_index in range {
+                    let Some((row_id, node)) = rows.get(row_index) else {
+                        continue;
+                    };
+                    rendered.push(this.workspace_node_row(
+                        node,
+                        live_benchmark,
+                        WorkspaceNodeRowContext {
+                            row_id: row_id.clone(),
+                            source_id: source_id.clone(),
+                            is_last: row_index + 1 == total_virtual,
+                            view,
+                        },
+                        cx,
+                    ));
+                }
+                rendered
+            }),
+        );
+        table.child(nested_uniform_list_viewport(
+            wrapper_id,
+            scrollbar_id,
+            viewport_height,
+            list,
+            &scroll,
+        ))
     }
 
     fn resolved_source_node_latency(
