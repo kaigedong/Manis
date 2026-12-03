@@ -29,6 +29,17 @@ class TailscaleConfigTest {
         assertFalse(isValidTailscaleAuthKey("tskey-auth with space"))
         assertTrue(isValidTailscaleExitNode("100.64.0.1"))
         assertFalse(isValidTailscaleExitNode("node,other"))
+        assertEquals(
+            "https://headscale.example.com",
+            normalizeTailscaleControlUrl(" https://headscale.example.com/ "),
+        )
+        assertEquals(
+            "http://192.168.1.5:8080",
+            normalizeTailscaleControlUrl("http://192.168.1.5:8080/"),
+        )
+        assertNull(normalizeTailscaleControlUrl("ftp://headscale.example.com"))
+        assertNull(normalizeTailscaleControlUrl("https://user:pass@headscale.example.com"))
+        assertNull(normalizeTailscaleControlUrl("https://headscale.example.com/bad space"))
     }
 
     @Test

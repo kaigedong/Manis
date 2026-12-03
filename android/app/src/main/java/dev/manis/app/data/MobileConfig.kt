@@ -166,6 +166,7 @@ data class TailscaleConfig(
     val enabled: Boolean = false,
     val authKey: String? = null,
     val hostname: String? = null,
+    val controlUrl: String? = null,
     val subnetCidrs: List<String> = emptyList(),
     val exitNode: String? = null,
 ) {
@@ -174,11 +175,11 @@ data class TailscaleConfig(
 
     val isEmptyDefault: Boolean
         get() = !enabled && authKey.isNullOrBlank() && hostname.isNullOrBlank() &&
-            subnetCidrs.isEmpty() && exitNode.isNullOrBlank()
+            controlUrl.isNullOrBlank() && subnetCidrs.isEmpty() && exitNode.isNullOrBlank()
 
     override fun toString(): String =
         "TailscaleConfig(enabled=$enabled, authKey=${if (authKey.isNullOrBlank()) "none" else "<redacted>"}, " +
-            "hostname=$hostname, subnetCidrs=$subnetCidrs, exitNode=$exitNode)"
+            "hostname=$hostname, controlUrl=$controlUrl, subnetCidrs=$subnetCidrs, exitNode=$exitNode)"
 }
 
 fun isValidTailscaleAuthKey(raw: String): Boolean {
@@ -199,6 +200,24 @@ fun isValidTailscaleExitNode(raw: String): Boolean {
     val trimmed = raw.trim()
     return trimmed.isNotEmpty() && trimmed.length <= 128 &&
         !trimmed.contains(',') && trimmed.none { it.isWhitespace() || it.isISOControl() }
+}
+
+fun normalizeTailscaleControlUrl(raw: String): String? {
+    val trimmed = raw.trim().trimEnd('/')
+    if (trimmed.isEmpty() || trimmed.length > 512) return null
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
+    val rest = when {
+        trimmed.startsWith("https://") -> trimmed.removePrefix("https://")
+        trimmed.startsWith("http://") -> trimmed.removePrefix("http://")
+        else -> return null
+    }
+    val authority = rest.substringBefore('/')
+    if (authority.isEmpty() || authority.startsWith(':') ||
+        '@' in authority || '?' in authority || '#' in authority
+    ) {
+        return null
+    }
+    return trimmed
 }
 
 /** Validates and normalizes an IPv4 or IPv6 CIDR string, masking host bits to the network address. */
@@ -533,6 +552,7 @@ data class MobileConfig(
             .put("enabled", tailscale.enabled)
             .put("auth_key", tailscale.authKey?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("hostname", tailscale.hostname?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("control_url", tailscale.controlUrl?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("subnet_cidrs", JSONArray(tailscale.subnetCidrs))
             .put("exit_node", tailscale.exitNode?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
         return JSONObject()
@@ -693,6 +713,9 @@ data class MobileConfig(
                     hostname = ts.optString("hostname")
                         .takeIf { it.isNotBlank() && it != "null" }
                         ?.let(::normalizeTailscaleHostname),
+                    controlUrl = ts.optString("control_url")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        ?.let(::normalizeTailscaleControlUrl),
                     subnetCidrs = subnets,
                     exitNode = ts.optString("exit_node")
                         .takeIf { it.isNotBlank() && it != "null" && isValidTailscaleExitNode(it) },

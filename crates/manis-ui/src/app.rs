@@ -93,6 +93,7 @@ enum ConfigurationSection {
     #[default]
     General,
     Runtime,
+    Tailscale,
     ProxySources,
     RuleSources,
     Updates,
@@ -106,9 +107,10 @@ enum ProxySourceEditorKind {
 }
 
 impl ConfigurationSection {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::General,
         Self::Runtime,
+        Self::Tailscale,
         Self::ProxySources,
         Self::RuleSources,
         Self::Updates,
@@ -118,6 +120,7 @@ impl ConfigurationSection {
         match self {
             Self::General => "general",
             Self::Runtime => "runtime",
+            Self::Tailscale => "tailscale",
             Self::ProxySources => "proxy-sources",
             Self::RuleSources => "rule-sources",
             Self::Updates => "updates",

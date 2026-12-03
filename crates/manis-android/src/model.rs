@@ -54,6 +54,7 @@ pub struct MobileTailscaleConfig {
     pub enabled: bool,
     pub auth_key: Option<String>,
     pub hostname: Option<String>,
+    pub control_url: Option<String>,
     pub subnet_cidrs: Vec<String>,
     pub exit_node: Option<String>,
 }
@@ -65,6 +66,7 @@ impl std::fmt::Debug for MobileTailscaleConfig {
             .field("enabled", &self.enabled)
             .field("auth_key", &self.auth_key.as_ref().map(|_| "<redacted>"))
             .field("hostname", &self.hostname)
+            .field("control_url", &self.control_url)
             .field("subnet_cidrs", &self.subnet_cidrs)
             .field("exit_node", &self.exit_node)
             .finish()
@@ -305,6 +307,7 @@ fn attach_mobile_tailscale(
         .filter(|value| !value.is_empty())
         .unwrap_or(DEFAULT_ANDROID_TAILSCALE_HOSTNAME);
     let proxy = TailscaleProxy::managed(Some(hostname), auth_key, config.exit_node.as_deref())
+        .and_then(|proxy| proxy.with_control_url(config.control_url.as_deref()))
         .map_err(|error| format!("Tailscale 配置无效：{error}"))?;
     profile
         .attach_tailscale(proxy, &config.subnet_cidrs)

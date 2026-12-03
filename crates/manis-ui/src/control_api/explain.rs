@@ -819,6 +819,7 @@ mod tests {
             enabled: true,
             auth_key: None,
             hostname: Some("manis-mac".to_owned()),
+            control_url: None,
             subnet_cidrs: vec!["192.168.3.0/24".to_owned()],
             exit_node: None,
         };

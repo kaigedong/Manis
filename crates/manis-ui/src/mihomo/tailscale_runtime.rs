@@ -1,10 +1,15 @@
 use std::fs;
 use std::net::IpAddr;
 use std::path::Path;
+use std::time::Duration;
 
 use manis_profile::TAILSCALE_STATE_DIR;
 
 use super::ControllerRuntime;
+
+/// Read timeout for Tailscale `MagicDNS` wake/probe requests. Mihomo starts its embedded `tsnet`
+/// lazily on the first DNS query, so initial enrollment can take several seconds.
+const TAILSCALE_DNS_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum TailscaleConnectionPhase {
@@ -122,14 +127,14 @@ pub(crate) fn probe_tailscale_ip(
     hostname: &str,
 ) -> Result<Option<String>, String> {
     let response = runtime
-        .query_dns(hostname, "A")
+        .query_dns_with_timeout(hostname, "A", TAILSCALE_DNS_PROBE_TIMEOUT)
         .map_err(|error| error.to_string())?;
     let ips = response.ip_answers();
     if let Some(ip) = select_tailscale_ip(&ips) {
         return Ok(Some(ip.to_string()));
     }
     let response_v6 = runtime
-        .query_dns(hostname, "AAAA")
+        .query_dns_with_timeout(hostname, "AAAA", TAILSCALE_DNS_PROBE_TIMEOUT)
         .map_err(|error| error.to_string())?;
     let ips_v6 = response_v6.ip_answers();
     Ok(select_tailscale_ip(&ips_v6).map(|ip| ip.to_string()))

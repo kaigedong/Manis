@@ -36,8 +36,8 @@ pub use storage::{replace_private_if_unchanged, write_private_atomic};
 pub use tailscale::{
     MAX_TAILSCALE_SUBNETS, SecretAuthKey, TAILSCALE_IPV4_CIDR, TAILSCALE_IPV6_CIDR,
     TAILSCALE_MAGIC_DNS_SUFFIX, TAILSCALE_PROXY_NAME, TAILSCALE_STATE_DIR, TailscaleExitNode,
-    TailscaleProxy, default_tailscale_hostname, normalize_ip_cidr, normalize_tailscale_exit_node,
-    normalize_tailscale_hostname,
+    TailscaleProxy, default_tailscale_hostname, normalize_ip_cidr, normalize_tailscale_control_url,
+    normalize_tailscale_exit_node, normalize_tailscale_hostname,
 };
 pub use validation::default_proxy_dns_servers;
 pub use vless::{OutboundProxy, VlessProxy};

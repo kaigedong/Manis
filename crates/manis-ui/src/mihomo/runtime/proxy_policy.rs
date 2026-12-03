@@ -478,6 +478,16 @@ impl ControllerRuntime {
         host: &str,
         record_type: &str,
     ) -> Result<manis_mihomo::DnsQueryResponse, LoadError> {
+        self.query_dns_with_timeout(host, record_type, std::time::Duration::from_millis(2_000))
+    }
+
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn query_dns_with_timeout(
+        &self,
+        host: &str,
+        record_type: &str,
+        read_timeout: std::time::Duration,
+    ) -> Result<manis_mihomo::DnsQueryResponse, LoadError> {
         let controller_secret = self.controller_secret();
         let Self::Managed { manager, .. } = self else {
             return Err(LoadError::Runtime(
@@ -497,7 +507,13 @@ impl ControllerRuntime {
                 })?
                 .uri()
         };
-        super::super::controller_io::query_dns(&endpoint, host, record_type, controller_secret)
-            .map_err(LoadError::from)
+        super::super::controller_io::query_dns_with_timeout(
+            &endpoint,
+            host,
+            record_type,
+            controller_secret,
+            read_timeout,
+        )
+        .map_err(LoadError::from)
     }
 }

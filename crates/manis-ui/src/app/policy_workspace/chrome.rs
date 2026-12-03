@@ -1143,7 +1143,11 @@ impl ManisApp {
         self.open_primary_workspace(PrimaryWorkspace::Configuration, cx);
     }
 
-    fn open_primary_workspace(&mut self, workspace: PrimaryWorkspace, cx: &mut Context<Self>) {
+    pub(in crate::app) fn open_primary_workspace(
+        &mut self,
+        workspace: PrimaryWorkspace,
+        cx: &mut Context<Self>,
+    ) {
         self.primary_workspace = workspace;
         let language = self.language();
         let (event, status) = match workspace {

@@ -2,11 +2,11 @@ use gpui::{
     FontWeight, InteractiveElement, KeyDownEvent, ParentElement, Role, Stateful,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
-use gpui_component::IconName;
+use gpui_component::{Icon, IconName};
 
 use super::{
     ConfigurationSection, Context, CountNoun, Div, ManisApp, Radius, Space, TextRole, Theme,
-    configuration_section_label, settings_nav_icon_badge,
+    configuration_section_label, copy, settings_nav_icon_badge,
 };
 
 pub(in crate::app) fn configuration_section_at_scroll(
@@ -33,19 +33,21 @@ const fn configuration_section_index(section: ConfigurationSection) -> usize {
     match section {
         ConfigurationSection::General => 0,
         ConfigurationSection::Runtime => 1,
-        ConfigurationSection::ProxySources => 2,
-        ConfigurationSection::RuleSources => 3,
-        ConfigurationSection::Updates => 4,
+        ConfigurationSection::Tailscale => 2,
+        ConfigurationSection::ProxySources => 3,
+        ConfigurationSection::RuleSources => 4,
+        ConfigurationSection::Updates => 5,
     }
 }
 
-const fn configuration_section_icon(section: ConfigurationSection) -> IconName {
+fn configuration_section_icon(section: ConfigurationSection) -> Icon {
     match section {
-        ConfigurationSection::General => IconName::Settings2,
-        ConfigurationSection::Runtime => IconName::Cpu,
-        ConfigurationSection::ProxySources => IconName::Globe,
-        ConfigurationSection::RuleSources => IconName::Map,
-        ConfigurationSection::Updates => IconName::Info,
+        ConfigurationSection::General => Icon::new(IconName::Settings2),
+        ConfigurationSection::Runtime => Icon::new(IconName::Cpu),
+        ConfigurationSection::Tailscale => Icon::new(gpui_component_assets::IconName::Network),
+        ConfigurationSection::ProxySources => Icon::new(IconName::Globe),
+        ConfigurationSection::RuleSources => Icon::new(IconName::Map),
+        ConfigurationSection::Updates => Icon::new(IconName::Info),
     }
 }
 
@@ -62,6 +64,8 @@ impl ManisApp {
         self.configuration_navigation_scroll.scroll_to_item(index);
         if section == ConfigurationSection::Runtime {
             self.maybe_auto_check_mihomo_core_update(cx);
+        } else if section == ConfigurationSection::Tailscale {
+            self.maybe_probe_tailscale_status(cx);
         } else if section == ConfigurationSection::Updates {
             self.maybe_auto_check_app_update(cx);
         }
@@ -87,14 +91,16 @@ impl ManisApp {
             self.configuration_section = section;
             self.configuration_navigation_scroll
                 .scroll_to_item(configuration_section_index(section));
-            if section == ConfigurationSection::Updates {
+            if section == ConfigurationSection::Tailscale {
+                self.maybe_probe_tailscale_status(cx);
+            } else if section == ConfigurationSection::Updates {
                 self.maybe_auto_check_app_update(cx);
             }
             cx.notify();
         }
     }
 
-    /// The five-section settings rail: flush modern sidebar beside the document, or a recessed
+    /// The six-section settings rail: flush modern sidebar beside the document, or a recessed
     /// pill bar on compact viewports.
     pub(in crate::app) fn configuration_navigation(
         &self,
@@ -169,6 +175,27 @@ impl ManisApp {
                         str::to_owned,
                     ),
             ),
+            ConfigurationSection::Tailscale => Some(if self.tailscale_config.enabled {
+                match self.tailscale_status.phase {
+                    crate::mihomo::TailscaleConnectionPhase::Connected => language
+                        .localized(copy::configuration::TAILSCALE_STATUS_CONNECTED)
+                        .to_owned(),
+                    crate::mihomo::TailscaleConnectionPhase::NeedsAuth => language
+                        .localized(copy::configuration::TAILSCALE_STATUS_NEEDS_AUTH)
+                        .to_owned(),
+                    crate::mihomo::TailscaleConnectionPhase::Error => language
+                        .localized(copy::configuration::TAILSCALE_STATUS_ERROR)
+                        .to_owned(),
+                    crate::mihomo::TailscaleConnectionPhase::Disabled
+                    | crate::mihomo::TailscaleConnectionPhase::Connecting => language
+                        .localized(copy::configuration::TAILSCALE_STATUS_CONNECTING)
+                        .to_owned(),
+                }
+            } else {
+                language
+                    .localized(copy::configuration::TAILSCALE_STATUS_DISABLED)
+                    .to_owned()
+            }),
             ConfigurationSection::ProxySources => Some(language.count(
                 CountNoun::Source,
                 self.imported_subscriptions.len() + self.saved_single_nodes.len(),

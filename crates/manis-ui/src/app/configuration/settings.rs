@@ -40,9 +40,8 @@ impl SettingsDisclosureState {
     const fn bit(section: SettingsDisclosureSection) -> u8 {
         match section {
             SettingsDisclosureSection::ProxyDns => 1 << 0,
-            SettingsDisclosureSection::Tailscale => 1 << 1,
-            SettingsDisclosureSection::ProxySources => 1 << 2,
-            SettingsDisclosureSection::RuleSources => 1 << 3,
+            SettingsDisclosureSection::ProxySources => 1 << 1,
+            SettingsDisclosureSection::RuleSources => 1 << 2,
         }
     }
 
@@ -63,7 +62,6 @@ impl SettingsDisclosureState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SettingsDisclosureSection {
     ProxyDns,
-    Tailscale,
     ProxySources,
     RuleSources,
 }
@@ -72,7 +70,6 @@ impl SettingsDisclosureSection {
     const fn section_id(self) -> &'static str {
         match self {
             Self::ProxyDns => "configuration-proxy-dns-section",
-            Self::Tailscale => "configuration-tailscale-section",
             Self::ProxySources => "configuration-proxy-sources-section",
             Self::RuleSources => "configuration-rule-sources-section",
         }
@@ -81,7 +78,6 @@ impl SettingsDisclosureSection {
     const fn card_id(self) -> &'static str {
         match self {
             Self::ProxyDns => "configuration-proxy-dns",
-            Self::Tailscale => "configuration-tailscale",
             Self::ProxySources => "configuration-source",
             Self::RuleSources => "configuration-rule-sources",
         }
@@ -90,7 +86,6 @@ impl SettingsDisclosureSection {
     const fn toggle_id(self) -> &'static str {
         match self {
             Self::ProxyDns => "settings-disclosure-proxy-dns",
-            Self::Tailscale => "settings-disclosure-tailscale",
             Self::ProxySources => "settings-disclosure-proxy-sources",
             Self::RuleSources => "settings-disclosure-rule-sources",
         }
@@ -99,7 +94,6 @@ impl SettingsDisclosureSection {
     const fn body_id(self) -> &'static str {
         match self {
             Self::ProxyDns => "configuration-proxy-dns-body",
-            Self::Tailscale => "configuration-tailscale-body",
             Self::ProxySources => "configuration-source-body",
             Self::RuleSources => "configuration-rule-sources-body",
         }
@@ -150,6 +144,7 @@ impl ManisApp {
             }
             ConfigurationSection::General
             | ConfigurationSection::Runtime
+            | ConfigurationSection::Tailscale
             | ConfigurationSection::Updates => {}
         }
     }
@@ -387,7 +382,7 @@ pub(super) fn settings_icon_badge(icon: impl Into<Icon>, theme: Theme) -> Div {
 }
 
 /// Neutral icon badge variant for secondary/navigation chrome.
-pub(super) fn settings_nav_icon_badge(icon: IconName, selected: bool, theme: Theme) -> Div {
+pub(super) fn settings_nav_icon_badge(icon: impl Into<Icon>, selected: bool, theme: Theme) -> Div {
     let (bg, fg) = if selected {
         if theme.is_dark() {
             (theme.action_soft, theme.action_primary)
@@ -406,7 +401,7 @@ pub(super) fn settings_nav_icon_badge(icon: IconName, selected: bool, theme: The
         .flex()
         .items_center()
         .justify_center()
-        .child(Icon::new(icon).size(px(13.0)))
+        .child(icon.into().size(px(13.0)))
 }
 
 /// Inset hairline divider between rows inside a settings group card.

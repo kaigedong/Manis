@@ -455,6 +455,7 @@ pub(crate) fn build_config_summary(
         enabled: tailscale.enabled,
         hostname: tailscale.effective_hostname(),
         has_auth_key: tailscale.auth_key.is_some(),
+        control_url: tailscale.control_url.clone(),
         subnet_cidrs: tailscale.subnet_cidrs.clone(),
         exit_node: tailscale.exit_node.clone(),
     });

@@ -327,6 +327,8 @@ pub(crate) struct RedactedTailscaleData {
     pub(crate) enabled: bool,
     pub(crate) hostname: String,
     pub(crate) has_auth_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) control_url: Option<String>,
     pub(crate) subnet_cidrs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) exit_node: Option<String>,

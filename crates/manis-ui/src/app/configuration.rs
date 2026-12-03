@@ -535,6 +535,7 @@ fn configuration_section_label(section: ConfigurationSection, language: Language
     match section {
         ConfigurationSection::General => language.localized(copy::configuration::GENERAL),
         ConfigurationSection::Runtime => language.localized(copy::configuration::RUNTIME),
+        ConfigurationSection::Tailscale => language.localized(copy::configuration::TAILSCALE_TITLE),
         ConfigurationSection::ProxySources => {
             language.localized(copy::configuration::PROXY_SOURCES)
         }
@@ -569,7 +570,8 @@ impl ManisApp {
                 .gap(px(20.0))
                 .child(self.kernel_panel(theme, compact, cx))
                 .child(self.proxy_dns_panel(theme, compact, cx))
-                .child(self.tailscale_panel(theme, compact, window, cx))
+                .into_any_element(),
+            self.tailscale_panel(theme, compact, window, cx)
                 .into_any_element(),
             self.source_panel(theme, compact, cx).into_any_element(),
             self.rule_source_manager(rule_busy, theme, compact, cx)
@@ -905,11 +907,12 @@ mod tests {
         use super::settings::navigation::configuration_section_at_scroll;
         use gpui::px;
 
-        let tops = [120.0, 480.0, 790.0, 1_450.0, 1_900.0].map(px);
+        let tops = [120.0, 480.0, 720.0, 960.0, 1_450.0, 1_900.0].map(px);
         for (offset, expected) in [
             (120.0, ConfigurationSection::General),
             (478.0, ConfigurationSection::General),
             (480.0, ConfigurationSection::Runtime),
+            (720.0, ConfigurationSection::Tailscale),
             (1_200.0, ConfigurationSection::ProxySources),
             (1_500.0, ConfigurationSection::RuleSources),
             (1_900.0, ConfigurationSection::Updates),
@@ -961,8 +964,19 @@ mod tests {
             window.draw(cx).clear(cx);
             app.read_with(cx, |app, _| {
                 assert_eq!(app.configuration_section, ConfigurationSection::General);
-                assert_eq!(app.configuration_scroll.children_count(), 5);
+                assert_eq!(
+                    app.configuration_scroll.children_count(),
+                    ConfigurationSection::ALL.len()
+                );
                 assert_eq!(app.configuration_scroll.offset().y, px(0.0));
+            });
+
+            app.update(cx, |app, cx| {
+                app.scroll_to_configuration_section(ConfigurationSection::Tailscale, cx);
+            });
+            window.draw(cx).clear(cx);
+            app.read_with(cx, |app, _| {
+                assert_eq!(app.configuration_section, ConfigurationSection::Tailscale);
             });
 
             app.update(cx, |app, cx| {
@@ -998,7 +1012,10 @@ mod tests {
             window.draw(cx).clear(cx);
             app.read_with(cx, |app, _| {
                 assert_eq!(app.configuration_scroll.offset().y, px(0.0));
-                assert_eq!(app.configuration_scroll.children_count(), 5);
+                assert_eq!(
+                    app.configuration_scroll.children_count(),
+                    ConfigurationSection::ALL.len()
+                );
             });
         });
 

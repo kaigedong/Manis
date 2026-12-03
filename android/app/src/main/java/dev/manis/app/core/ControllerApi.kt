@@ -275,9 +275,16 @@ internal object ControllerApi {
     }
 
     /** Queries Mihomo's `/dns/query` endpoint and returns resolved IP answers. */
-    suspend fun queryDns(name: String, type: String = "A"): List<String> = withContext(Dispatchers.IO) {
+    suspend fun queryDns(
+        name: String,
+        type: String = "A",
+        readTimeoutMs: Int = 5_000,
+    ): List<String> = withContext(Dispatchers.IO) {
         configure(CoreController.secret)
-        val json = request("/dns/query?name=${encode(name)}&type=${encode(type)}")
+        val json = request(
+            "/dns/query?name=${encode(name)}&type=${encode(type)}",
+            readTimeoutMs = readTimeoutMs,
+        )
         val answers = json.optJSONArray("Answer") ?: return@withContext emptyList()
         buildList {
             for (index in 0 until answers.length()) {
@@ -296,9 +303,11 @@ internal object ControllerApi {
      * this device's assigned Tailscale IP (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`).
      */
     suspend fun probeTailscaleIp(hostname: String): String? {
-        val v4 = runCatching { queryDns(hostname, "A") }.getOrDefault(emptyList())
+        val v4 = runCatching { queryDns(hostname, "A", readTimeoutMs = 12_000) }
+            .getOrDefault(emptyList())
         v4.firstOrNull(::isTailscaleIpv4)?.let { return it }
-        val v6 = runCatching { queryDns(hostname, "AAAA") }.getOrDefault(emptyList())
+        val v6 = runCatching { queryDns(hostname, "AAAA", readTimeoutMs = 12_000) }
+            .getOrDefault(emptyList())
         return v6.firstOrNull(::isTailscaleIpv6)
     }
 
@@ -364,11 +373,16 @@ internal object ControllerApi {
     private fun encode(value: String): String =
         URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
-    private fun request(path: String, method: String = "GET", body: String? = null): JSONObject {
+    private fun request(
+        path: String,
+        method: String = "GET",
+        body: String? = null,
+        readTimeoutMs: Int? = null,
+    ): JSONObject {
         val connection = URL("$BASE$path").openConnection() as HttpURLConnection
         connection.requestMethod = method
         connection.connectTimeout = 3_000
-        connection.readTimeout = if (path.contains("/delay")) 15_000 else 5_000
+        connection.readTimeout = readTimeoutMs ?: if (path.contains("/delay")) 15_000 else 5_000
         connection.setRequestProperty("Authorization", "Bearer $secret")
         if (body != null) {
             connection.doOutput = true

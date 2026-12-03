@@ -153,6 +153,7 @@ object ConfigTransfer {
                 JSONObject()
                     .put("enabled", config.tailscale.enabled)
                     .put("hostname", config.tailscale.hostname ?: JSONObject.NULL)
+                    .put("controlUrl", config.tailscale.controlUrl ?: JSONObject.NULL)
                     .put("subnetCidrs", JSONArray(config.tailscale.subnetCidrs))
                     .put("exitNode", config.tailscale.exitNode ?: JSONObject.NULL),
             )
@@ -448,6 +449,10 @@ object ConfigTransfer {
                 hostname = ts.optString("hostname")
                     .takeIf { it.isNotBlank() && it != "null" }
                     ?.let(::normalizeTailscaleHostname),
+                controlUrl = ts.optString("controlUrl")
+                    .ifBlank { ts.optString("control_url") }
+                    .takeIf { it.isNotBlank() && it != "null" }
+                    ?.let(::normalizeTailscaleControlUrl),
                 subnetCidrs = subnets,
                 exitNode = ts.optString("exitNode")
                     .ifBlank { ts.optString("exit_node") }

@@ -3,8 +3,8 @@ use std::path::Path;
 
 use manis_profile::{
     MAX_TAILSCALE_SUBNETS, ProfileError, SecretAuthKey, TAILSCALE_IPV4_CIDR, TAILSCALE_IPV6_CIDR,
-    TailscaleProxy, default_tailscale_hostname, normalize_ip_cidr, normalize_tailscale_exit_node,
-    normalize_tailscale_hostname,
+    TailscaleProxy, default_tailscale_hostname, normalize_ip_cidr, normalize_tailscale_control_url,
+    normalize_tailscale_exit_node, normalize_tailscale_hostname,
 };
 
 use super::{SubscriptionStoreError, decode_hex, encode_hex};
@@ -18,6 +18,7 @@ pub(crate) struct StoredTailscaleConfig {
     pub enabled: bool,
     pub auth_key: Option<SecretAuthKey>,
     pub hostname: Option<String>,
+    pub control_url: Option<String>,
     pub subnet_cidrs: Vec<String>,
     pub exit_node: Option<String>,
 }
@@ -35,6 +36,7 @@ impl StoredTailscaleConfig {
         !self.enabled
             && self.auth_key.is_none()
             && self.hostname.is_none()
+            && self.control_url.is_none()
             && self.subnet_cidrs.is_empty()
             && self.exit_node.is_none()
     }
@@ -44,7 +46,8 @@ impl StoredTailscaleConfig {
             self.hostname.as_deref(),
             self.auth_key.clone(),
             self.exit_node.as_deref(),
-        )
+        )?
+        .with_control_url(self.control_url.as_deref())
     }
 
     pub(crate) fn normalized(self) -> Result<Self, ProfileError> {
@@ -52,6 +55,7 @@ impl StoredTailscaleConfig {
             None | Some("") => None,
             Some(value) => Some(normalize_tailscale_hostname(Some(value))?),
         };
+        let control_url = normalize_tailscale_control_url(self.control_url.as_deref())?;
         let exit_node = normalize_tailscale_exit_node(self.exit_node.as_deref())?;
         if self.subnet_cidrs.len() > MAX_TAILSCALE_SUBNETS {
             return Err(ProfileError::InvalidValue("Tailscale subnet CIDR"));
@@ -75,6 +79,7 @@ impl StoredTailscaleConfig {
             enabled: self.enabled,
             auth_key: self.auth_key,
             hostname,
+            control_url,
             subnet_cidrs,
             exit_node,
         })
@@ -88,6 +93,7 @@ impl fmt::Debug for StoredTailscaleConfig {
             .field("enabled", &self.enabled)
             .field("auth_key", &self.auth_key.as_ref().map(|_| "<redacted>"))
             .field("hostname", &self.hostname)
+            .field("control_url", &self.control_url)
             .field("subnet_cidrs", &self.subnet_cidrs)
             .field("exit_node", &self.exit_node)
             .finish()
@@ -115,6 +121,9 @@ pub(crate) fn save_tailscale_config_in(
     ];
     if let Some(hostname) = normalized.hostname.as_deref() {
         lines.push(format!("hostname\t{}", encode_hex(hostname)));
+    }
+    if let Some(control_url) = normalized.control_url.as_deref() {
+        lines.push(format!("control-url\t{}", encode_hex(control_url)));
     }
     if let Some(auth_key) = normalized.auth_key.as_ref() {
         auth_key.expose_to(|secret| {
@@ -172,6 +181,11 @@ fn parse_tailscale_config(contents: &str) -> Result<StoredTailscaleConfig, Subsc
                     normalize_tailscale_hostname(Some(&decoded))
                         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?,
                 );
+            }
+            "control-url" => {
+                let decoded = decode_hex(value)?;
+                config.control_url = normalize_tailscale_control_url(Some(&decoded))
+                    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
             }
             "auth-key" => {
                 let decoded = decode_hex(value)?;
@@ -237,6 +251,7 @@ mod tests {
             enabled: true,
             auth_key: Some(SecretAuthKey::parse("tskey-auth-secret-123").expect("key")),
             hostname: Some("My-Mac".to_owned()),
+            control_url: Some("https://headscale.example.com/".to_owned()),
             subnet_cidrs: vec![
                 "192.168.3.99/24".to_owned(),
                 "100.64.0.0/10".to_owned(),
@@ -249,6 +264,10 @@ mod tests {
         let loaded = load_tailscale_config_in(&dir).expect("loads");
         assert!(loaded.enabled);
         assert_eq!(loaded.hostname.as_deref(), Some("my-mac"));
+        assert_eq!(
+            loaded.control_url.as_deref(),
+            Some("https://headscale.example.com")
+        );
         assert_eq!(loaded.subnet_cidrs, vec!["192.168.3.0/24"]);
         assert_eq!(loaded.exit_node.as_deref(), Some("100.64.0.10"));
         assert_eq!(
@@ -291,6 +310,7 @@ mod tests {
                 enabled: false,
                 auth_key: Some(SecretAuthKey::parse("tskey-auth-disabled").expect("key")),
                 hostname: Some("manis-mac".to_owned()),
+                control_url: None,
                 subnet_cidrs: vec!["192.168.3.0/24".to_owned()],
                 exit_node: None,
             },
@@ -306,6 +326,7 @@ mod tests {
             enabled: true,
             auth_key: Some(SecretAuthKey::parse("tskey-auth-live-secret").expect("key")),
             hostname: Some("fnos-mac".to_owned()),
+            control_url: Some("https://hs.example.com".to_owned()),
             subnet_cidrs: vec!["192.168.3.0/24".to_owned()],
             exit_node: Some("100.64.0.8".to_owned()),
         };

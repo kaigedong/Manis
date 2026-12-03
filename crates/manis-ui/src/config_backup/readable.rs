@@ -330,6 +330,7 @@ fn needs_hex_encoding(key: &str) -> bool {
             | "proxy-dns"
             | "proxy-dns-disabled"
             | "hostname"
+            | "control-url"
             | "auth-key"
             | "exit-node"
     )

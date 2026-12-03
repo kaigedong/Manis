@@ -154,6 +154,7 @@ fn tailscale(proxy: &TailscaleProxy) -> Value {
         "accept-routes": proxy.accept_routes,
     });
     optional(&mut value, "hostname", proxy.hostname.as_deref());
+    optional(&mut value, "control-url", proxy.control_url.as_deref());
     if let Some(auth_key) = proxy.auth_key.as_ref() {
         auth_key.expose_to(|secret| {
             value["auth-key"] = json!(secret);

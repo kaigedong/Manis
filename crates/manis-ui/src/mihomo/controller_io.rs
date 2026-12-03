@@ -499,17 +499,15 @@ pub(super) fn set_routing_mode(
 }
 
 #[cfg_attr(windows, allow(dead_code))]
-pub(super) fn query_dns(
+pub(super) fn query_dns_with_timeout(
     endpoint: &str,
     host: &str,
     record_type: &str,
     controller_secret: Option<&str>,
+    read_timeout: std::time::Duration,
 ) -> Result<manis_mihomo::DnsQueryResponse, MihomoError> {
     controller_client(endpoint, controller_secret, |config| {
-        config.with_timeouts(
-            std::time::Duration::from_millis(800),
-            std::time::Duration::from_millis(2_000),
-        )
+        config.with_timeouts(std::time::Duration::from_millis(800), read_timeout)
     })?
     .query_dns(host, record_type)
 }

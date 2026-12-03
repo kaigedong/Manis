@@ -194,6 +194,7 @@ fun ConfigurationWorkspace(
             SettingsPage.Tailscale -> TailscaleSubpage(
                 connected = connected,
                 onBack = { page = SettingsPage.Root },
+                onOpenLogs = onOpenLogs,
                 onMessage = onMessage,
             )
             SettingsPage.ConfigEditor -> ConfigEditorSubpage(

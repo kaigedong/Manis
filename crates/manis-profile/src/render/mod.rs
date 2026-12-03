@@ -224,6 +224,8 @@ mod tests {
             Some(crate::SecretAuthKey::parse("tskey-auth-fixture").unwrap()),
             Some("100.64.0.9"),
         )
+        .unwrap()
+        .with_control_url(Some("https://headscale.example.com/"))
         .unwrap();
         profile
             .attach_tailscale(
@@ -257,6 +259,7 @@ mod tests {
         assert_eq!(proxy["name"], "Tailscale");
         assert_eq!(proxy["type"], "tailscale");
         assert_eq!(proxy["hostname"], "manis-mac");
+        assert_eq!(proxy["control-url"], "https://headscale.example.com");
         assert_eq!(proxy["auth-key"], "tskey-auth-fixture");
         assert_eq!(proxy["state-dir"], "tailscale");
         assert_eq!(proxy["ephemeral"], false);

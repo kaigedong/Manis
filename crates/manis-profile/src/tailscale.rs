@@ -13,6 +13,7 @@ pub const MAX_TAILSCALE_SUBNETS: usize = 32;
 const MAX_AUTH_KEY_BYTES: usize = 1024;
 const MAX_HOSTNAME_BYTES: usize = 63;
 const MAX_EXIT_NODE_BYTES: usize = 128;
+const MAX_CONTROL_URL_BYTES: usize = 512;
 
 #[must_use]
 pub const fn default_tailscale_hostname() -> &'static str {
@@ -82,6 +83,7 @@ pub struct TailscaleProxy {
     pub name: Name,
     pub hostname: Option<String>,
     pub auth_key: Option<SecretAuthKey>,
+    pub control_url: Option<String>,
     pub state_dir: String,
     pub ephemeral: bool,
     pub udp: bool,
@@ -109,6 +111,7 @@ impl TailscaleProxy {
             name,
             hostname: Some(hostname),
             auth_key,
+            control_url: None,
             state_dir: TAILSCALE_STATE_DIR.to_owned(),
             ephemeral: false,
             udp: true,
@@ -117,6 +120,17 @@ impl TailscaleProxy {
         };
         proxy.validate()?;
         Ok(proxy)
+    }
+
+    /// Attaches an optional custom control server URL (for example, a self-hosted Headscale
+    /// instance).
+    ///
+    /// # Errors
+    /// Returns a redacted validation error when a non-empty URL is malformed.
+    pub fn with_control_url(mut self, control_url: Option<&str>) -> Result<Self, ProfileError> {
+        self.control_url = normalize_tailscale_control_url(control_url)?;
+        self.validate()?;
+        Ok(self)
     }
 
     #[must_use]
@@ -132,6 +146,11 @@ impl TailscaleProxy {
             && !is_valid_tailscale_hostname(hostname)
         {
             return Err(ProfileError::InvalidValue("Tailscale hostname"));
+        }
+        if let Some(control_url) = self.control_url.as_deref()
+            && !is_valid_tailscale_control_url(control_url)
+        {
+            return Err(ProfileError::InvalidValue("Tailscale control URL"));
         }
         if let Some(exit_node) = self.exit_node.as_ref()
             && !is_valid_tailscale_exit_node(&exit_node.target)
@@ -149,6 +168,7 @@ impl fmt::Debug for TailscaleProxy {
             .field("name", &self.name)
             .field("hostname", &self.hostname)
             .field("auth_key", &self.auth_key.as_ref().map(|_| "<redacted>"))
+            .field("control_url", &self.control_url)
             .field("state_dir", &self.state_dir)
             .field("ephemeral", &self.ephemeral)
             .field("udp", &self.udp)
@@ -183,6 +203,27 @@ pub fn normalize_tailscale_exit_node(input: Option<&str>) -> Result<Option<Strin
     };
     if !is_valid_tailscale_exit_node(trimmed) {
         return Err(ProfileError::InvalidValue("Tailscale exit node"));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Validates and normalizes an optional custom Tailscale control server URL (e.g. Headscale).
+///
+/// # Errors
+/// Returns a redacted validation error if a non-empty URL is not a valid `https://` or `http://`
+/// origin/endpoint.
+pub fn normalize_tailscale_control_url(
+    input: Option<&str>,
+) -> Result<Option<String>, ProfileError> {
+    let Some(trimmed) = input
+        .map(str::trim)
+        .map(|value| value.trim_end_matches('/'))
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    if !is_valid_tailscale_control_url(trimmed) {
+        return Err(ProfileError::InvalidValue("Tailscale control URL"));
     }
     Ok(Some(trimmed.to_owned()))
 }
@@ -249,11 +290,35 @@ fn is_valid_tailscale_exit_node(value: &str) -> bool {
         && !value.chars().any(char::is_whitespace)
 }
 
+fn is_valid_tailscale_control_url(value: &str) -> bool {
+    if value.is_empty()
+        || value.len() > MAX_CONTROL_URL_BYTES
+        || value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return false;
+    }
+    let Some(rest) = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    !authority.is_empty()
+        && !authority.starts_with(':')
+        && !authority.contains('@')
+        && !authority.contains('?')
+        && !authority.contains('#')
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         SecretAuthKey, TailscaleProxy, default_tailscale_hostname, normalize_ip_cidr,
-        normalize_tailscale_exit_node, normalize_tailscale_hostname,
+        normalize_tailscale_control_url, normalize_tailscale_exit_node,
+        normalize_tailscale_hostname,
     };
 
     #[test]
@@ -330,6 +395,31 @@ mod tests {
         );
         assert!(normalize_tailscale_exit_node(Some("bad,node")).is_err());
         assert!(normalize_tailscale_exit_node(Some("bad node")).is_err());
+
+        assert_eq!(
+            normalize_tailscale_control_url(Some("  ")).expect("empty"),
+            None
+        );
+        assert_eq!(
+            normalize_tailscale_control_url(Some("https://headscale.example.com/")).expect("https"),
+            Some("https://headscale.example.com".to_owned())
+        );
+        assert_eq!(
+            normalize_tailscale_control_url(Some("http://192.168.1.10:8080/")).expect("http"),
+            Some("http://192.168.1.10:8080".to_owned())
+        );
+        for invalid in [
+            "ftp://headscale.example.com",
+            "headscale.example.com",
+            "https://user:pass@headscale.example.com",
+            "https://headscale.example.com/has space",
+            "https://:8080",
+        ] {
+            assert!(
+                normalize_tailscale_control_url(Some(invalid)).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

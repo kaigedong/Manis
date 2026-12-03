@@ -483,15 +483,16 @@ pub(crate) const PROXY_DNS_SAVE_FAILED: LocalizedText = LocalizedText::new(
 
 // Built-in Tailscale outbound settings.
 
-pub(crate) const TAILSCALE_TITLE: LocalizedText = LocalizedText::new("Tailscale", "Tailscale 内网");
+pub(crate) const TAILSCALE_TITLE: LocalizedText = LocalizedText::new("Tailscale", "Tailscale");
+pub(crate) const TAILSCALE_SUBTITLE: LocalizedText = LocalizedText::new(
+    "Connect directly to your Tailnet inside Mihomo without affecting global proxy rules.",
+    "在内核内部直连 Tailscale 内网，精准分流家庭 NAS 与子网，不影响全局代理与国内直连。",
+);
+pub(crate) const TAILSCALE_TAB_INFO: LocalizedText = LocalizedText::new("Info", "信息");
+pub(crate) const TAILSCALE_TAB_SETTINGS: LocalizedText = LocalizedText::new("Settings", "设置");
 pub(crate) const TAILSCALE_ENABLED: LocalizedText =
     LocalizedText::new("Enable built-in Tailscale", "启用内置 Tailscale");
-pub(crate) const TAILSCALE_ENABLED_SUBTITLE: LocalizedText = LocalizedText::new(
-    "Route Tailscale IPs, *.ts.net, and selected home LAN subnets through a dedicated Tailscale outbound without affecting global proxy rules.",
-    "将 Tailscale 网段、*.ts.net 及家庭内网子网精准分流至独立 Tailscale 出站，不影响科学上网与国内直连。",
-);
-pub(crate) const TAILSCALE_STATUS_DISABLED: LocalizedText =
-    LocalizedText::new("Disabled", "已关闭");
+pub(crate) const TAILSCALE_STATUS_DISABLED: LocalizedText = LocalizedText::new("Off", "未启用");
 pub(crate) const TAILSCALE_STATUS_CONNECTING: LocalizedText =
     LocalizedText::new("Connecting…", "连接中…");
 pub(crate) const TAILSCALE_STATUS_CONNECTED: LocalizedText =
@@ -499,56 +500,88 @@ pub(crate) const TAILSCALE_STATUS_CONNECTED: LocalizedText =
 pub(crate) const TAILSCALE_STATUS_NEEDS_AUTH: LocalizedText =
     LocalizedText::new("Needs auth", "需要认证");
 pub(crate) const TAILSCALE_STATUS_ERROR: LocalizedText = LocalizedText::new("Error", "异常");
-pub(crate) const TAILSCALE_STATUS_LABEL: LocalizedText =
-    LocalizedText::new("Connection status", "连接状态");
+pub(crate) const TAILSCALE_LOCAL_IP: LocalizedText =
+    LocalizedText::new("This device IP", "本机 IP");
 pub(crate) const TAILSCALE_IP_UNASSIGNED: LocalizedText =
-    LocalizedText::new("Waiting for Tailscale IP…", "等待分配 Tailscale IP…");
+    LocalizedText::new("Waiting for Tailscale IP…", "正在自动获取本机 IP…");
+pub(crate) const TAILSCALE_IP_OFF: LocalizedText = LocalizedText::new("Not connected", "尚未连接");
 pub(crate) const TAILSCALE_IP_COPIED: LocalizedText =
     LocalizedText::new("Tailscale IP copied", "已复制 Tailscale IP");
-pub(crate) const TAILSCALE_REFRESH_STATUS: LocalizedText =
-    LocalizedText::new("Refresh", "刷新状态");
+pub(crate) const TAILSCALE_ROUTING_LABEL: LocalizedText =
+    LocalizedText::new("Active routes", "生效分流");
+pub(crate) const TAILSCALE_BUILTIN_ROUTES_SHORT: LocalizedText = LocalizedText::new(
+    "Built-in: 100.64.0.0/10 · fd7a:115c:a1e0::/48 · *.ts.net",
+    "内置：100.64.0.0/10 · fd7a:115c:a1e0::/48 · *.ts.net",
+);
+pub(crate) const TAILSCALE_EXIT_NODE_OFF: LocalizedText = LocalizedText::new("Not used", "未启用");
+pub(crate) const TAILSCALE_VIEW_CONNECTIONS: LocalizedText =
+    LocalizedText::new("Tailscale connections", "查看 Tailscale 连接");
+pub(crate) const TAILSCALE_VIEW_LOGS: LocalizedText =
+    LocalizedText::new("Tailscale logs", "查看 Tailscale 日志");
+pub(crate) const TAILSCALE_GO_TO_SETTINGS: LocalizedText =
+    LocalizedText::new("Open Settings", "前往设置");
+pub(crate) const TAILSCALE_FIRST_SETUP_HINT: LocalizedText = LocalizedText::new(
+    "Enter a Tailscale Auth Key below, then click Save & Connect.",
+    "首次启用请先填写下方 Auth Key，再点击「保存并连接」。",
+);
 pub(crate) const TAILSCALE_AUTH_KEY: LocalizedText = LocalizedText::new("Auth Key", "Auth Key");
+pub(crate) const TAILSCALE_GET_KEY: LocalizedText = LocalizedText::new("Get Key", "获取 Key");
 pub(crate) const TAILSCALE_AUTH_KEY_PLACEHOLDER: LocalizedText = LocalizedText::new(
-    "tskey-auth-… (optional once this device is authenticated)",
-    "输入 tskey-auth-…（设备已认证时可留空复用现有身份）",
+    "tskey-auth-… (leave blank to keep saved key)",
+    "输入 tskey-auth-…（已认证时留空可复用现有身份）",
 );
 pub(crate) const TAILSCALE_AUTH_KEY_SAVED_HINT: LocalizedText = LocalizedText::new(
-    "Stored privately in config.toml and redacted from logs and exports.",
-    "已加密掩码并私有保存，不会出现在日志或配置导出中。",
+    "Saved privately in config.toml and redacted from logs and exports.",
+    "已私有保存，不会出现在日志或配置导出中；留空保存则保留当前密钥。",
 );
-pub(crate) const TAILSCALE_HOSTNAME: LocalizedText =
-    LocalizedText::new("Device hostname", "设备名（Hostname）");
+pub(crate) const TAILSCALE_HOSTNAME: LocalizedText = LocalizedText::new("Device name", "设备名称");
 pub(crate) const TAILSCALE_HOSTNAME_PLACEHOLDER: LocalizedText =
     LocalizedText::new("Optional (default: manis-mac)", "可选（默认 manis-mac）");
 pub(crate) const TAILSCALE_SUBNETS: LocalizedText =
-    LocalizedText::new("Home subnet CIDRs", "家庭局域网子网 CIDR");
+    LocalizedText::new("LAN subnet routes (CIDR)", "内网网段分流（CIDR）");
 pub(crate) const TAILSCALE_BUILTIN_ROUTES: LocalizedText = LocalizedText::new(
     "Always routed to Tailscale: 100.64.0.0/10 · fd7a:115c:a1e0::/48 · *.ts.net",
-    "默认自动包含：100.64.0.0/10 · fd7a:115c:a1e0::/48 · *.ts.net",
+    "开启即自动置顶：100.64.0.0/10 · fd7a:115c:a1e0::/48 · *.ts.net",
 );
 pub(crate) const TAILSCALE_SUBNET_PLACEHOLDER: LocalizedText =
-    LocalizedText::new("For example: 192.168.3.0/24", "例如：192.168.3.0/24");
-pub(crate) const TAILSCALE_SUBNET_ADD: LocalizedText = LocalizedText::new("Add CIDR", "添加子网");
+    LocalizedText::new("For example: 192.168.1.0/24", "例如：192.168.1.0/24");
+pub(crate) const TAILSCALE_SUBNET_ADD: LocalizedText = LocalizedText::new("Add", "添加");
+pub(crate) const TAILSCALE_ADVANCED: LocalizedText =
+    LocalizedText::new("Advanced settings", "高级设置");
 pub(crate) const TAILSCALE_EXIT_NODE: LocalizedText =
-    LocalizedText::new("Exit Node (optional)", "Exit Node（可选）");
+    LocalizedText::new("Exit Node (optional)", "使用出口节点（可选）");
 pub(crate) const TAILSCALE_EXIT_NODE_PLACEHOLDER: LocalizedText = LocalizedText::new(
-    "Leave blank unless needed; applies only to Tailscale-matched traffic",
-    "默认留空；填写后仅对命中 Tailscale 规则的流量生效，不接管全局",
+    "100.x.y.z or hostname (only affects Tailscale-routed traffic)",
+    "填写 100.x.y.z 或节点名（仅对命中 Tailscale 规则的流量生效）",
+);
+pub(crate) const TAILSCALE_CONTROL_URL: LocalizedText = LocalizedText::new(
+    "Custom login server (Control URL)",
+    "自定义登录服务器（Control URL）",
+);
+pub(crate) const TAILSCALE_CONTROL_URL_PLACEHOLDER: LocalizedText = LocalizedText::new(
+    "Leave blank for official Tailscale (or enter Headscale URL)",
+    "默认留空使用官方服务；自建 Headscale 时填写 https://…",
 );
 pub(crate) const TAILSCALE_SAVE_APPLY: LocalizedText =
     LocalizedText::new("Save & apply", "保存并应用");
+pub(crate) const TAILSCALE_SAVE_CONNECT: LocalizedText =
+    LocalizedText::new("Save & connect", "保存并连接");
 pub(crate) const TAILSCALE_RESET_DEVICE: LocalizedText =
-    LocalizedText::new("Reset device state", "重置设备状态 / 重新认证");
+    LocalizedText::new("Reset device state", "重置设备状态 / 退出登录");
 pub(crate) const TAILSCALE_RESET_CONFIRM: LocalizedText =
     LocalizedText::new("Confirm reset", "确认重置");
 pub(crate) const TAILSCALE_RESET_WARNING: LocalizedText = LocalizedText::new(
     "Deletes local tailscaled.state and re-authenticates on next start.",
-    "将清除本地 tailscaled.state，下次连接会重新向 Tailscale 注册设备。",
+    "将清除本地 tailscaled.state，仅在更换账号、自建 Headscale 或修复认证时使用。",
 );
 pub(crate) const TAILSCALE_APPLYING: LocalizedText =
     LocalizedText::new("Applying Tailscale settings", "正在应用 Tailscale 设置");
 pub(crate) const TAILSCALE_SAVED: LocalizedText =
     LocalizedText::new("Tailscale settings saved", "Tailscale 设置已保存");
+pub(crate) const TAILSCALE_CONNECTED_TOAST: LocalizedText =
+    LocalizedText::new("Tailscale enabled", "已开启内置 Tailscale");
+pub(crate) const TAILSCALE_DISABLED_TOAST: LocalizedText =
+    LocalizedText::new("Tailscale disabled", "已关闭内置 Tailscale");
 pub(crate) const TAILSCALE_SAVE_FAILED: LocalizedText = LocalizedText::new(
     "Tailscale settings could not be saved (ensure Mihomo core is up to date)",
     "无法应用 Tailscale 设置（请确认 Mihomo 内核已更新至支持版本）",
@@ -562,8 +595,8 @@ pub(crate) const TAILSCALE_RESET_FAILED: LocalizedText = LocalizedText::new(
     "无法重置 Tailscale 设备状态",
 );
 pub(crate) const TAILSCALE_INVALID_CIDR: LocalizedText = LocalizedText::new(
-    "Enter a valid IPv4 or IPv6 CIDR (for example 192.168.3.0/24).",
-    "请输入有效的 IPv4 或 IPv6 CIDR（例如 192.168.3.0/24）。",
+    "Enter a valid IPv4 or IPv6 CIDR (for example 192.168.1.0/24).",
+    "请输入有效的 IPv4 或 IPv6 CIDR（例如 192.168.1.0/24）。",
 );
 pub(crate) const TAILSCALE_DUPLICATE_CIDR: LocalizedText = LocalizedText::new(
     "This subnet CIDR is already covered.",
@@ -571,7 +604,7 @@ pub(crate) const TAILSCALE_DUPLICATE_CIDR: LocalizedText = LocalizedText::new(
 );
 pub(crate) const TAILSCALE_TOO_MANY_SUBNETS: LocalizedText = LocalizedText::new(
     "At most 32 subnet CIDRs can be configured.",
-    "最多可配置 32 条家庭子网 CIDR。",
+    "最多可配置 32 条内网子网 CIDR。",
 );
 pub(crate) const TAILSCALE_INVALID_HOSTNAME: LocalizedText = LocalizedText::new(
     "Hostname must use letters, digits, or hyphens (1–63 characters).",
@@ -583,7 +616,11 @@ pub(crate) const TAILSCALE_INVALID_AUTH_KEY: LocalizedText = LocalizedText::new(
 );
 pub(crate) const TAILSCALE_INVALID_EXIT_NODE: LocalizedText = LocalizedText::new(
     "Exit Node cannot contain commas or spaces.",
-    "Exit Node 不能包含逗号或空格。",
+    "出口节点不能包含逗号或空格。",
+);
+pub(crate) const TAILSCALE_INVALID_CONTROL_URL: LocalizedText = LocalizedText::new(
+    "Control URL must start with https:// or http:// and contain a valid host.",
+    "自定义登录服务器须为有效的 https:// 或 http:// 地址。",
 );
 pub(crate) const TAILSCALE_STORE_UNAVAILABLE: LocalizedText = LocalizedText::new(
     "Tailscale settings could not be saved because the data directory is unavailable",
