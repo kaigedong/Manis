@@ -3,7 +3,9 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::{Disableable, IconName, button::Button, checkbox::Checkbox, tooltip::Tooltip};
+use gpui_component::{
+    Disableable, Icon, IconName, button::Button, checkbox::Checkbox, tooltip::Tooltip,
+};
 use manis_profile::ProxyDnsServer;
 
 use crate::app::{ManisApp, SourceMutation, SubscriptionStoreError, mutate_saved_sources};
@@ -204,7 +206,7 @@ impl ManisApp {
         self.settings_disclosure_card(
             SettingsDisclosureHeader {
                 section: SettingsDisclosureSection::ProxyDns,
-                icon: IconName::Globe,
+                icon: Icon::new(IconName::Globe),
                 title: language
                     .localized(copy::configuration::PROXY_DNS_TITLE)
                     .into(),

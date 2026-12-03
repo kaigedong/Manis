@@ -3,7 +3,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use gpui_component::{
-    Disableable, IconName, WindowExt as _, button::Button, checkbox::Checkbox, dialog::Dialog,
+    Disableable, Icon, IconName, WindowExt as _, button::Button, checkbox::Checkbox, dialog::Dialog,
 };
 
 use crate::app::{ManisApp, QxRuleImportFeedback, QxRuleSourceRefreshState};
@@ -62,7 +62,7 @@ impl ManisApp {
         self.settings_disclosure_card(
             SettingsDisclosureHeader {
                 section: SettingsDisclosureSection::RuleSources,
-                icon: IconName::Map,
+                icon: Icon::new(IconName::Map),
                 title: language.localized(copy::configuration::RULE_SOURCES).into(),
                 summary: language.count(CountNoun::Source, source_count).into(),
                 has_issue,

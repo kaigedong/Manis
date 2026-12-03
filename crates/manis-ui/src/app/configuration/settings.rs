@@ -42,6 +42,7 @@ impl SettingsDisclosureState {
             SettingsDisclosureSection::ProxyDns => 1 << 0,
             SettingsDisclosureSection::ProxySources => 1 << 1,
             SettingsDisclosureSection::RuleSources => 1 << 2,
+            SettingsDisclosureSection::Tailscale => 1 << 3,
         }
     }
 
@@ -64,6 +65,7 @@ pub(super) enum SettingsDisclosureSection {
     ProxyDns,
     ProxySources,
     RuleSources,
+    Tailscale,
 }
 
 impl SettingsDisclosureSection {
@@ -72,6 +74,7 @@ impl SettingsDisclosureSection {
             Self::ProxyDns => "configuration-proxy-dns-section",
             Self::ProxySources => "configuration-proxy-sources-section",
             Self::RuleSources => "configuration-rule-sources-section",
+            Self::Tailscale => "configuration-tailscale-section",
         }
     }
 
@@ -80,6 +83,7 @@ impl SettingsDisclosureSection {
             Self::ProxyDns => "configuration-proxy-dns",
             Self::ProxySources => "configuration-source",
             Self::RuleSources => "configuration-rule-sources",
+            Self::Tailscale => "configuration-tailscale",
         }
     }
 
@@ -88,6 +92,7 @@ impl SettingsDisclosureSection {
             Self::ProxyDns => "settings-disclosure-proxy-dns",
             Self::ProxySources => "settings-disclosure-proxy-sources",
             Self::RuleSources => "settings-disclosure-rule-sources",
+            Self::Tailscale => "settings-disclosure-tailscale",
         }
     }
 
@@ -96,6 +101,7 @@ impl SettingsDisclosureSection {
             Self::ProxyDns => "configuration-proxy-dns-body",
             Self::ProxySources => "configuration-source-body",
             Self::RuleSources => "configuration-rule-sources-body",
+            Self::Tailscale => "configuration-tailscale-body",
         }
     }
 }
@@ -103,7 +109,7 @@ impl SettingsDisclosureSection {
 /// Header configuration for a collapsible inset settings disclosure card.
 pub(super) struct SettingsDisclosureHeader {
     pub(super) section: SettingsDisclosureSection,
-    pub(super) icon: IconName,
+    pub(super) icon: Icon,
     pub(super) title: SharedString,
     pub(super) summary: SharedString,
     pub(super) has_issue: bool,
@@ -124,6 +130,11 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) {
         self.settings_disclosure.toggle(section);
+        if section == SettingsDisclosureSection::Tailscale
+            && self.settings_disclosure.is_expanded(section)
+        {
+            self.maybe_probe_tailscale_status(cx);
+        }
         cx.notify();
     }
 
@@ -136,6 +147,9 @@ impl ManisApp {
         section: ConfigurationSection,
     ) {
         match section {
+            ConfigurationSection::Tailscale => {
+                self.expand_settings_disclosure(SettingsDisclosureSection::Tailscale);
+            }
             ConfigurationSection::ProxySources => {
                 self.expand_settings_disclosure(SettingsDisclosureSection::ProxySources);
             }
@@ -144,7 +158,6 @@ impl ManisApp {
             }
             ConfigurationSection::General
             | ConfigurationSection::Runtime
-            | ConfigurationSection::Tailscale
             | ConfigurationSection::Updates => {}
         }
     }

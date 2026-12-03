@@ -3,7 +3,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use gpui_component::{
-    Disableable, IconName, Selectable, button::Button, checkbox::Checkbox, dialog::Dialog,
+    Disableable, Icon, IconName, Selectable, button::Button, checkbox::Checkbox, dialog::Dialog,
 };
 
 use crate::app::{
@@ -79,7 +79,7 @@ impl ManisApp {
         self.settings_disclosure_card(
             SettingsDisclosureHeader {
                 section: SettingsDisclosureSection::ProxySources,
-                icon: IconName::Globe,
+                icon: Icon::new(IconName::Globe),
                 title: language
                     .localized(copy::configuration::PROXY_SOURCES)
                     .into(),

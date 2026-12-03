@@ -1239,6 +1239,69 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tailscale_settings_start_collapsed_and_toggle_on_click_or_navigation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::app::ManisApp;
+        use gpui::{AppContext as _, Modifiers};
+        use manis_core::PrimaryWorkspace;
+
+        cx.update(crate::init);
+        let mut app = None;
+        let (_, window_cx) = cx.add_window_view(|window, cx| {
+            let entity = cx.new(|_| {
+                let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
+                app.primary_workspace = PrimaryWorkspace::Configuration;
+                app
+            });
+            app = Some(entity.clone());
+            crate::root(entity, window, cx)
+        });
+        let app = app.expect("fixture app");
+
+        // Tailscale starts collapsed by default.
+        window_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            window_cx
+                .debug_bounds("configuration-tailscale-body")
+                .is_none()
+        );
+
+        // Sidebar jump to Tailscale expands it; clicking its header collapses and re-expands it.
+        window_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.scroll_to_configuration_section(ConfigurationSection::Tailscale, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            window_cx
+                .debug_bounds("configuration-tailscale-body")
+                .is_some()
+        );
+        let tailscale_toggle = window_cx
+            .debug_bounds("settings-disclosure-tailscale")
+            .expect("tailscale disclosure header renders");
+        window_cx.simulate_click(tailscale_toggle.center(), Modifiers::none());
+        window_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            window_cx
+                .debug_bounds("configuration-tailscale-body")
+                .is_none()
+        );
+        let tailscale_toggle = window_cx
+            .debug_bounds("settings-disclosure-tailscale")
+            .expect("collapsed tailscale disclosure header stays visible");
+        window_cx.simulate_click(tailscale_toggle.center(), Modifiers::none());
+        window_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            window_cx
+                .debug_bounds("configuration-tailscale-body")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
     fn header_update_controls_track_available_downloading_ready_and_dismiss(
         cx: &mut gpui::TestAppContext,
     ) {

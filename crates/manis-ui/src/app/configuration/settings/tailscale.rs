@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui::{
-    ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, ParentElement,
+    AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, ParentElement,
     SharedString, Stateful, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{Disableable, Icon, IconName};
@@ -26,9 +26,7 @@ use crate::{
     theme::{ControlSize, MONO_FAMILY, Radius, Space, Theme},
 };
 
-use super::{
-    settings_group_card, settings_icon_badge, settings_inset_divider, settings_section_header,
-};
+use super::{SettingsDisclosureHeader, SettingsDisclosureSection, settings_inset_divider};
 
 const MAX_AUTH_KEY_INPUT_BYTES: usize = 1_024;
 const MAX_HOSTNAME_INPUT_BYTES: usize = 63;
@@ -133,39 +131,58 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let language = self.language();
-        self.ensure_tailscale_editor_inputs(theme, window, cx);
+        if self.is_settings_disclosure_expanded(SettingsDisclosureSection::Tailscale) {
+            self.ensure_tailscale_editor_inputs(theme, window, cx);
+        }
+        let (_, status_label) = self.tailscale_status_appearance(language, theme);
+        let has_issue = self.tailscale_config.enabled
+            && matches!(
+                self.tailscale_status.phase,
+                TailscaleConnectionPhase::Error | TailscaleConnectionPhase::NeedsAuth
+            );
+
+        self.settings_disclosure_card(
+            SettingsDisclosureHeader {
+                section: SettingsDisclosureSection::Tailscale,
+                icon: Icon::new(gpui_component_assets::IconName::Network),
+                title: language
+                    .localized(copy::configuration::TAILSCALE_TITLE)
+                    .into(),
+                summary: status_label.into(),
+                has_issue,
+                expanded_action: None,
+            },
+            |cx| self.tailscale_body(language, theme, compact, cx),
+            theme,
+            cx,
+        )
+    }
+
+    fn tailscale_body(
+        &self,
+        language: Language,
+        theme: Theme,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let busy = self.tailscale_editor.is_busy() || self.configuration_transfer.active;
         let controls_enabled = self.subscription_store_dir.is_some() && !busy;
         let active_tab = self.tailscale_editor.resolved_tab(&self.tailscale_config);
-
         div()
-            .id("configuration-tailscale-section")
             .w_full()
-            .child(settings_section_header(
-                language.localized(copy::configuration::TAILSCALE_TITLE),
-                None,
-                None,
-                theme,
-            ))
-            .child(
-                settings_group_card("configuration-tailscale", theme)
-                    .child(self.tailscale_top_bar(language, theme, controls_enabled, cx))
-                    .child(settings_inset_divider(theme, 16.0))
-                    .child(Self::tailscale_tab_bar(active_tab, language, theme, cx))
-                    .child(settings_inset_divider(theme, 16.0))
-                    .child(match active_tab {
-                        TailscaleTab::Info => {
-                            self.tailscale_info_body(language, theme, compact, cx)
-                        }
-                        TailscaleTab::Settings => self.tailscale_settings_body(
-                            language,
-                            theme,
-                            busy,
-                            controls_enabled,
-                            cx,
-                        ),
-                    }),
-            )
+            .flex()
+            .flex_col()
+            .child(self.tailscale_top_bar(language, theme, controls_enabled, cx))
+            .child(settings_inset_divider(theme, 16.0))
+            .child(Self::tailscale_tab_bar(active_tab, language, theme, cx))
+            .child(settings_inset_divider(theme, 16.0))
+            .child(match active_tab {
+                TailscaleTab::Info => self.tailscale_info_body(language, theme, compact, cx),
+                TailscaleTab::Settings => {
+                    self.tailscale_settings_body(language, theme, busy, controls_enabled, cx)
+                }
+            })
+            .into_any_element()
     }
 
     fn ensure_tailscale_editor_inputs(
@@ -382,7 +399,7 @@ impl ManisApp {
         div()
             .w_full()
             .px(px(16.0))
-            .py(px(14.0))
+            .py(px(12.0))
             .flex()
             .items_center()
             .justify_between()
@@ -392,51 +409,31 @@ impl ManisApp {
                     .flex_1()
                     .min_w(px(0.0))
                     .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(settings_icon_badge(
-                        gpui_component_assets::IconName::Network,
-                        theme,
-                    ))
+                    .flex_col()
+                    .gap(px(3.0))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.0))
                             .flex()
-                            .flex_col()
-                            .gap(px(3.0))
+                            .items_center()
+                            .gap(px(8.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
+                                    .text_size(px(13.0))
+                                    .line_height(px(18.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text_primary)
                                     .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .line_height(px(20.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.text_primary)
-                                            .child(
-                                                language.localized(
-                                                    copy::configuration::TAILSCALE_TITLE,
-                                                ),
-                                            ),
-                                    )
-                                    .child(Self::tailscale_status_pill(
-                                        dot_color,
-                                        status_label,
-                                        theme,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .line_height(px(17.0))
-                                    .text_color(theme.text_tertiary)
-                                    .child(
-                                        language.localized(copy::configuration::TAILSCALE_SUBTITLE),
+                                        language.localized(copy::configuration::TAILSCALE_ENABLED),
                                     ),
-                            ),
+                            )
+                            .child(Self::tailscale_status_pill(dot_color, status_label, theme)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .line_height(px(17.0))
+                            .text_color(theme.text_tertiary)
+                            .child(language.localized(copy::configuration::TAILSCALE_SUBTITLE)),
                     ),
             )
             .child(div().flex_shrink_0().child(toggle_switch(
