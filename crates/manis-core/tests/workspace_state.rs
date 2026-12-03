@@ -438,4 +438,64 @@ fn managed_policy_tracks_explicit_candidates_and_cycles_icons() {
     );
 }
 
+#[test]
+fn sync_automatic_targets_updates_url_test_without_overwriting_manual_selectors()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::BTreeMap;
+
+    let node = |name: &str| PolicyNode {
+        id: ProxyId::new(name),
+        name: name.to_owned(),
+        kind: PolicyCandidateKind::Node,
+        provider: None,
+        detail: "Trojan".to_owned(),
+        latency_ms: None,
+        alive: None,
+    };
+    let mut catalog = PolicyCatalog::try_new(vec![
+        PolicyGroup {
+            id: PolicyGroupId::new("Proxy"),
+            name: "Proxy".to_owned(),
+            kind: PolicyGroupKind::Selector,
+            target: Some("HK 01".to_owned()),
+            nodes: vec![node("HK 01"), node("233boy")],
+            rules: Vec::new(),
+            rules_total: 0,
+        },
+        PolicyGroup {
+            id: PolicyGroupId::new("♻️ 故障切换"),
+            name: "♻️ 故障切换".to_owned(),
+            kind: PolicyGroupKind::UrlTest,
+            target: Some("HK 03".to_owned()),
+            nodes: vec![node("HK 03"), node("233boy")],
+            rules: Vec::new(),
+            rules_total: 0,
+        },
+    ])?;
+
+    let targets = BTreeMap::from([
+        ("Proxy".to_owned(), Some("233boy".to_owned())),
+        ("♻️ 故障切换".to_owned(), Some("233boy".to_owned())),
+    ]);
+    let updated = catalog.sync_automatic_targets(&targets);
+
+    assert_eq!(
+        updated,
+        vec![(PolicyGroupId::new("♻️ 故障切换"), ProxyId::new("233boy"))]
+    );
+    assert_eq!(
+        catalog.select(Some(&PolicyGroupId::new("Proxy"))).target,
+        Some("HK 01".to_owned()),
+        "manual selector target must not be overwritten by automatic sync"
+    );
+    assert_eq!(
+        catalog
+            .select(Some(&PolicyGroupId::new("♻️ 故障切换")))
+            .target,
+        Some("233boy".to_owned()),
+        "automatic url-test target must track Mihomo live now"
+    );
+    Ok(())
+}
+
 use std::collections::BTreeSet;

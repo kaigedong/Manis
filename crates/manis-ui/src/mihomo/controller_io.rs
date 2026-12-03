@@ -59,6 +59,16 @@ impl ControllerTransport for AnyControllerTransport {
             Self::Pipe(transport) => transport.put_json(config, path, body),
         }
     }
+
+    fn delete(&self, config: &ControllerConfig, path: &str) -> Result<String, MihomoError> {
+        match self {
+            Self::Http(transport) => transport.delete(config, path),
+            #[cfg(unix)]
+            Self::Unix(transport) => transport.delete(config, path),
+            #[cfg(windows)]
+            Self::Pipe(transport) => transport.delete(config, path),
+        }
+    }
 }
 
 pub(super) fn controller_client(
@@ -417,6 +427,47 @@ pub(super) fn select_policy_group_candidate(
 
 pub(super) fn is_selector_proxy_type(proxy_type: &str) -> bool {
     proxy_type.eq_ignore_ascii_case("Selector")
+}
+
+pub(super) fn fetch_policy_group_targets(
+    endpoint: &str,
+    controller_secret: Option<&str>,
+) -> Result<std::collections::BTreeMap<String, Option<String>>, MihomoError> {
+    controller_client(endpoint, controller_secret, |config| config)?.fetch_policy_group_targets()
+}
+
+/// Resets an automatic `URLTest` group's baseline to `selected_name` and immediately unpins
+/// `fixed` so Mihomo stays in automatic `url-test` mode with the user's configured tolerance.
+pub(super) fn reconcile_url_test_baseline(
+    endpoint: &str,
+    group_name: &str,
+    selected_name: &str,
+    controller_secret: Option<&str>,
+) -> Result<Option<String>, LoadError> {
+    let client = controller_client(endpoint, controller_secret, |config| config)?;
+    let group = client.fetch_policy_group(group_name)?;
+    if !group
+        .proxy_type
+        .as_deref()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("URLTest"))
+    {
+        return Ok(group.current);
+    }
+    if !group.all.iter().any(|candidate| candidate == selected_name) {
+        return Ok(group.current);
+    }
+    if group.current.as_deref() == Some(selected_name) {
+        return Ok(group.current);
+    }
+    client.select_policy_group_node(group_name, selected_name)?;
+    if let Err(error) = client.clear_policy_group_fixed(group_name) {
+        record_event(
+            LogLevel::Warn,
+            "policy.url_test.unpin_failed",
+            format!("group={group_name} error={error}"),
+        );
+    }
+    Ok(client.fetch_policy_group(group_name)?.current)
 }
 
 pub(super) fn running_managed_endpoint(

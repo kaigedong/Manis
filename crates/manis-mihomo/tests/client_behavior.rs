@@ -125,6 +125,20 @@ impl ControllerTransport for FakeTransport {
             ))),
         }
     }
+
+    fn delete(&self, _config: &ControllerConfig, path: &str) -> Result<String, MihomoError> {
+        self.requests.borrow_mut().push(RecordedRequest {
+            method: "DELETE",
+            path: path.to_owned(),
+            body: None,
+        });
+        match path {
+            "/proxies/Auto%20%F0%9F%8C%90%2FHK" => Ok(String::new()),
+            _ => Err(MihomoError::InvalidResponse(format!(
+                "unexpected delete path {path}"
+            ))),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -158,6 +172,12 @@ impl ControllerTransport for TunRejectedTransport {
     ) -> Result<String, MihomoError> {
         Err(MihomoError::InvalidResponse(format!(
             "unexpected put path {path}"
+        )))
+    }
+
+    fn delete(&self, _config: &ControllerConfig, path: &str) -> Result<String, MihomoError> {
+        Err(MihomoError::InvalidResponse(format!(
+            "unexpected delete path {path}"
         )))
     }
 }

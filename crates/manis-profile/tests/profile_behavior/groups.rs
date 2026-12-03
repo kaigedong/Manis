@@ -264,3 +264,61 @@ fn managed_profile_rejects_manual_nodes_named_like_system_groups() {
         Err(ProfileError::InvalidValue("reserved proxy name"))
     );
 }
+
+#[test]
+fn provider_group_exclude_filter_applies_to_groups_without_mutating_providers() {
+    let subscription = fixture_secret();
+    let auto = UserPolicyGroup {
+        name: Name::parse("Auto").expect("valid auto group"),
+        icon: None,
+        kind: UserPolicyGroupKind::UrlTest {
+            tolerance: 150,
+            interval_secs: 600,
+        },
+        provider_indexes: vec![0],
+        direct_proxies: Vec::new(),
+        direct_policies: Vec::new(),
+        filter: None,
+    };
+    let explicit = UserPolicyGroup {
+        name: Name::parse("Final").expect("valid final group"),
+        icon: None,
+        kind: UserPolicyGroupKind::Select,
+        provider_indexes: Vec::new(),
+        direct_proxies: Vec::new(),
+        direct_policies: vec![
+            PolicyRef::Direct,
+            PolicyRef::Group(Name::parse("Auto").expect("valid auto ref")),
+        ],
+        filter: None,
+    };
+    let mut profile = Profile::qx_sources_with_groups(
+        vec![subscription],
+        Vec::new(),
+        vec![auto, explicit],
+        17_890,
+    )
+    .expect("profile builds");
+    profile
+        .set_provider_group_exclude_filter(Some(r"^(?:剩余流量：\d+(?:\.\d+)? GB)$"))
+        .expect("valid exclude-filter");
+
+    let yaml = render_mihomo_yaml(&profile).expect("profile renders");
+    let groups_section = yaml
+        .split("proxy-groups:")
+        .nth(1)
+        .expect("proxy-groups section");
+    let providers_section = yaml
+        .split("proxy-groups:")
+        .next()
+        .expect("proxy-providers section");
+
+    assert!(!providers_section.contains("exclude-filter:"));
+    assert_eq!(
+        groups_section
+            .matches(r#"exclude-filter: "^(?:剩余流量：\\d+(?:\\.\\d+)? GB)$""#)
+            .count(),
+        2,
+        "Auto and __MANIS_GLOBAL__ (provider-backed) should receive exclude-filter, not Final: {groups_section}"
+    );
+}

@@ -434,3 +434,70 @@ fn fixture_runtime_rejects_managed_policy_changes() {
     assert!(runtime.set_routing_mode(RoutingMode::Global).is_err());
     assert!(runtime.select_global_node("Candidate").is_err());
 }
+
+#[test]
+fn reconcile_url_test_baseline_resets_raced_node_and_unpins_fixed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let server = std::thread::spawn(move || -> std::io::Result<Vec<String>> {
+        let mut requests = Vec::new();
+        for step in 0..4 {
+            let (mut stream, _) = listener.accept()?;
+            let mut reader = BufReader::new(stream.try_clone()?);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line)?;
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line)?;
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            if content_length > 0 {
+                let mut body = vec![0u8; content_length];
+                std::io::Read::read_exact(&mut reader, &mut body)?;
+            }
+            let response = match step {
+                0 => {
+                    let body = r#"{"name":"Auto","type":"URLTest","now":"233boy","all":["SG 01","233boy"]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+                1 | 2 => {
+                    "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                }
+                _ => {
+                    let body = r#"{"name":"Auto","type":"URLTest","now":"SG 01","all":["SG 01","233boy"]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+            };
+            stream.write_all(response.as_bytes())?;
+            requests.push(request_line);
+        }
+        Ok(requests)
+    });
+    let runtime = super::ControllerRuntime::Fixture { endpoint };
+
+    let confirmed = runtime.reconcile_url_test_baseline("Auto", "SG 01")?;
+    let requests = server.join().map_err(|_| "fixture server panicked")??;
+
+    assert_eq!(confirmed.as_deref(), Some("SG 01"));
+    assert!(requests[0].starts_with("GET /proxies/Auto "));
+    assert!(requests[1].starts_with("PUT /proxies/Auto "));
+    assert!(requests[2].starts_with("DELETE /proxies/Auto "));
+    assert!(requests[3].starts_with("GET /proxies/Auto "));
+    Ok(())
+}

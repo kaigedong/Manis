@@ -2,6 +2,7 @@
 
 mod dns;
 mod error;
+mod loopback_filter;
 mod parsing;
 mod policy;
 mod profile;
@@ -19,6 +20,9 @@ pub use dns::ProxyDnsServer;
 #[cfg(target_os = "linux")]
 pub use dns::{LINUX_TUN_DEVICE, LINUX_TUN_DNS_SERVER};
 pub use error::{ProfileError, WriteError};
+pub use loopback_filter::{
+    loopback_proxy_exclude_filter_from_provider_files, loopback_proxy_exclude_filter_from_yamls,
+};
 pub use parsing::{
     QxRule, QxRuleDiagnostic, QxRuleDiagnosticKind, QxRuleImportError, QxRuleKind, QxRuleList,
 };
@@ -50,7 +54,8 @@ pub(crate) use parsing::{
 pub(crate) use render_support::{policy_name, render_rule};
 pub(crate) use source::MAX_SECRET_URL_BYTES;
 pub(crate) use validation::{
-    compile_user_groups, is_rule_value, is_safe_relative_path, validate_groups, validate_rule,
+    compile_user_groups, is_rule_value, is_safe_relative_path, validate_group_filter,
+    validate_groups, validate_rule,
 };
 pub(crate) use vless::{
     MAX_VLESS_FIELD_BYTES, VlessSecurity, VlessSecurityOptions, VlessTransport,

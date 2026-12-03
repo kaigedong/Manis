@@ -310,4 +310,36 @@ impl PolicyCatalog {
         group.target = Some(candidate.name.clone());
         true
     }
+
+    /// Synchronizes runtime `now` targets reported by the kernel for automatic policy groups
+    /// (such as `UrlTest`, `Fallback`, and `LoadBalance`) without overwriting manual selectors.
+    ///
+    /// Returns the updated `(group_id, node_id)` pairs so callers can keep workspace selections
+    /// aligned.
+    pub fn sync_automatic_targets(
+        &mut self,
+        targets: &BTreeMap<String, Option<String>>,
+    ) -> Vec<(PolicyGroupId, ProxyId)> {
+        let mut updated = Vec::new();
+        for group in std::iter::once(&mut self.primary).chain(&mut self.remaining) {
+            if group.kind.allows_manual_selection() {
+                continue;
+            }
+            let Some(Some(current)) = targets.get(&group.name) else {
+                continue;
+            };
+            let Some(candidate) = group
+                .nodes
+                .iter()
+                .find(|node| node.name == *current || node.id.as_str() == current.as_str())
+            else {
+                continue;
+            };
+            if group.target.as_deref() != Some(candidate.name.as_str()) {
+                group.target = Some(candidate.name.clone());
+                updated.push((group.id.clone(), candidate.id.clone()));
+            }
+        }
+        updated
+    }
 }

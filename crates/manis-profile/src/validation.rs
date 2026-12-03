@@ -107,6 +107,7 @@ pub(crate) fn compile_user_groups(
             Ok(PolicyGroup {
                 name: group.name,
                 icon: group.icon,
+                exclude_filter: None,
                 kind,
             })
         })
@@ -138,6 +139,7 @@ pub(crate) fn validate_groups(
         {
             return Err(ProfileError::InvalidValue("proxy group icon"));
         }
+        validate_group_filter(group.exclude_filter.as_deref())?;
         match &group.kind {
             PolicyGroupKind::Select {
                 proxies,
@@ -174,7 +176,7 @@ pub(crate) fn validate_groups(
     Ok(())
 }
 
-fn validate_group_filter(filter: Option<&str>) -> Result<(), ProfileError> {
+pub(crate) fn validate_group_filter(filter: Option<&str>) -> Result<(), ProfileError> {
     if filter.is_some_and(|value| !is_group_metadata(value)) {
         Err(ProfileError::InvalidValue("proxy group filter"))
     } else {

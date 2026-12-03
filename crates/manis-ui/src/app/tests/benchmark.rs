@@ -283,3 +283,65 @@ fn benchmark_cache_persists_shared_node_latencies_and_fresh_exit_ips() {
 
     fs::remove_dir_all(root).expect("remove benchmark cache fixture");
 }
+
+#[test]
+fn live_policy_targets_sync_updates_url_test_and_live_session_settlement_ignores_stale_cache() {
+    use crate::app::NodeLatencyRecord;
+    use manis_core::{PolicyCatalog, PolicyGroup, PolicyGroupId, PolicyGroupKind};
+
+    let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
+    let group_id = PolicyGroupId::new("♻️ 故障切换");
+    app.catalog = Some(
+        PolicyCatalog::try_new(vec![PolicyGroup {
+            id: group_id.clone(),
+            name: "♻️ 故障切换".to_owned(),
+            kind: PolicyGroupKind::UrlTest,
+            target: Some("HK 03".to_owned()),
+            nodes: vec![
+                fixture_policy_node("HK 03", Some(123)),
+                fixture_policy_node("SG 01", None),
+                fixture_policy_node("233boy", Some(220)),
+            ],
+            rules_total: 0,
+            rules: Vec::new(),
+        }])
+        .expect("policy catalog"),
+    );
+
+    // 1. Live /proxies sync updates stale HK 03 -> real Mihomo now (233boy).
+    let changed = app.apply_live_policy_targets(&BTreeMap::from([(
+        "♻️ 故障切换".to_owned(),
+        Some("233boy".to_owned()),
+    )]));
+    assert!(changed);
+    let group = app
+        .catalog
+        .as_ref()
+        .expect("catalog")
+        .select(Some(&group_id));
+    assert_eq!(group.target.as_deref(), Some("233boy"));
+
+    // 2. Pre-launch cached latencies (older than live_session_started_at_secs) do NOT count as
+    //    measured in the current live session.
+    app.managed_policies.live_session_started_at_secs = 10_000;
+    for (name, delay) in [("HK 03", 100), ("SG 01", 92), ("233boy", 219)] {
+        app.managed_policies.node_latencies.insert(
+            name.to_owned(),
+            NodeLatencyRecord::measured(Some(delay), 9_500),
+        );
+    }
+    assert!(!app.group_nodes_measured_in_live_session(group));
+
+    // 3. Fresh measurements in this live session unlock immediate settlement to SG 01 (92ms).
+    for (name, delay) in [("HK 03", 100), ("SG 01", 92), ("233boy", 219)] {
+        app.managed_policies.node_latencies.insert(
+            name.to_owned(),
+            NodeLatencyRecord::measured(Some(delay), 10_005),
+        );
+    }
+    assert!(app.group_nodes_measured_in_live_session(group));
+    assert_eq!(
+        app.fastest_healthy_candidate_name(group).as_deref(),
+        Some("SG 01")
+    );
+}

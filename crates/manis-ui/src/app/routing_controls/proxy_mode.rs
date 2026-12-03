@@ -189,6 +189,13 @@ impl ManisApp {
                     proxy_mode_label(language, requested),
                     language.localized(copy::app::ENABLED)
                 );
+                if requested == ProxyMode::Tun {
+                    self.managed_policies.settled_url_test_groups.clear();
+                    self.managed_policies.live_session_started_at_secs =
+                        super::benchmark_timestamp();
+                    self.sync_saved_node_selections(cx);
+                    self.sync_live_policy_targets(cx);
+                }
             }
             Err(message) => {
                 record_operation(

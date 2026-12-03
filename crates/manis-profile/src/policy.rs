@@ -9,6 +9,7 @@ use crate::Name;
 pub struct PolicyGroup {
     pub name: Name,
     pub icon: Option<String>,
+    pub exclude_filter: Option<String>,
     pub kind: PolicyGroupKind,
 }
 

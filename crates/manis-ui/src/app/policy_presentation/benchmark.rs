@@ -393,6 +393,95 @@ impl ManisApp {
             })
     }
 
+    /// Returns `true` when every physical node in `group` has a latency observation recorded
+    /// during the current live kernel session (i.e. not carried over from a previous run).
+    pub(in crate::app) fn group_nodes_measured_in_live_session(&self, group: &PolicyGroup) -> bool {
+        let session_start = self.managed_policies.live_session_started_at_secs;
+        let physical_nodes = group
+            .nodes
+            .iter()
+            .filter(|node| node.kind == manis_core::PolicyCandidateKind::Node)
+            .collect::<Vec<_>>();
+        !physical_nodes.is_empty()
+            && physical_nodes.iter().all(|node| {
+                self.managed_policies
+                    .node_latencies
+                    .get(&node.name)
+                    .is_some_and(|record| {
+                        record.measured_at_epoch_secs > 0
+                            && record.measured_at_epoch_secs >= session_start
+                    })
+            })
+    }
+
+    /// Picks the lowest-latency healthy physical candidate in `group` from the shared latency
+    /// cache or group snapshot.
+    pub(in crate::app) fn fastest_healthy_candidate_name(
+        &self,
+        group: &PolicyGroup,
+    ) -> Option<String> {
+        group
+            .nodes
+            .iter()
+            .filter(|node| node.kind == manis_core::PolicyCandidateKind::Node)
+            .filter_map(|node| {
+                let delay = self
+                    .resolved_node_latency(&node.name, node.latency_ms.map(u64::from))
+                    .0
+                    .filter(|ms| *ms > 0)?;
+                Some((delay, node.name.as_str()))
+            })
+            .min_by_key(|(delay, _)| *delay)
+            .map(|(_, name)| name.to_owned())
+    }
+
+    /// Resets an automatic `url-test` group's Mihomo baseline to `best_node` (`PUT` + `DELETE`)
+    /// so cold-start races cannot keep a slow node locked behind the user's switching tolerance.
+    pub(in crate::app) fn reconcile_url_test_group_baseline(
+        &mut self,
+        group_id: manis_core::PolicyGroupId,
+        group_name: String,
+        best_node: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.controller, ControllerState::Connected { .. })
+            || self.configuration_transfer.active
+            || self.proxy_mode_busy.is_some()
+        {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let live_generation = self.live_generation;
+        let executor = cx.background_executor().clone();
+        let target_group_name = group_name.clone();
+        cx.spawn(async move |this, cx| {
+            let result = executor
+                .spawn(async move { runtime.reconcile_url_test_baseline(&group_name, &best_node) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.live_generation != live_generation {
+                    return;
+                }
+                match result {
+                    Ok(Some(current)) => {
+                        let targets = BTreeMap::from([(target_group_name, Some(current))]);
+                        if this.apply_live_policy_targets(&targets) {
+                            cx.notify();
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        this.managed_policies
+                            .settled_url_test_groups
+                            .remove(&group_id);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Re-evaluates affected `url-test` policy groups in Mihomo after underlying nodes are tested
     /// so automatic lowest-latency groups switch to the genuinely fastest exit immediately.
     pub(in crate::app) fn sync_affected_url_test_groups(
@@ -403,6 +492,7 @@ impl ManisApp {
     ) {
         if !matches!(self.controller, ControllerState::Connected { .. })
             || self.configuration_transfer.active
+            || self.proxy_mode_busy.is_some()
             || tested_nodes.is_empty()
         {
             return;
@@ -411,36 +501,45 @@ impl ManisApp {
             .iter()
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
-        let affected: Vec<(
-            manis_core::PolicyGroupId,
-            String,
-            Vec<mihomo::ProxyDelayTarget>,
-        )> = self
-            .catalog
-            .as_ref()
-            .map(|catalog| {
-                catalog
-                    .iter()
-                    .filter(|group| {
-                        group.kind == manis_core::PolicyGroupKind::UrlTest
-                            && exclude_group_id.is_none_or(|excluded| excluded != &group.id)
-                            && group
-                                .nodes
-                                .iter()
-                                .any(|node| tested_set.contains(node.name.as_str()))
-                            && self.url_test_group_needs_refresh(group)
-                    })
-                    .map(|group| {
-                        let targets = group
-                            .nodes
-                            .iter()
-                            .map(mihomo::ProxyDelayTarget::from_policy_node)
-                            .collect::<Vec<_>>();
-                        (group.id.clone(), group.name.clone(), targets)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut to_settle = Vec::new();
+        let mut affected = Vec::new();
+        if let Some(catalog) = self.catalog.as_ref() {
+            for group in catalog.iter() {
+                if group.kind != manis_core::PolicyGroupKind::UrlTest
+                    || exclude_group_id.is_some_and(|excluded| excluded == &group.id)
+                    || !group
+                        .nodes
+                        .iter()
+                        .any(|node| tested_set.contains(node.name.as_str()))
+                {
+                    continue;
+                }
+                let unsettled = !self
+                    .managed_policies
+                    .settled_url_test_groups
+                    .contains(&group.id);
+                if unsettled && self.group_nodes_measured_in_live_session(group) {
+                    if let Some(best_node) = self.fastest_healthy_candidate_name(group) {
+                        to_settle.push((group.id.clone(), group.name.clone(), best_node));
+                    }
+                    continue;
+                }
+                if self.url_test_group_needs_refresh(group) {
+                    let targets = group
+                        .nodes
+                        .iter()
+                        .map(mihomo::ProxyDelayTarget::from_policy_node)
+                        .collect::<Vec<_>>();
+                    affected.push((group.id.clone(), group.name.clone(), targets));
+                }
+            }
+        }
+        for (group_id, group_name, best_node) in to_settle {
+            self.managed_policies
+                .settled_url_test_groups
+                .insert(group_id.clone());
+            self.reconcile_url_test_group_baseline(group_id, group_name, best_node, cx);
+        }
         if affected.is_empty() {
             return;
         }

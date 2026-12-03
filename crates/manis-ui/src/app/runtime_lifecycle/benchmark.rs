@@ -26,11 +26,39 @@ impl ManisApp {
     pub(in crate::app) fn start_due_automatic_policy_benchmark(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.controller, ControllerState::Connected { .. })
             || self.configuration_transfer.active
+            || self.proxy_mode_busy.is_some()
             || self.managed_policies.active_benchmark_generation.is_some()
         {
             return;
         }
         let now = benchmark_timestamp();
+        // Settle any automatic group whose physical nodes were already measured in this live
+        // session (e.g. by a sibling group sharing the same nodes) without re-testing every node.
+        let settle_candidate = self.managed_policies.groups.iter().find_map(|managed| {
+            if managed.strategy != manis_core::ManagedPolicyStrategy::LowestLatency {
+                return None;
+            }
+            let group = self
+                .policy_groups()
+                .find(|group| group.name == managed.name)?;
+            if self
+                .managed_policies
+                .settled_url_test_groups
+                .contains(&group.id)
+                || !self.group_nodes_measured_in_live_session(group)
+            {
+                return None;
+            }
+            let best_node = self.fastest_healthy_candidate_name(group)?;
+            Some((group.id.clone(), group.name.clone(), best_node))
+        });
+        if let Some((group_id, group_name, best_node)) = settle_candidate {
+            self.managed_policies
+                .settled_url_test_groups
+                .insert(group_id.clone());
+            self.reconcile_url_test_group_baseline(group_id, group_name, best_node, cx);
+            return;
+        }
         let due_policy = self.managed_policies.groups.iter().find_map(|managed| {
             if managed.strategy != manis_core::ManagedPolicyStrategy::LowestLatency {
                 return None;
@@ -38,10 +66,15 @@ impl ManisApp {
             let group = self
                 .policy_groups()
                 .find(|group| group.name == managed.name)?;
+            let unsettled = !self
+                .managed_policies
+                .settled_url_test_groups
+                .contains(&group.id);
             // If every physical node in this group already has a fresh shared latency record AND
-            // the group's current exit is already healthy within tolerance, reuse those shared
-            // measurements instead of redundantly re-testing the same nodes per policy group.
-            if self.group_nodes_fresh_in_shared_cache(group, now, managed.test_interval_secs)
+            // the group's baseline has already been settled and stays within tolerance, reuse
+            // those shared measurements instead of redundantly re-testing the same nodes.
+            if !unsettled
+                && self.group_nodes_fresh_in_shared_cache(group, now, managed.test_interval_secs)
                 && !self.url_test_group_needs_refresh(group)
             {
                 return None;
@@ -52,7 +85,8 @@ impl ManisApp {
                 .benchmarks
                 .get(&key)
                 .is_none_or(|state| state.is_due(now, managed.test_interval_secs));
-            (group_due || self.url_test_group_needs_refresh(group)).then(|| group.id.clone())
+            (unsettled || group_due || self.url_test_group_needs_refresh(group))
+                .then(|| group.id.clone())
         });
         if let Some(id) = due_policy {
             self.start_policy_group_benchmark_with_ip_refresh(&id, false, cx);
@@ -132,6 +166,7 @@ impl ManisApp {
             key,
             generation,
             group_id,
+            group_name: group_name.clone(),
             group_kind,
             total,
             tested_nodes,
@@ -173,6 +208,7 @@ impl ManisApp {
             key,
             generation,
             group_id,
+            group_name,
             group_kind,
             total,
             tested_nodes,
@@ -199,30 +235,13 @@ impl ManisApp {
                 )
             }
         };
-        if let Some(delays) = delays.as_ref() {
-            if let Some(catalog) = self.catalog.as_mut() {
-                let _ = catalog.apply_group_benchmark(&group_id, current.as_deref(), delays);
-            }
-            self.record_shared_node_latencies(&tested_nodes, delays, benchmark_timestamp());
-        }
-        let confirmed_current = current.as_deref().filter(|name| {
-            delays.as_ref().is_some_and(|delays| {
-                delays
-                    .get(*name)
-                    .is_some_and(|measured_delay| *measured_delay > 0)
-            })
-        });
-        if current.is_some() && confirmed_current.is_none() {
-            record_event(
-                LogLevel::Warn,
-                "group.delay.unhealthy_current_ignored",
-                format!(
-                    "group={} current={}",
-                    group_id.as_str(),
-                    current.as_deref().unwrap_or("none")
-                ),
-            );
-        }
+        let (reconcile_winner, confirmed_current) = self.ingest_policy_benchmark_delays(
+            &group_id,
+            group_kind,
+            &tested_nodes,
+            current.as_deref(),
+            delays.as_ref(),
+        );
         let has_delays = delays.is_some();
         let Some(state) = self.managed_policies.benchmarks.get_mut(&key) else {
             cx.notify();
@@ -251,6 +270,9 @@ impl ManisApp {
             trace_ui(UiEvent::GroupBenchmarkSucceeded);
             self.status =
                 Self::policy_benchmark_status(language, group_kind, confirmed_current, summary);
+            if let Some(best_node) = reconcile_winner {
+                self.reconcile_url_test_group_baseline(group_id.clone(), group_name, best_node, cx);
+            }
             if has_delays {
                 self.sync_affected_url_test_groups(&tested_nodes, Some(&group_id), cx);
             }
@@ -267,6 +289,69 @@ impl ManisApp {
         self.persist_group_benchmarks();
         self.start_exit_ip_probe(successful_exit_ip_targets, refresh_exit_ip, cx);
         cx.notify();
+    }
+
+    fn ingest_policy_benchmark_delays<'a>(
+        &mut self,
+        group_id: &manis_core::PolicyGroupId,
+        group_kind: manis_core::PolicyGroupKind,
+        tested_nodes: &[String],
+        current: Option<&'a str>,
+        delays: Option<&std::collections::BTreeMap<String, u16>>,
+    ) -> (Option<String>, Option<&'a str>) {
+        let mut reconcile_winner = None;
+        if let Some(delays) = delays {
+            if let Some(catalog) = self.catalog.as_mut() {
+                let _ = catalog.apply_group_benchmark(group_id, current, delays);
+            }
+            self.record_shared_node_latencies(tested_nodes, delays, benchmark_timestamp());
+            reconcile_winner =
+                self.initial_url_test_reconcile_winner(group_id, group_kind, current, delays);
+        }
+        let confirmed_current = current.filter(|name| {
+            delays.is_some_and(|delays| {
+                delays
+                    .get(*name)
+                    .is_some_and(|measured_delay| *measured_delay > 0)
+            })
+        });
+        if current.is_some() && confirmed_current.is_none() {
+            record_event(
+                LogLevel::Warn,
+                "group.delay.unhealthy_current_ignored",
+                format!(
+                    "group={} current={}",
+                    group_id.as_str(),
+                    current.unwrap_or("none")
+                ),
+            );
+        }
+        (reconcile_winner, confirmed_current)
+    }
+
+    fn initial_url_test_reconcile_winner(
+        &mut self,
+        group_id: &manis_core::PolicyGroupId,
+        group_kind: manis_core::PolicyGroupKind,
+        current: Option<&str>,
+        delays: &std::collections::BTreeMap<String, u16>,
+    ) -> Option<String> {
+        if group_kind != manis_core::PolicyGroupKind::UrlTest || delays.is_empty() {
+            return None;
+        }
+        if !self
+            .managed_policies
+            .settled_url_test_groups
+            .insert(group_id.clone())
+        {
+            return None;
+        }
+        let fastest = delays
+            .iter()
+            .filter(|(_, delay)| **delay > 0)
+            .min_by_key(|(_, delay)| **delay)
+            .map(|(name, _)| name.clone())?;
+        (current != Some(fastest.as_str())).then_some(fastest)
     }
 }
 

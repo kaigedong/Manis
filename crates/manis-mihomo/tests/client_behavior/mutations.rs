@@ -301,3 +301,30 @@ fn std_http_transport_sends_json_patch_with_bearer_auth() -> Result<(), Box<dyn 
 
     Ok(())
 }
+
+#[test]
+fn fetch_policy_group_targets_and_clear_fixed_use_expected_endpoints()
+-> Result<(), Box<dyn std::error::Error>> {
+    let transport = FakeTransport::default();
+    let client = MihomoClient::new(ControllerConfig::default(), &transport);
+
+    let targets = client.fetch_policy_group_targets()?;
+    assert_eq!(
+        targets.get("Proxy").and_then(Option::as_deref),
+        Some("Japan 01")
+    );
+    assert_eq!(
+        targets.get("Auto").and_then(Option::as_deref),
+        Some("US 01")
+    );
+    assert!(!targets.contains_key("Japan 01"));
+
+    client.clear_policy_group_fixed("Auto 🌐/HK")?;
+    let requests = transport.requests.borrow();
+    assert!(
+        requests
+            .iter()
+            .any(|req| req.method == "DELETE" && req.path == "/proxies/Auto%20%F0%9F%8C%90%2FHK")
+    );
+    Ok(())
+}

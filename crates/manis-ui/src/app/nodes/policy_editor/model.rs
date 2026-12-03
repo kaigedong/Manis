@@ -95,6 +95,11 @@ pub(in crate::app) struct ManagedPolicyState {
     pub(in crate::app) benchmarks: BTreeMap<String, GroupBenchmarkState>,
     /// Shared per-node latency observations propagated across all policy groups and sources.
     pub(in crate::app) node_latencies: BTreeMap<String, NodeLatencyRecord>,
+    /// Automatic `url-test` groups whose post-start baseline has already been settled from a
+    /// full-batch measurement in the current live session.
+    pub(in crate::app) settled_url_test_groups: BTreeSet<manis_core::PolicyGroupId>,
+    /// Epoch seconds when the current live kernel session started (or reloaded into TUN).
+    pub(in crate::app) live_session_started_at_secs: u64,
     pub(in crate::app) benchmark_generation: u64,
     pub(in crate::app) active_benchmark_generation: Option<u64>,
     pub(in crate::app) runtime_states: BTreeMap<String, ManagedPolicyRuntimeState>,
@@ -117,6 +122,8 @@ impl ManagedPolicyState {
             pending_benchmark_name: None,
             benchmarks,
             node_latencies,
+            settled_url_test_groups: BTreeSet::new(),
+            live_session_started_at_secs: 0,
             benchmark_generation: 0,
             active_benchmark_generation: None,
             runtime_states: BTreeMap::new(),

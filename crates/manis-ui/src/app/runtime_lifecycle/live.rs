@@ -6,6 +6,9 @@ use super::{
 
 const POLICY_CATALOG_RETRY_ATTEMPTS: u8 = 15;
 const POLICY_CATALOG_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+/// Polls Mihomo `/proxies` every ~3.2 seconds (8 * 400ms) so automatic groups (`UrlTest` /
+/// `Fallback`) always reflect the kernel's actual `now` exit instead of stale cached targets.
+const POLICY_TARGET_SYNC_POLL_TICKS: u8 = 8;
 
 impl ManisApp {
     pub(in crate::app) fn start_live_runtime(
@@ -17,6 +20,9 @@ impl ManisApp {
         self.live_generation = self.live_generation.wrapping_add(1);
         let generation = self.live_generation;
         self.managed_health_tick = 0;
+        self.policy_target_sync = crate::app::PolicyTargetSyncState::default();
+        self.managed_policies.settled_url_test_groups.clear();
+        self.managed_policies.live_session_started_at_secs = super::benchmark_timestamp();
         self.live_runtime = match LiveRuntimeSession::start(
             endpoint,
             controller_secret,
@@ -152,6 +158,13 @@ impl ManisApp {
                 return;
             }
         }
+        if let crate::app::PolicyTargetSyncState::Idle { tick } = &mut self.policy_target_sync {
+            *tick = tick.wrapping_add(1);
+            if *tick >= POLICY_TARGET_SYNC_POLL_TICKS {
+                *tick = 0;
+                self.sync_live_policy_targets(cx);
+            }
+        }
         let Some(session) = self.live_runtime.as_ref() else {
             return;
         };
@@ -223,6 +236,60 @@ impl ManisApp {
             }
         })
         .detach();
+    }
+
+    /// Synchronizes live `now` targets for automatic policy groups from Mihomo `/proxies`
+    /// without blocking the UI thread or overwriting in-flight manual selections.
+    pub(in crate::app) fn sync_live_policy_targets(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.policy_target_sync,
+            crate::app::PolicyTargetSyncState::InFlight
+        ) || self.configuration_transfer.active
+            || self.proxy_mode_busy.is_some()
+            || !matches!(self.controller, ControllerState::Connected { .. })
+            || self.catalog.is_none()
+        {
+            return;
+        }
+        self.policy_target_sync = crate::app::PolicyTargetSyncState::InFlight;
+        let generation = self.live_generation;
+        let runtime = self.runtime.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = executor
+                .spawn(async move { runtime.fetch_policy_group_targets() })
+                .await;
+            this.update(cx, |this, cx| {
+                this.policy_target_sync = crate::app::PolicyTargetSyncState::default();
+                if generation != this.live_generation
+                    || !matches!(this.controller, ControllerState::Connected { .. })
+                {
+                    return;
+                }
+                if let Ok(targets) = result
+                    && this.apply_live_policy_targets(&targets)
+                {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(in crate::app) fn apply_live_policy_targets(
+        &mut self,
+        targets: &std::collections::BTreeMap<String, Option<String>>,
+    ) -> bool {
+        let Some(catalog) = self.catalog.as_mut() else {
+            return false;
+        };
+        let updated = catalog.sync_automatic_targets(targets);
+        for (group_id, node_id) in &updated {
+            self.workspace
+                .set_selection_for(group_id.clone(), node_id.clone());
+        }
+        !updated.is_empty()
     }
 
     /// Periodically samples the Manis UI process's physical memory footprint every 3 seconds.

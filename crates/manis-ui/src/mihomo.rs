@@ -20,8 +20,9 @@ use manis_mihomo::{
     ObservedRouteEvidence, RuntimeConfig, StdHttpTransport, VersionInfo, to_policy_catalog,
 };
 use manis_profile::{
-    MANIS_GLOBAL_GROUP_NAME, Name, PolicyRef, Profile, ProfileMode, ProxyDnsServer, QxRuleList,
-    Rule, SecretUrl, UserPolicyGroup, UserPolicyGroupKind, VlessProxy, render_mihomo_yaml,
+    MANIS_GLOBAL_GROUP_NAME, Name, PolicyRef, Profile, ProfileMode, ProxyDnsServer,
+    ProxyProviderSource, QxRuleList, Rule, SecretUrl, UserPolicyGroup, UserPolicyGroupKind,
+    VlessProxy, loopback_proxy_exclude_filter_from_provider_files, render_mihomo_yaml,
     render_mihomo_yaml_with_tun, write_private_atomic,
 };
 use ureq::{Agent, ResponseExt as _};
@@ -407,6 +408,19 @@ fn render_generated_profile_with_tun(
 ) -> Result<String, LoadError> {
     let mut profile = profile.clone();
     profile.set_exit_ip_probe_port(spec.exit_ip_probe_port);
+    let provider_paths = profile
+        .providers
+        .iter()
+        .filter(|provider| matches!(provider.source, ProxyProviderSource::Http(_)))
+        .map(|provider| spec.data_dir.join(&provider.path))
+        .collect::<Vec<_>>();
+    if let Some(exclude_filter) = loopback_proxy_exclude_filter_from_provider_files(
+        provider_paths.iter().map(PathBuf::as_path),
+    ) {
+        profile
+            .set_provider_group_exclude_filter(Some(exclude_filter.as_str()))
+            .map_err(|error| LoadError::Runtime(error.to_string()))?;
+    }
     render_mihomo_yaml_with_tun(&profile, tun_enabled)
         .map_err(|error| LoadError::Runtime(error.to_string()))
 }
@@ -577,8 +591,9 @@ use controller_io::{
     policy_group_runtime_snapshot,
 };
 use controller_io::{
-    controller_client, fetch_group_delay, fetch_policy_group, fetch_runtime_config, fetch_version,
-    load_provider, patch_mihomo_tun, put_policy_group_selection, reload_mihomo_config,
+    controller_client, fetch_group_delay, fetch_policy_group, fetch_policy_group_targets,
+    fetch_runtime_config, fetch_version, load_provider, patch_mihomo_tun,
+    put_policy_group_selection, reconcile_url_test_baseline, reload_mihomo_config,
     running_managed_endpoint, select_global_node_at_endpoint, select_policy_group_candidate,
     set_routing_mode, validate_managed_runtime, with_controller_secret,
 };

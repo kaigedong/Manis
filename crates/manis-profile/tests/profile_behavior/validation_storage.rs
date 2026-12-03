@@ -64,6 +64,7 @@ fn validation_rejects_invalid_names_duplicates_dangling_refs_and_misplaced_match
             PolicyGroup {
                 name: group_name.clone(),
                 icon: None,
+                exclude_filter: None,
                 kind: PolicyGroupKind::Select {
                     proxies: vec![PolicyRef::Group(
                         Name::parse("Missing").expect("valid group"),
@@ -75,6 +76,7 @@ fn validation_rejects_invalid_names_duplicates_dangling_refs_and_misplaced_match
             PolicyGroup {
                 name: group_name.clone(),
                 icon: None,
+                exclude_filter: None,
                 kind: PolicyGroupKind::Select {
                     proxies: vec![PolicyRef::Direct],
                     use_providers: vec![provider_name],

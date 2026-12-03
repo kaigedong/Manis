@@ -52,6 +52,14 @@ pub trait ControllerTransport {
         path: &str,
         body: &Value,
     ) -> Result<String, MihomoError>;
+
+    /// Issues a `DELETE` request to a controller path and returns the response body.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request path is invalid, the transport fails, the response is
+    /// malformed, the status is non-successful, or the body exceeds the configured limit.
+    fn delete(&self, config: &ControllerConfig, path: &str) -> Result<String, MihomoError>;
 }
 
 impl<T> ControllerTransport for &T
@@ -78,6 +86,10 @@ where
         body: &Value,
     ) -> Result<String, MihomoError> {
         (*self).put_json(config, path, body)
+    }
+
+    fn delete(&self, config: &ControllerConfig, path: &str) -> Result<String, MihomoError> {
+        (*self).delete(config, path)
     }
 }
 
@@ -121,6 +133,10 @@ impl ControllerTransport for StdHttpTransport {
         body: &Value,
     ) -> Result<String, MihomoError> {
         Target::Loopback(config).request(Method::PUT, path, Some(body), self.body_limit)
+    }
+
+    fn delete(&self, config: &ControllerConfig, path: &str) -> Result<String, MihomoError> {
+        Target::Loopback(config).request(Method::DELETE, path, None, self.body_limit)
     }
 }
 
@@ -187,6 +203,10 @@ impl ControllerTransport for UnixSocketTransport {
             self.body_limit,
         )
     }
+
+    fn delete(&self, config: &ControllerConfig, path: &str) -> Result<String, MihomoError> {
+        Target::Unix(config, &self.socket_path).request(Method::DELETE, path, None, self.body_limit)
+    }
 }
 
 /// Bounded HTTP transport over a local Windows named pipe (`\\.\pipe\...`).
@@ -249,6 +269,15 @@ impl ControllerTransport for NamedPipeTransport {
             Method::PUT,
             path,
             Some(body),
+            self.body_limit,
+        )
+    }
+
+    fn delete(&self, config: &ControllerConfig, path: &str) -> Result<String, MihomoError> {
+        Target::NamedPipe(config, &self.pipe_name).request(
+            Method::DELETE,
+            path,
+            None,
             self.body_limit,
         )
     }

@@ -155,6 +155,18 @@ pub(in crate::app) enum AutoConnectStage {
     Connecting,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PolicyTargetSyncState {
+    Idle { tick: u8 },
+    InFlight,
+}
+
+impl Default for PolicyTargetSyncState {
+    fn default() -> Self {
+        Self::Idle { tick: 0 }
+    }
+}
+
 pub struct ManisApp {
     localizer: Localizer,
     primary_workspace: PrimaryWorkspace,
@@ -207,6 +219,7 @@ pub struct ManisApp {
     live_runtime: Option<LiveRuntimeSession>,
     live_generation: u64,
     managed_health_tick: u8,
+    policy_target_sync: PolicyTargetSyncState,
     live_status: LiveStreamStatus,
     memory_usage: crate::memory::MemorySnapshot,
     memory_sampler: Option<gpui::Task<()>>,
@@ -447,6 +460,7 @@ impl ManisApp {
             live_runtime: None,
             live_generation: 0,
             managed_health_tick: 0,
+            policy_target_sync: PolicyTargetSyncState::default(),
             live_status: LiveStreamStatus::default(),
             memory_usage: crate::memory::MemorySnapshot {
                 ui_bytes: crate::memory::sample_ui_memory_bytes(),

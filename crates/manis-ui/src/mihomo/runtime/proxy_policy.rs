@@ -12,12 +12,17 @@ use crate::diagnostics::{LogLevel, record_event};
 use super::super::{
     ControllerRuntime, LoadError, ManagedGeneratedProfile, ManagedPolicyRuntimeSnapshot,
     PolicyGroupBenchmarkSnapshot, ProxyDelayTarget, compile_managed_generated_profile,
-    fetch_group_delay, fetch_policy_group, fetch_proxy_delay_targets_bounded_with_progress,
-    patch_mihomo_tun, reload_mihomo_config, render_generated_profile_with_tun,
-    running_managed_endpoint, select_global_node_at_endpoint, select_policy_group_candidate,
-    set_routing_mode,
+    fetch_group_delay, fetch_policy_group, fetch_policy_group_targets,
+    fetch_proxy_delay_targets_bounded_with_progress, patch_mihomo_tun, reconcile_url_test_baseline,
+    reload_mihomo_config, render_generated_profile_with_tun, running_managed_endpoint,
+    select_global_node_at_endpoint, select_policy_group_candidate, set_routing_mode,
 };
 use super::MANAGED_KERNEL_LOCK_POISONED;
+
+#[cfg(target_os = "macos")]
+const MACOS_TUN_ROUTE_CONFIRM_ATTEMPTS: usize = 6;
+#[cfg(target_os = "macos")]
+const MACOS_TUN_ROUTE_CONFIRM_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl ControllerRuntime {
     /// Queries the public IPv4 seen by a remote service through each node. This only touches the
@@ -111,30 +116,8 @@ impl ControllerRuntime {
             Ok(()) => {
                 #[cfg(target_os = "macos")]
                 if enabled {
-                    match crate::macos_privileged::existing_tun_route() {
-                        Ok(Some(route)) => {
-                            record_event(
-                                LogLevel::Info,
-                                "controller.tun.patch.succeeded",
-                                format!("enabled=true {route}"),
-                            );
-                            return Ok(());
-                        }
-                        Ok(None) => {
-                            record_event(
-                                LogLevel::Warn,
-                                "controller.tun.patch.route_missing",
-                                "PATCH /configs succeeded without a macOS split-default route; falling back to full reload",
-                            );
-                        }
-                        Err(error) => {
-                            record_event(
-                                LogLevel::Warn,
-                                "controller.tun.route_probe_failed",
-                                error.to_string(),
-                            );
-                            return Ok(());
-                        }
+                    if Self::confirm_macos_tun_route_after_patch() {
+                        return Ok(());
                     }
                 } else {
                     record_event(
@@ -198,6 +181,46 @@ impl ControllerRuntime {
             }
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn confirm_macos_tun_route_after_patch() -> bool {
+        let mut last_route = Ok(None);
+        for attempt in 0..MACOS_TUN_ROUTE_CONFIRM_ATTEMPTS {
+            if attempt > 0 {
+                std::thread::sleep(MACOS_TUN_ROUTE_CONFIRM_INTERVAL);
+            }
+            last_route = crate::macos_privileged::existing_tun_route();
+            if !matches!(last_route, Ok(None)) {
+                break;
+            }
+        }
+        match last_route {
+            Ok(Some(route)) => {
+                record_event(
+                    LogLevel::Info,
+                    "controller.tun.patch.succeeded",
+                    format!("enabled=true {route}"),
+                );
+                true
+            }
+            Ok(None) => {
+                record_event(
+                    LogLevel::Warn,
+                    "controller.tun.patch.route_missing",
+                    "PATCH /configs succeeded without a macOS split-default route; falling back to full reload",
+                );
+                false
+            }
+            Err(error) => {
+                record_event(
+                    LogLevel::Warn,
+                    "controller.tun.route_probe_failed",
+                    error.to_string(),
+                );
+                true
+            }
+        }
     }
 
     #[cfg_attr(
@@ -437,6 +460,34 @@ impl ControllerRuntime {
         };
         let current = fetch_policy_group(&endpoint, group_name, controller_secret)?.current;
         Ok(PolicyGroupBenchmarkSnapshot { delays, current })
+    }
+
+    pub(crate) fn fetch_policy_group_targets(
+        &self,
+    ) -> Result<BTreeMap<String, Option<String>>, LoadError> {
+        let controller_secret = self.controller_secret();
+        let endpoint = match self {
+            #[cfg(any(test, feature = "snapshot-fixtures"))]
+            Self::Fixture { endpoint } => endpoint.clone(),
+            Self::Managed { manager, .. } => running_managed_endpoint(manager)?,
+            Self::Invalid { message } => return Err(LoadError::Runtime(message.clone())),
+        };
+        fetch_policy_group_targets(&endpoint, controller_secret).map_err(LoadError::from)
+    }
+
+    pub(crate) fn reconcile_url_test_baseline(
+        &self,
+        group_name: &str,
+        selected_name: &str,
+    ) -> Result<Option<String>, LoadError> {
+        let controller_secret = self.controller_secret();
+        let endpoint = match self {
+            #[cfg(any(test, feature = "snapshot-fixtures"))]
+            Self::Fixture { endpoint } => endpoint.clone(),
+            Self::Managed { manager, .. } => running_managed_endpoint(manager)?,
+            Self::Invalid { message } => return Err(LoadError::Runtime(message.clone())),
+        };
+        reconcile_url_test_baseline(&endpoint, group_name, selected_name, controller_secret)
     }
 
     pub(crate) fn select_policy_candidate(

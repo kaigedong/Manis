@@ -70,6 +70,29 @@ impl Profile {
         self.proxy_server_nameservers = nameservers;
     }
 
+    /// Applies an `exclude-filter` regex to every provider-backed policy group in this profile.
+    ///
+    /// # Errors
+    /// Returns [`ProfileError::InvalidValue`] if `exclude_filter` contains control characters or
+    /// exceeds the metadata length bound.
+    pub fn set_provider_group_exclude_filter(
+        &mut self,
+        exclude_filter: Option<&str>,
+    ) -> Result<(), ProfileError> {
+        crate::validate_group_filter(exclude_filter)?;
+        let owned = exclude_filter.map(str::to_owned);
+        for group in &mut self.groups {
+            let uses_providers = match &group.kind {
+                PolicyGroupKind::Select { use_providers, .. }
+                | PolicyGroupKind::UrlTest { use_providers, .. } => !use_providers.is_empty(),
+            };
+            if uses_providers {
+                group.exclude_filter.clone_from(&owned);
+            }
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn with_mode(mut self, mode: ProfileMode) -> Self {
         self.set_mode(mode);
@@ -191,6 +214,7 @@ impl Profile {
         groups.push(PolicyGroup {
             name: global_exit_name.clone(),
             icon: None,
+            exclude_filter: None,
             kind: PolicyGroupKind::Select {
                 proxies: direct_refs,
                 use_providers: provider_names,
@@ -245,6 +269,7 @@ impl Profile {
             groups: vec![PolicyGroup {
                 name: preview_name.clone(),
                 icon: None,
+                exclude_filter: None,
                 kind: PolicyGroupKind::Select {
                     proxies: Vec::new(),
                     use_providers: vec![provider_name],

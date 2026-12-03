@@ -156,6 +156,23 @@ where
         self.fetch_json(&endpoint)
     }
 
+    /// Fetches the current `now` target for every policy group exposed by `/proxies`.
+    ///
+    /// # Errors
+    /// Returns an error if the controller request fails or the payload cannot be decoded.
+    pub fn fetch_policy_group_targets(
+        &self,
+    ) -> Result<BTreeMap<String, Option<String>>, MihomoError> {
+        let proxies = self
+            .fetch_json::<ProxiesResponse>(PROXIES_ENDPOINT)?
+            .into_proxies();
+        Ok(proxies
+            .into_iter()
+            .filter(|proxy| !proxy.all.is_empty())
+            .map(|proxy| (proxy.name, proxy.current))
+            .collect())
+    }
+
     /// Selects a candidate node for a Mihomo selector-style policy group.
     ///
     /// # Errors
@@ -171,6 +188,17 @@ where
             &endpoint,
             &serde_json::json!({ "name": selected_name }),
         )?;
+        Ok(())
+    }
+
+    /// Clears a pinned `fixed` selection on an automatic Mihomo policy group (such as `URLTest`),
+    /// returning it to automatic selection while preserving its current baseline target.
+    ///
+    /// # Errors
+    /// Returns an error if the controller request fails.
+    pub fn clear_policy_group_fixed(&self, group_name: &str) -> Result<(), MihomoError> {
+        let endpoint = format!("/proxies/{}", percent_encode_component(group_name));
+        self.transport.delete(&self.config, &endpoint)?;
         Ok(())
     }
 

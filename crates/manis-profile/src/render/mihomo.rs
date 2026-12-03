@@ -193,6 +193,11 @@ fn group(group: &PolicyGroup) -> Value {
         value["proxies"] = json!(proxies.iter().map(policy_name).collect::<Vec<_>>());
     }
     optional(&mut value, "filter", filter.as_deref());
+    optional(
+        &mut value,
+        "exclude-filter",
+        group.exclude_filter.as_deref(),
+    );
     if !providers.is_empty() {
         value["use"] = json!(providers.iter().map(Name::as_str).collect::<Vec<_>>());
     }

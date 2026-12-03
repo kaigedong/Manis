@@ -8,6 +8,7 @@ pub(in crate::app) struct PolicyBenchmarkRun {
     pub(in crate::app) key: String,
     pub(in crate::app) generation: u64,
     pub(in crate::app) group_id: PolicyGroupId,
+    pub(in crate::app) group_name: String,
     pub(in crate::app) group_kind: manis_core::PolicyGroupKind,
     pub(in crate::app) total: usize,
     pub(in crate::app) tested_nodes: Vec<String>,

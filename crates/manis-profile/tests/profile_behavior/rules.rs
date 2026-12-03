@@ -251,6 +251,7 @@ fn renderer_escapes_double_quoted_yaml_scalars() {
         groups: vec![PolicyGroup {
             name: Name::parse("Proxy").expect("valid group"),
             icon: None,
+            exclude_filter: None,
             kind: PolicyGroupKind::Select {
                 proxies: vec![PolicyRef::Direct],
                 use_providers: vec![Name::parse("subscription").expect("valid provider")],
