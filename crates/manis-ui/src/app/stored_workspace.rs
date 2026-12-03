@@ -49,6 +49,7 @@ pub(super) struct StoredWorkspace {
     pub(super) exit_ips: BTreeMap<String, (Option<String>, u64)>,
     pub(super) routing_mode: RoutingMode,
     pub(super) custom_proxy_dns_entries: Vec<mihomo::StoredProxyDnsEntry>,
+    pub(super) tailscale_config: mihomo::StoredTailscaleConfig,
     pub(super) error: Option<SubscriptionStoreError>,
 }
 
@@ -81,6 +82,7 @@ impl StoredWorkspace {
         });
         let routing_mode = mihomo::load_routing_mode_in(directory);
         let custom_proxy_dns_entries = mihomo::load_custom_proxy_dns_entries_in(directory);
+        let tailscale_config = mihomo::load_tailscale_config_in(directory);
         let error = [
             subscriptions.is_err(),
             nodes.is_err(),
@@ -92,6 +94,7 @@ impl StoredWorkspace {
             node_selection_preferences.is_err(),
             routing_mode.is_err(),
             custom_proxy_dns_entries.is_err(),
+            tailscale_config.is_err(),
         ]
         .into_iter()
         .any(std::convert::identity)
@@ -114,6 +117,7 @@ impl StoredWorkspace {
             exit_ips: restored_cache.exit_ips,
             routing_mode: routing_mode.unwrap_or_default(),
             custom_proxy_dns_entries: custom_proxy_dns_entries.unwrap_or_default(),
+            tailscale_config: tailscale_config.unwrap_or_default(),
             error,
         }
     }
@@ -133,6 +137,7 @@ impl StoredWorkspace {
             exit_ips: BTreeMap::new(),
             routing_mode: RoutingMode::Rule,
             custom_proxy_dns_entries: Vec::new(),
+            tailscale_config: mihomo::StoredTailscaleConfig::default(),
             error: None,
         }
     }

@@ -18,6 +18,9 @@ private let maximumCoreLogBytes: off_t = 4 * 1024 * 1024
 private let maximumCoreBytes = 128 * 1024 * 1024
 private let maximumSingleNodeSourceBytes: off_t = 64 * 1024
 private let maximumSingleNodeSources = 512
+private let maximumTailscaleStateBytes: off_t = 4 * 1024 * 1024
+private let tailscaleStateDirectoryName = "tailscale"
+private let tailscaleStateFileName = "tailscaled.state"
 private let coreLogName = "manis-privileged-core.log"
 private let optionalGeodataNames = ["geoip.metadb", "geoip.dat", "geosite.dat", "GeoLite2-ASN.mmdb"]
 
@@ -84,6 +87,10 @@ final class HelperService: NSObject, ManisPrivilegedHelperProtocol {
         withReply reply: @escaping (String, Int32) -> Void
     ) {
         core.stageCore(contents: contents, sha256: sha256, owner: clientUserIdentifier, withReply: reply)
+    }
+
+    func clearTailscaleState(withReply reply: @escaping (String, Int32) -> Void) {
+        core.clearTailscaleState(owner: clientUserIdentifier, withReply: reply)
     }
 }
 
@@ -261,6 +268,22 @@ final class HelperCore {
                 reply("staged \(actualDigest)", 0)
             } catch {
                 appendLog("core staging failed: \(error)")
+                reply("error \(error)", 1)
+            }
+        }
+    }
+
+    func clearTailscaleState(owner: uid_t, withReply reply: @escaping (String, Int32) -> Void) {
+        lock.withLock {
+            do {
+                let root = "/Library/Application Support/Manis/runtime/\(owner)/mihomo"
+                let destination = URL(fileURLWithPath: root)
+                    .appendingPathComponent(tailscaleStateDirectoryName)
+                try removeStagedTailscaleState(destination)
+                appendLog("cleared staged tailscale state for uid \(owner)")
+                reply("cleared", 0)
+            } catch {
+                appendLog("clear tailscale state failed: \(error)")
                 reply("error \(error)", 1)
             }
         }
@@ -518,6 +541,11 @@ private func stageRuntime(_ request: LaunchRequest, owner: uid_t) throws -> Stag
         destinationDirectory: root,
         owner: owner
     )
+    try seedOptionalTailscaleState(
+        sourceDirectory: request.dataDir,
+        destinationDirectory: root,
+        owner: owner
+    )
     return StagedRuntime(
         dataDir: root,
         config: config.path,
@@ -618,6 +646,96 @@ private func removeStagedSingleNodeSources(_ destination: URL) throws {
     }
     guard metadata.st_mode & S_IFMT == S_IFDIR, metadata.st_uid == 0 else {
         throw HelperError.invalidRuntime("staged single-node runtime path is unsafe")
+    }
+    try rejectSymlink(destination.path)
+    try FileManager.default.removeItem(at: destination)
+}
+
+private func seedOptionalTailscaleState(
+    sourceDirectory: String,
+    destinationDirectory: String,
+    owner: uid_t
+) throws {
+    let destinationDir = URL(fileURLWithPath: destinationDirectory)
+        .appendingPathComponent(tailscaleStateDirectoryName)
+    let destinationState = destinationDir.appendingPathComponent(tailscaleStateFileName)
+    var existingMetadata = stat()
+    if lstat(destinationState.path, &existingMetadata) == 0 {
+        try rejectSymlink(destinationDir.path)
+        try rejectSymlink(destinationState.path)
+        return
+    }
+    guard errno == ENOENT else {
+        throw HelperError.invalidRuntime("could not inspect staged Tailscale state")
+    }
+
+    let sourceDir = URL(fileURLWithPath: sourceDirectory)
+        .appendingPathComponent(tailscaleStateDirectoryName)
+    var sourceDirMetadata = stat()
+    if lstat(sourceDir.path, &sourceDirMetadata) != 0 {
+        guard errno == ENOENT else {
+            throw HelperError.invalidRuntime("could not inspect user Tailscale state directory")
+        }
+        return
+    }
+    try requireDirectory(sourceDir.path, owner: owner)
+
+    let sourceState = sourceDir.appendingPathComponent(tailscaleStateFileName)
+    let descriptor = open(sourceState.path, O_RDONLY | O_NOFOLLOW)
+    if descriptor < 0 && errno == ENOENT {
+        return
+    }
+    guard descriptor >= 0 else {
+        throw HelperError.invalidRuntime("could not open user Tailscale state safely")
+    }
+    defer { close(descriptor) }
+
+    var metadata = stat()
+    guard fstat(descriptor, &metadata) == 0,
+        metadata.st_uid == owner,
+        metadata.st_mode & S_IFMT == S_IFREG,
+        metadata.st_mode & 0o077 == 0,
+        metadata.st_size > 0,
+        metadata.st_size <= maximumTailscaleStateBytes
+    else {
+        throw HelperError.invalidRuntime("user Tailscale state ownership, mode, type, or size is unsafe")
+    }
+    let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+    let contents = try handle.readToEnd() ?? Data()
+    guard contents.count == metadata.st_size else {
+        throw HelperError.invalidRuntime("user Tailscale state changed while staging")
+    }
+
+    if FileManager.default.fileExists(atPath: destinationDir.path) {
+        try requireDirectory(destinationDir.path, owner: 0)
+    } else {
+        try FileManager.default.createDirectory(
+            at: destinationDir,
+            withIntermediateDirectories: false,
+            attributes: [
+                .ownerAccountID: 0,
+                .groupOwnerAccountID: 0,
+                .posixPermissions: 0o700,
+            ]
+        )
+    }
+    try contents.write(to: destinationState, options: .atomic)
+    try FileManager.default.setAttributes(
+        [.ownerAccountID: 0, .groupOwnerAccountID: 0, .posixPermissions: 0o600],
+        ofItemAtPath: destinationState.path
+    )
+}
+
+private func removeStagedTailscaleState(_ destination: URL) throws {
+    var metadata = stat()
+    if lstat(destination.path, &metadata) != 0 {
+        guard errno == ENOENT else {
+            throw HelperError.invalidRuntime("could not inspect staged Tailscale state")
+        }
+        return
+    }
+    guard metadata.st_mode & S_IFMT == S_IFDIR, metadata.st_uid == 0 else {
+        throw HelperError.invalidRuntime("staged Tailscale state path is unsafe")
     }
     try rejectSymlink(destination.path)
     try FileManager.default.removeItem(at: destination)

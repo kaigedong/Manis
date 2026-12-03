@@ -9,8 +9,8 @@ use super::explain::{ExplainContext, explain_route, format_manual_rule_match};
 use super::protocol::{
     ConfigSummaryData, ControlRequest, ControlResponse, LocalRuleGroupData, ManualRuleData,
     PoliciesData, PolicyCandidateData, PolicyGroupData, ProxyDnsEntryData, RedactedSingleNodeData,
-    RedactedSubscriptionData, RemoteRuleSourceData, ResponseSource, RulesData, SelectPolicyData,
-    SetRoutingModeData, StatusData, TrafficParams, ValidateConfigData,
+    RedactedSubscriptionData, RedactedTailscaleData, RemoteRuleSourceData, ResponseSource,
+    RulesData, SelectPolicyData, SetRoutingModeData, StatusData, TrafficParams, ValidateConfigData,
 };
 use super::traffic::build_traffic_data;
 
@@ -305,11 +305,13 @@ fn offline_explain(store_dir: &Path, params: &super::protocol::ExplainParams) ->
     for (group, target) in selections.iter_policy_targets() {
         policy_exits.insert(group.to_owned(), target.to_owned());
     }
+    let tailscale = mihomo::load_tailscale_config_in(store_dir).unwrap_or_default();
     let ctx = ExplainContext {
         routing_mode,
         global_target: selections
             .global()
             .map(|identity| identity.node_name.as_str()),
+        tailscale: Some(&tailscale),
         group_order: &order,
         manual_rules: &manual_rules,
         local_groups: &local_groups,
@@ -415,6 +417,7 @@ fn offline_config_summary(store_dir: &Path) -> ControlResponse {
         .collect::<Vec<_>>();
     let single_nodes = mihomo::load_single_node_sources_in(store_dir).unwrap_or_default();
     let custom_doh = mihomo::load_custom_proxy_dns_entries_in(store_dir).unwrap_or_default();
+    let tailscale = mihomo::load_tailscale_config_in(store_dir).unwrap_or_default();
     let policy_groups = mihomo::load_managed_policy_groups_in(store_dir).unwrap_or_default();
     let manual_rules = manual_rule::load_manual_rules_in(store_dir).unwrap_or_default();
     let local_groups = mihomo::load_local_routing_rule_groups_in(store_dir).unwrap_or_default();
@@ -427,6 +430,7 @@ fn offline_config_summary(store_dir: &Path) -> ControlResponse {
             subscriptions,
             &single_nodes,
             &custom_doh,
+            &tailscale,
             &policy_groups,
             manual_rules.len(),
             local_groups.len(),
@@ -441,11 +445,19 @@ pub(crate) fn build_config_summary(
     subscriptions: Vec<RedactedSubscriptionData>,
     single_nodes: &[mihomo::StoredSingleNode],
     custom_doh: &[mihomo::StoredProxyDnsEntry],
+    tailscale: &mihomo::StoredTailscaleConfig,
     policy_groups: &[ManagedPolicyGroup],
     manual_rule_count: usize,
     local_rule_group_count: usize,
     remote_rule_source_count: usize,
 ) -> ConfigSummaryData {
+    let tailscale_summary = (!tailscale.is_empty_default()).then(|| RedactedTailscaleData {
+        enabled: tailscale.enabled,
+        hostname: tailscale.effective_hostname(),
+        has_auth_key: tailscale.auth_key.is_some(),
+        subnet_cidrs: tailscale.subnet_cidrs.clone(),
+        exit_node: tailscale.exit_node.clone(),
+    });
     ConfigSummaryData {
         redacted: true,
         routing_mode: routing_mode.wire_value().to_owned(),
@@ -464,6 +476,7 @@ pub(crate) fn build_config_summary(
                 enabled: entry.enabled,
             })
             .collect(),
+        tailscale: tailscale_summary,
         policy_groups: policy_groups.iter().map(|g| g.name.clone()).collect(),
         manual_rule_count,
         local_rule_group_count,

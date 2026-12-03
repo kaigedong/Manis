@@ -342,6 +342,7 @@ impl ManisApp {
         let mut ctx = ExplainContext {
             routing_mode: self.routing_mode,
             global_target: self.global_target(),
+            tailscale: Some(&self.tailscale_config),
             group_order: &order,
             manual_rules: &self.manual_rules,
             local_groups: &self.local_rule_groups,
@@ -558,6 +559,7 @@ impl ManisApp {
                 subscriptions,
                 &self.saved_single_nodes,
                 &self.custom_proxy_dns_entries,
+                &self.tailscale_config,
                 &self.managed_policies.groups,
                 self.manual_rules.len(),
                 self.local_rule_groups.len(),

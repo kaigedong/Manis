@@ -34,6 +34,10 @@ impl ManisApp {
         if self.live_runtime.is_some() {
             self.poll_live_runtime(generation, cx);
         }
+        if self.tailscale_config.enabled {
+            self.tailscale_status.reset_for_config(true);
+            self.schedule_tailscale_status_probe(cx);
+        }
         self.retry_incomplete_policy_catalog(
             generation,
             endpoint.to_owned(),
@@ -108,6 +112,35 @@ impl ManisApp {
         .detach();
     }
 
+    fn ingest_live_kernel_logs(
+        &mut self,
+        logs: Vec<mihomo::KernelLogEntry>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut changed = self.primary_workspace == manis_core::PrimaryWorkspace::Logs;
+        let mut probe_tailscale = false;
+        for entry in logs {
+            if self.tailscale_config.enabled
+                && self.tailscale_status.observe_kernel_log(&entry.payload)
+            {
+                changed = true;
+                if self.tailscale_status.phase == mihomo::TailscaleConnectionPhase::Connected
+                    && self.tailscale_status.tailscale_ip.is_none()
+                {
+                    probe_tailscale = true;
+                }
+            }
+            if self.kernel_logs.len() == 500 {
+                self.kernel_logs.pop_front();
+            }
+            self.kernel_logs.push_back(entry);
+        }
+        if probe_tailscale {
+            self.schedule_tailscale_status_probe(cx);
+        }
+        changed
+    }
+
     pub(in crate::app) fn poll_live_runtime(&mut self, generation: u64, cx: &mut Context<Self>) {
         if generation != self.live_generation {
             return;
@@ -125,16 +158,8 @@ impl ManisApp {
         let update = session.drain();
         let mut changed = self.live_status != update.status;
         self.live_status = update.status;
-        if !update.logs.is_empty() {
-            if self.primary_workspace == manis_core::PrimaryWorkspace::Logs {
-                changed = true;
-            }
-            for entry in update.logs {
-                if self.kernel_logs.len() == 500 {
-                    self.kernel_logs.pop_front();
-                }
-                self.kernel_logs.push_back(entry);
-            }
+        if !update.logs.is_empty() && self.ingest_live_kernel_logs(update.logs, cx) {
+            changed = true;
         }
         if let Some(memory) = update.memory {
             let next = crate::memory::MemorySnapshot {

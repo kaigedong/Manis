@@ -90,6 +90,7 @@ fun NodesWorkspace(
     val config = Workspace.config.value
     var delays by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var addingGroup by remember { mutableStateOf(false) }
+    var editingGroup by remember { mutableStateOf<GroupEntry?>(null) }
     var deleting by remember { mutableStateOf<GroupEntry?>(null) }
     // The sources open on arrival, so the page is a node list and not a wall of collapsed rows.
     // Groups stay closed: their rows already name the current pick.
@@ -133,6 +134,28 @@ fun NodesWorkspace(
         (groups.map { it.name } + config.groups.map { it.name }).distinct()
     }
     val exitDelay = activeNode?.let { delays[it] ?: snapshot?.nodes?.get(it)?.delay }
+
+    fun probeExitIp(manual: Boolean = false) {
+        if (!connected || RuntimeState.probingExitIp) return
+        RuntimeState.probingExitIp = true
+        scope.launch {
+            runCatching { ControllerApi.probeExitIp(config.mixedPort) }
+                .onSuccess { info ->
+                    RuntimeState.exitIp = info
+                    if (manual) onMessage(tr("出口 IP：${info.label}", "Exit IP: ${info.label}"))
+                }
+                .onFailure { err ->
+                    if (manual) onMessage(tr("出口 IP 探测失败：${err.message}", "Exit IP probe failed: ${err.message}"))
+                }
+            RuntimeState.probingExitIp = false
+        }
+    }
+
+    LaunchedEffect(connected, activeNode) {
+        if (connected && activeNode != null && RuntimeState.exitIp == null) {
+            probeExitIp(manual = false)
+        }
+    }
 
     fun savedMembers(group: GroupEntry?): List<String> {
         if (group == null) return emptyList()
@@ -247,23 +270,28 @@ fun NodesWorkspace(
                     unreachable = RuntimeState.unreachable,
                     onToggle = onToggleConnection,
                     onModeSelect = onModeSelect,
+                    onProbeExitIp = { probeExitIp(manual = true) },
                     modifier = Modifier.onSizeChanged { heroHeight = it.height },
                 )
                 // Groups first: they decide which node carries the traffic, and the sources below
                 // are the pool they choose from.
-                ManisSectionBar("策略组") {}
+                ManisSectionBar(tr("策略组", "Policy Groups")) {
+                    ManisSectionAction(tr("+ 新建", "+ New")) { addingGroup = true }
+                }
                 if (groups.isEmpty() && config.groups.isEmpty()) {
                     ManisCard {
-                        Text("还没有策略组", style = ManisType.label, color = colors.textPrimary)
-                        ManisMeta("没有策略组时，直接选下面的节点；建组后可以在组内切换。")
-                        ManisButton("添加策略组", primary = true, onClick = { addingGroup = true })
+                        Text(tr("还没有策略组", "No policy groups yet"), style = ManisType.label, color = colors.textPrimary)
+                        ManisMeta(tr("没有策略组时，直接选下面的节点；建组后可以在组内切换。", "Pick a node below directly, or create policy groups to route different rules."))
+                        ManisButton(tr("添加策略组", "Add Policy Group"), primary = true, onClick = { addingGroup = true })
                     }
                 }
                 for (name in groupNames) {
                     val runtime = groups.firstOrNull { it.name == name }
                     val saved = config.groups.firstOrNull { it.name == name }
+                    val iconBadge = saved?.let { policyIconBadge(it.icon) }.orEmpty()
+                    val baseTitle = displayProxyName(name) ?: name
                     PolicyGroupCard(
-                        title = displayProxyName(name) ?: name,
+                        title = if (iconBadge.isNotEmpty()) "$iconBadge $baseTitle" else baseTitle,
                         strategy = runtime?.type ?: saved?.strategy ?: "select",
                         current = runtime?.now,
                         members = runtime?.all ?: savedMembers(saved),
@@ -273,15 +301,16 @@ fun NodesWorkspace(
                         onToggle = { expandedGroups = toggle(expandedGroups, name) },
                         onTest = { testGroup(name) },
                         onSelect = { node -> select(name, node) },
+                        onEdit = saved?.let { entry -> { editingGroup = entry } },
                         onDelete = saved?.let { entry -> { deleting = entry } },
                     )
                 }
-                ManisSectionBar("订阅节点") {}
+                ManisSectionBar(tr("订阅节点", "Subscriptions & Nodes")) {}
                 if (subscriptions.isEmpty() && config.nodes.isEmpty()) {
                     ManisCard {
-                        Text("还没有订阅或手动节点", style = ManisType.label, color = colors.textPrimary)
-                        ManisMeta("订阅和手动节点都在设置里管理。")
-                        ManisButton("打开设置", primary = true, onClick = openSources)
+                        Text(tr("还没有订阅或手动节点", "No subscriptions or nodes yet"), style = ManisType.label, color = colors.textPrimary)
+                        ManisMeta(tr("订阅和手动节点都在设置里管理。", "Manage subscriptions and manual nodes in Settings."))
+                        ManisButton(tr("打开设置", "Open Settings"), primary = true, onClick = openSources)
                     }
                 }
                 subscriptions.forEachIndexed { index, subscription ->
@@ -289,15 +318,16 @@ fun NodesWorkspace(
                     val nodes = cachedNodes[subscription.url].orEmpty()
                     val expanded = key in expandedSources
                     SourceCard(
-                        title = subscription.name.ifBlank { "订阅 ${index + 1}" },
-                        meta = "${nodes.size} 节点 · " +
+                        title = subscription.name.ifBlank { tr("订阅 ${index + 1}", "Subscription ${index + 1}") },
+                        meta = "${nodes.size} ${tr("节点", "nodes")} · " +
                             "${if (subscription.url.startsWith("https")) "HTTPS" else "HTTP"} · " +
                             sourceHost(subscription.url),
                         expanded = expanded,
                         onToggle = { expandedSources = toggle(expandedSources, key) },
                     ) {
+                        SubscriptionQuotaStrip(entry = subscription)
                         if (nodes.isEmpty()) {
-                            ManisMeta("还没有缓存节点，在「设置」里刷新订阅。")
+                            ManisMeta(tr("还没有缓存节点，在「设置」里刷新订阅。", "No cached nodes yet; refresh subscription in Settings."))
                         } else {
                             for ((position, node) in nodes.withIndex()) {
                                 NodeRow(
@@ -387,14 +417,30 @@ fun NodesWorkspace(
         }
     }
 
-    if (addingGroup) {
+    if (addingGroup || editingGroup != null) {
+        val currentEdit = editingGroup
         GroupEditorDialog(
             config = config,
-            onDismiss = { addingGroup = false },
-            onSave = { group ->
-                Workspace.update { current -> current.copy(groups = current.groups + group) }
+            initial = currentEdit,
+            onDismiss = {
                 addingGroup = false
-                onMessage("已添加策略组 ${group.name}")
+                editingGroup = null
+            },
+            onSave = { group ->
+                Workspace.update { current ->
+                    val nextGroups = if (currentEdit != null) {
+                        current.groups.map { if (it.name == currentEdit.name) group else it }
+                    } else {
+                        current.groups + group
+                    }
+                    current.copy(groups = nextGroups)
+                }
+                addingGroup = false
+                editingGroup = null
+                onMessage(
+                    if (currentEdit != null) tr("策略组 ${group.name} 已更新，点「应用」生效", "Policy group ${group.name} updated")
+                    else tr("已添加策略组 ${group.name}", "Added policy group ${group.name}"),
+                )
             },
         )
     }
@@ -413,6 +459,7 @@ private fun HeroCockpit(
     unreachable: Boolean,
     onToggle: () -> Unit,
     onModeSelect: (String) -> Unit,
+    onProbeExitIp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalManisColors.current
@@ -471,7 +518,9 @@ private fun HeroCockpit(
             }
             PowerPill(connected = connected, onToggle = onToggle)
         }
-        if (connected) TelemetryStrip()
+        if (connected) {
+            TelemetryStrip(onProbeExitIp = onProbeExitIp)
+        }
         RouteModeControl(mode = mode, onSelect = onModeSelect)
     }
 }
@@ -534,33 +583,65 @@ private fun PowerPill(connected: Boolean, onToggle: () -> Unit, compact: Boolean
     }
 }
 
-/** The session line under the hero's state: what has moved, and over how many connections. */
+/** The session line under the hero's state: traffic, connection count, and tappable Exit IP probe. */
 @Composable
-private fun TelemetryStrip() {
+private fun TelemetryStrip(onProbeExitIp: () -> Unit) {
     val colors = LocalManisColors.current
-    Row(
+    val exitIp = RuntimeState.exitIp
+    val probing = RuntimeState.probingExitIp
+    Column(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(ManisDimens.radiusControl))
             .background(colors.surfaceLow)
             .padding(horizontal = ManisDimens.spaceMd, vertical = ManisDimens.spaceSm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            "↓ ${formatTraffic(RuntimeState.downloadTotal)} · " +
-                "↑ ${formatTraffic(RuntimeState.uploadTotal)}",
-            style = ManisType.data,
-            color = colors.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            "${RuntimeState.connectionCount} 活动连接",
-            style = ManisType.data,
-            color = colors.textSecondary,
-            maxLines = 1,
-        )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                "↓ ${formatTraffic(RuntimeState.downloadTotal)} · " +
+                    "↑ ${formatTraffic(RuntimeState.uploadTotal)}",
+                style = ManisType.data,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                tr("${RuntimeState.connectionCount} 活动连接", "${RuntimeState.connectionCount} active"),
+                style = ManisType.data,
+                color = colors.textSecondary,
+                maxLines = 1,
+            )
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(ManisDimens.radiusBadge))
+                .clickable(enabled = !probing, onClick = onProbeExitIp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                when {
+                    probing -> tr("出口 IP：探测中…", "Exit IP: probing…")
+                    exitIp != null -> tr("出口 IP：${exitIp.label}", "Exit IP: ${exitIp.label}")
+                    else -> tr("出口 IP：点击探测", "Exit IP: tap to probe")
+                },
+                style = ManisType.data.copy(fontSize = 11.5.sp),
+                color = if (exitIp != null) colors.actionPrimary else colors.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (probing) "…" else tr("刷新", "Refresh"),
+                style = ManisType.metadata,
+                color = colors.textTertiary,
+            )
+        }
     }
 }
 
@@ -704,6 +785,7 @@ private fun PolicyGroupCard(
     onToggle: () -> Unit,
     onTest: () -> Unit,
     onSelect: (String) -> Unit,
+    onEdit: (() -> Unit)?,
     onDelete: (() -> Unit)?,
 ) {
     val colors = LocalManisColors.current
@@ -797,13 +879,19 @@ private fun PolicyGroupCard(
                     onSelect = { onSelect(node) },
                 )
             }
-            if (onDelete != null) {
+            if (onEdit != null || onDelete != null) {
                 ManisDivider()
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = ManisDimens.spaceXs),
                     horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ManisTextAction("删除策略组", tone = colors.statusError, onClick = onDelete)
+                    if (onEdit != null) {
+                        ManisTextAction(tr("编辑策略组", "Edit Group"), onClick = onEdit)
+                    }
+                    if (onDelete != null) {
+                        ManisTextAction(tr("删除策略组", "Delete Group"), tone = colors.statusError, onClick = onDelete)
+                    }
                 }
             }
         }

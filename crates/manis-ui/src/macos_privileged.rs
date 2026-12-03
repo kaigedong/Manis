@@ -13,7 +13,7 @@ use crate::diagnostics::{LogLevel, record_event};
 mod reclaim;
 
 const HELPER_CONTROL_NAME: &str = "manis-helperctl";
-const HELPER_PROTOCOL_VERSION: &str = "v9";
+const HELPER_PROTOCOL_VERSION: &str = "v10";
 const HELPER_REGISTRATION_ATTEMPTS: usize = 2;
 const LOCAL_INSTALLER_FAILURE_EXIT: i32 = 2;
 const HELPER_READY_ATTEMPTS: usize = 6;
@@ -144,6 +144,25 @@ impl MacosPrivilegedProcessSpawner {
             return Ok(false);
         }
         stage_managed_core(&control, ManagedCoreStage::ExplicitUpdate)?;
+        Ok(true)
+    }
+
+    /// Clears persisted root-owned Tailscale device state when the current privileged helper is
+    /// available so resetting device identity works cleanly across TUN and non-TUN modes.
+    pub(crate) fn clear_tailscale_state_if_available() -> io::Result<bool> {
+        let control = match helper_control_path() {
+            Ok(control) => control,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let status = run_control(&control, [OsStr::new("status")])?;
+        if !status.status.success() || !is_current_status(&status.stdout) {
+            return Ok(false);
+        }
+        let cleared = run_control(&control, [OsStr::new("clear-tailscale-state")])?;
+        if !cleared.status.success() {
+            return Err(control_error("clear privileged Tailscale state", &cleared));
+        }
         Ok(true)
     }
 
@@ -589,14 +608,16 @@ mod tests {
         assert!(!is_current_status(b"running 42 v7\n"));
         assert!(!is_current_status(b"stopped v8 not-started\n"));
         assert!(!is_current_status(b"running 42 v8\n"));
-        assert!(is_current_status(b"stopped v9 not-started\n"));
-        assert!(is_current_status(b"running 42 v9\n"));
+        assert!(!is_current_status(b"stopped v9 not-started\n"));
+        assert!(!is_current_status(b"running 42 v9\n"));
+        assert!(is_current_status(b"stopped v10 not-started\n"));
+        assert!(is_current_status(b"running 42 v10\n"));
         assert_eq!(
-            parse_helper_status(b"running 42 v9\n").unwrap(),
+            parse_helper_status(b"running 42 v10\n").unwrap(),
             HelperStatus::Running { pid: 42 }
         );
         assert_eq!(
-            parse_helper_status(b"stopped v9 unexpected-signal-9\n").unwrap(),
+            parse_helper_status(b"stopped v10 unexpected-signal-9\n").unwrap(),
             HelperStatus::Stopped {
                 reason: "unexpected-signal-9".to_owned()
             }

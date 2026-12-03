@@ -29,6 +29,16 @@ impl ControllerRuntime {
         }
     }
 
+    pub(crate) fn managed_data_dir(&self) -> Option<&Path> {
+        match self {
+            Self::Managed {
+                generated_profile: Some(spec),
+                ..
+            } => Some(spec.data_dir.as_path()),
+            _ => None,
+        }
+    }
+
     fn controller_secret(&self) -> Option<&str> {
         match self {
             Self::Managed {

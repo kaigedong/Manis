@@ -43,6 +43,7 @@ mod routing_order;
 mod runtime;
 mod runtime_build;
 mod store_snapshot;
+mod tailscale_runtime;
 mod workspace;
 
 #[cfg(all(test, unix))]
@@ -74,6 +75,10 @@ pub(crate) use routing_order::{
     save_routing_rule_group_order_in,
 };
 pub(crate) use store_snapshot::SourceStoreTransaction;
+pub(crate) use tailscale_runtime::{
+    TailscaleConnectionPhase, TailscaleRuntimeStatus, probe_tailscale_ip,
+    reset_tailscale_device_state,
+};
 pub(crate) use workspace::*;
 use workspace::{
     apply_qx_rule_sources, decode_hex, next_stored_source_id, profile_mode, valid_stored_id,

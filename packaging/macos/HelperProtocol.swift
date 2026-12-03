@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-let manisHelperProtocolVersion = "v9"
+let manisHelperProtocolVersion = "v10"
 
 func validateMihomoStop(
     childOwner: uid_t?,
@@ -39,4 +39,5 @@ protocol ManisPrivilegedHelperProtocol {
         sha256: String,
         withReply reply: @escaping (String, Int32) -> Void
     )
+    func clearTailscaleState(withReply reply: @escaping (String, Int32) -> Void)
 }

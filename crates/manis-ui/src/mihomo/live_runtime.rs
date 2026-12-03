@@ -336,19 +336,30 @@ pub(super) fn sanitize_kernel_log(value: &str) -> String {
     let mut remainder = bounded.as_str();
     while !remainder.is_empty() {
         let lowercase = remainder.to_ascii_lowercase();
-        let next_secret = ["https://", "http://", "vless://"]
-            .into_iter()
-            .filter_map(|prefix| lowercase.find(prefix).map(|index| (index, prefix.len())))
-            .min_by_key(|(index, _prefix)| *index);
-        let Some((index, prefix_len)) = next_secret else {
+        let next_secret = [
+            ("https://", "<redacted-url>"),
+            ("http://", "<redacted-url>"),
+            ("vless://", "<redacted-url>"),
+            ("tskey-", "<redacted-key>"),
+        ]
+        .into_iter()
+        .filter_map(|(prefix, replacement)| {
+            lowercase
+                .find(prefix)
+                .map(|index| (index, prefix.len(), replacement))
+        })
+        .min_by_key(|(index, _prefix, _replacement)| *index);
+        let Some((index, prefix_len, replacement)) = next_secret else {
             output.push_str(remainder);
             break;
         };
         output.push_str(&remainder[..index]);
-        output.push_str("<redacted-url>");
+        output.push_str(replacement);
         let secret = &remainder[index + prefix_len..];
         let end = secret
-            .find(|character: char| character.is_whitespace() || matches!(character, '"' | '\''))
+            .find(|character: char| {
+                character.is_whitespace() || matches!(character, '"' | '\'' | ',' | ')' | ']')
+            })
             .unwrap_or(secret.len());
         remainder = &secret[end..];
     }

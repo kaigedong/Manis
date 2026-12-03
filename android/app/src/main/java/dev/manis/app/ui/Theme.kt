@@ -2,6 +2,8 @@ package dev.manis.app.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -45,6 +47,7 @@ data class ManisColors(
     val actionPrimaryActive: Color,
     val actionOnPrimary: Color,
     val actionSoft: Color,
+    val textSelection: Color,
     val buttonBg: Color,
     val buttonHover: Color,
     val buttonActive: Color,
@@ -84,6 +87,7 @@ private val LightManisColors = ManisColors(
     actionPrimaryActive = Color(0xFF1732BD),
     actionOnPrimary = Color(0xFFFFFFFF),
     actionSoft = Color(0xFFEEF2FF),
+    textSelection = Color(0x5C2B4EFF),
     buttonBg = Color(0xFFECEAE4),
     buttonHover = Color(0xFFE2DFD7),
     buttonActive = Color(0xFFD7D3C9),
@@ -123,6 +127,7 @@ private val DarkManisColors = ManisColors(
     actionPrimaryActive = Color(0xFFA1B5FF),
     actionOnPrimary = Color(0xFF0A0D18),
     actionSoft = Color(0xFF1B2342),
+    textSelection = Color(0x7A6B8AFF),
     buttonBg = Color(0xFF26262E),
     buttonHover = Color(0xFF31313B),
     buttonActive = Color(0xFF3D3D4A),
@@ -299,13 +304,18 @@ private val ManisTypography = Typography(
     labelSmall = ManisType.metadata,
 )
 
-/** The user's explicit theme choice; null follows the system. */
+/** The user's explicit theme and language choices; null/system follows the OS. */
 object UiPrefs {
     private const val STORE = "manis-ui"
     private const val DARK_KEY = "dark"
+    private const val LANG_KEY = "language"
     private var prefs: android.content.SharedPreferences? = null
 
     var dark = mutableStateOf<Boolean?>(null)
+        private set
+
+    /** `"system"`, `"zh"`, or `"en"`. */
+    var language = mutableStateOf("system")
         private set
 
     fun attach(context: android.content.Context) {
@@ -313,6 +323,7 @@ object UiPrefs {
         val store = context.getSharedPreferences(STORE, android.content.Context.MODE_PRIVATE)
         prefs = store
         dark.value = if (store.contains(DARK_KEY)) store.getBoolean(DARK_KEY, false) else null
+        language.value = normalizeLanguage(store.getString(LANG_KEY, "system"))
     }
 
     fun setDark(value: Boolean?) {
@@ -320,6 +331,18 @@ object UiPrefs {
         prefs?.edit()?.apply {
             if (value == null) remove(DARK_KEY) else putBoolean(DARK_KEY, value)
         }?.apply()
+    }
+
+    fun setLanguage(value: String) {
+        val normalized = normalizeLanguage(value)
+        language.value = normalized
+        prefs?.edit()?.putString(LANG_KEY, normalized)?.apply()
+    }
+
+    private fun normalizeLanguage(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "en", "en-us", "en-gb" -> "en"
+        "zh", "zh-hans", "zh-cn" -> "zh"
+        else -> "system"
     }
 }
 
@@ -330,12 +353,20 @@ fun ManisTheme(
     content: @Composable () -> Unit,
 ) {
     val colors = if (darkTheme) DarkManisColors else LightManisColors
+    val selectionColors = TextSelectionColors(
+        handleColor = colors.actionPrimary,
+        backgroundColor = colors.textSelection,
+    )
     CompositionLocalProvider(LocalManisColors provides colors) {
         MaterialTheme(
             colorScheme = colors.toScheme(darkTheme),
             typography = ManisTypography,
             shapes = ManisShapes,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(
+                LocalTextSelectionColors provides selectionColors,
+                content = content,
+            )
+        }
     }
 }

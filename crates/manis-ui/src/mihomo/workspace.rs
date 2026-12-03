@@ -28,7 +28,12 @@ mod imported_subscription;
 mod qx_rule_sources;
 mod single_node_sources;
 mod subscription_sources;
+mod tailscale;
 mod workspace_preferences;
+
+pub(crate) use tailscale::{
+    StoredTailscaleConfig, load_tailscale_config_in, save_tailscale_config_in,
+};
 
 mod local_routing_groups;
 pub(crate) use local_routing_groups::{

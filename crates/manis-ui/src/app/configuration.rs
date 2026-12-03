@@ -3,12 +3,11 @@ use std::path::Path;
 #[cfg(feature = "snapshot-fixtures")]
 use super::AppUpdateState;
 #[cfg(feature = "snapshot-fixtures")]
-use gpui::Window;
-#[cfg(feature = "snapshot-fixtures")]
 use gpui_component::WindowExt as _;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, KeyDownEvent, ParentElement, Styled, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, KeyDownEvent, ParentElement, Styled, Window, div, prelude::*,
+    px,
 };
 use manis_core::WindowSizeClass;
 
@@ -42,7 +41,7 @@ pub(in crate::app) use source_mutations::{
 };
 mod transfer;
 
-pub(super) use settings::{ProxyDnsEditorState, SettingsDisclosureState};
+pub(super) use settings::{ProxyDnsEditorState, SettingsDisclosureState, TailscaleEditorState};
 pub(super) use transfer::ConfigurationTransfer;
 
 const MAX_MANUAL_RULE_INPUT_BYTES: usize = 1_024;
@@ -546,9 +545,10 @@ fn configuration_section_label(section: ConfigurationSection, language: Language
 
 impl ManisApp {
     pub(super) fn configuration_workspace(
-        &self,
+        &mut self,
         theme: Theme,
         size_class: WindowSizeClass,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let compact = size_class == WindowSizeClass::Compact;
@@ -569,6 +569,7 @@ impl ManisApp {
                 .gap(px(20.0))
                 .child(self.kernel_panel(theme, compact, cx))
                 .child(self.proxy_dns_panel(theme, compact, cx))
+                .child(self.tailscale_panel(theme, compact, window, cx))
                 .into_any_element(),
             self.source_panel(theme, compact, cx).into_any_element(),
             self.rule_source_manager(rule_busy, theme, compact, cx)

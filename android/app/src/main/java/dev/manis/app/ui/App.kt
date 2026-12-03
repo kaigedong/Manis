@@ -25,10 +25,17 @@ import androidx.compose.ui.platform.LocalContext
 import dev.manis.app.ManisVpnService
 import dev.manis.app.core.ControllerApi
 import dev.manis.app.core.CoreController
+import dev.manis.app.core.ExitIpInfo
 import dev.manis.app.core.Snapshot
+import dev.manis.app.data.RemoteRuleCache
+import dev.manis.app.data.SubscriptionCache
+import dev.manis.app.data.TrafficStore
 import dev.manis.app.data.Workspace
+import dev.manis.app.data.refreshIntervalSeconds
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun formatTraffic(bytes: Long): String = when {
     bytes >= 1024L * 1024L * 1024L -> "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
@@ -39,9 +46,9 @@ internal fun formatTraffic(bytes: Long): String = when {
 
 /** The word for a routing mode, shared by the connection page and the toast it reports with. */
 internal fun routeModeLabel(mode: String): String = when (mode) {
-    "global" -> "全局"
-    "direct" -> "直连"
-    else -> "规则"
+    "global" -> tr("全局", "Global")
+    "direct" -> tr("直连", "Direct")
+    else -> tr("规则", "Rule")
 }
 
 /** Runtime state polled from the service and the controller. */
@@ -58,6 +65,8 @@ object RuntimeState {
     var connectionCount by mutableStateOf(0)
     var unreachable by mutableStateOf(false)
     var networkEpoch by mutableStateOf(0)
+    var exitIp by mutableStateOf<ExitIpInfo?>(null)
+    var probingExitIp by mutableStateOf(false)
 }
 
 @Composable
@@ -122,6 +131,9 @@ fun ManisApp() {
                 RuntimeState.downloadTotal = 0
                 RuntimeState.uploadTotal = 0
                 RuntimeState.connectionCount = 0
+                RuntimeState.exitIp = null
+                RuntimeState.probingExitIp = false
+                TrafficStore.resetSession()
                 autoFixDone = false
             }
             if (RuntimeState.active && ticks % 2 == 0) {
@@ -129,6 +141,37 @@ fun ManisApp() {
                     RuntimeState.downloadTotal = traffic.downloadTotal
                     RuntimeState.uploadTotal = traffic.uploadTotal
                     RuntimeState.connectionCount = traffic.connections.size
+                    TrafficStore.record(traffic)
+                }
+            }
+            // Background auto-refresh scheduler for subscriptions and remote rule sources (~every 60s).
+            if (ticks % 40 == 1) {
+                scope.launch {
+                    val nowSecs = System.currentTimeMillis() / 1_000L
+                    val current = Workspace.config.value
+                    val dueSubs = current.subscriptions.any { sub ->
+                        val interval = refreshIntervalSeconds(sub.refreshInterval) ?: return@any false
+                        sub.enabled && (sub.updatedAtEpochSecs == null || nowSecs - sub.updatedAtEpochSecs >= interval)
+                    }
+                    val dueRemotes = current.remoteRuleSources.filter { src ->
+                        val interval = refreshIntervalSeconds(src.refreshInterval) ?: return@filter false
+                        src.enabled && (src.updatedAtEpochSecs == null || nowSecs - src.updatedAtEpochSecs >= interval)
+                    }
+                    if (dueSubs || dueRemotes.isNotEmpty()) {
+                        var updated = false
+                        withContext(Dispatchers.IO) {
+                            if (dueSubs) {
+                                val res = runCatching { SubscriptionCache.refresh(context, Workspace.config.value) }.getOrNull()
+                                if (res != null && res.downloaded > 0) updated = true
+                            }
+                            for (remote in dueRemotes) {
+                                if (RemoteRuleCache.refreshOne(context, remote).isSuccess) updated = true
+                            }
+                        }
+                        if (updated && RuntimeState.active) {
+                            applyWorkspace(context)
+                        }
+                    }
                 }
             }
             if (epoch != RuntimeState.networkEpoch) {
@@ -218,8 +261,11 @@ fun ManisApp() {
             stopVpn(context)
             return
         }
-        if (config.subscriptions.none { it.enabled } && config.nodes.none { it.enabled }) {
-            say("先在配置里添加订阅或节点")
+        if (config.subscriptions.none { it.enabled } &&
+            config.nodes.none { it.enabled } &&
+            !config.tailscale.enabled
+        ) {
+            say("先在配置里添加订阅、节点或启用 Tailscale")
             workspace = PrimaryWorkspace.Configuration
             return
         }

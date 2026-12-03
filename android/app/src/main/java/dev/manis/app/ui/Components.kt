@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -407,6 +409,8 @@ fun ManisTextField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String = "",
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    trailingIcon: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalManisColors.current
     OutlinedTextField(
@@ -414,6 +418,8 @@ fun ManisTextField(
         onValueChange = onValueChange,
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
+        visualTransformation = visualTransformation,
+        trailingIcon = trailingIcon,
         shape = RoundedCornerShape(ManisDimens.radiusControl),
         textStyle = ManisType.body,
         placeholder = {
@@ -425,6 +431,7 @@ fun ManisTextField(
             focusedBorderColor = colors.actionPrimary,
             unfocusedBorderColor = colors.outlineSubtle,
             cursorColor = colors.actionPrimary,
+            selectionColors = LocalTextSelectionColors.current,
             focusedTextColor = colors.textPrimary,
             unfocusedTextColor = colors.textPrimary,
         ),

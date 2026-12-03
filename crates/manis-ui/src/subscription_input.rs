@@ -20,6 +20,7 @@ pub(crate) struct TextInputSpec {
     element_id: SharedString,
     placeholder: SharedString,
     max_bytes: usize,
+    masked: bool,
     theme: Theme,
     dark: bool,
 }
@@ -36,9 +37,15 @@ impl TextInputSpec {
             element_id: element_id.into(),
             placeholder: placeholder.into(),
             max_bytes,
+            masked: false,
             theme,
             dark,
         }
+    }
+
+    pub(crate) const fn masked(mut self, masked: bool) -> Self {
+        self.masked = masked;
+        self
     }
 }
 
@@ -58,6 +65,7 @@ pub(crate) struct SubscriptionTextInput {
     pending_value: Option<SharedString>,
     pending_placeholder: Option<SharedString>,
     availability: InputAvailability,
+    masked: bool,
     theme: Theme,
     dark: bool,
 }
@@ -92,13 +100,18 @@ impl SubscriptionTextInput {
             element_id,
             placeholder,
             max_bytes,
+            masked,
             theme,
             dark,
         } = spec;
         let state = cx.new(|cx| {
-            InputState::new(window, cx)
+            let mut state = InputState::new(window, cx)
                 .placeholder(placeholder.clone())
-                .validate(move |value, _| value.len() <= max_bytes)
+                .validate(move |value, _| value.len() <= max_bytes);
+            if masked {
+                state.set_masked(true, window, cx);
+            }
+            state
         });
         let state_events =
             cx.subscribe(&state, |this, state, event: &InputEvent, cx| match event {
@@ -125,6 +138,7 @@ impl SubscriptionTextInput {
             pending_value: None,
             pending_placeholder: None,
             availability: InputAvailability::Enabled,
+            masked,
             theme,
             dark,
         }
@@ -241,6 +255,7 @@ impl gpui::Render for SubscriptionTextInput {
         let mut input = Input::new(&self.state)
             .aria_label(self.placeholder.clone())
             .disabled(disabled)
+            .when(self.masked, Input::mask_toggle)
             .with_size(control_height)
             .w_full()
             .px_3()

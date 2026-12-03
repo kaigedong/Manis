@@ -24,41 +24,38 @@ pub(in crate::app) mod navigation;
 pub(super) mod proxy_dns;
 mod routing;
 mod startup;
+pub(super) mod tailscale;
 mod updates;
 
 pub(in crate::app) use proxy_dns::ProxyDnsEditorState;
+pub(in crate::app) use tailscale::TailscaleEditorState;
 
 /// Expansion state for collapsible desktop settings cards (collapsed by default).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(in crate::app) struct SettingsDisclosureState {
-    proxy_dns: bool,
-    proxy_sources: bool,
-    rule_sources: bool,
+    expanded_bits: u8,
 }
 
 impl SettingsDisclosureState {
-    const fn is_expanded(self, section: SettingsDisclosureSection) -> bool {
+    const fn bit(section: SettingsDisclosureSection) -> u8 {
         match section {
-            SettingsDisclosureSection::ProxyDns => self.proxy_dns,
-            SettingsDisclosureSection::ProxySources => self.proxy_sources,
-            SettingsDisclosureSection::RuleSources => self.rule_sources,
+            SettingsDisclosureSection::ProxyDns => 1 << 0,
+            SettingsDisclosureSection::Tailscale => 1 << 1,
+            SettingsDisclosureSection::ProxySources => 1 << 2,
+            SettingsDisclosureSection::RuleSources => 1 << 3,
         }
+    }
+
+    const fn is_expanded(self, section: SettingsDisclosureSection) -> bool {
+        (self.expanded_bits & Self::bit(section)) != 0
     }
 
     const fn toggle(&mut self, section: SettingsDisclosureSection) {
-        match section {
-            SettingsDisclosureSection::ProxyDns => self.proxy_dns = !self.proxy_dns,
-            SettingsDisclosureSection::ProxySources => self.proxy_sources = !self.proxy_sources,
-            SettingsDisclosureSection::RuleSources => self.rule_sources = !self.rule_sources,
-        }
+        self.expanded_bits ^= Self::bit(section);
     }
 
     const fn expand(&mut self, section: SettingsDisclosureSection) {
-        match section {
-            SettingsDisclosureSection::ProxyDns => self.proxy_dns = true,
-            SettingsDisclosureSection::ProxySources => self.proxy_sources = true,
-            SettingsDisclosureSection::RuleSources => self.rule_sources = true,
-        }
+        self.expanded_bits |= Self::bit(section);
     }
 }
 
@@ -66,6 +63,7 @@ impl SettingsDisclosureState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SettingsDisclosureSection {
     ProxyDns,
+    Tailscale,
     ProxySources,
     RuleSources,
 }
@@ -74,6 +72,7 @@ impl SettingsDisclosureSection {
     const fn section_id(self) -> &'static str {
         match self {
             Self::ProxyDns => "configuration-proxy-dns-section",
+            Self::Tailscale => "configuration-tailscale-section",
             Self::ProxySources => "configuration-proxy-sources-section",
             Self::RuleSources => "configuration-rule-sources-section",
         }
@@ -82,6 +81,7 @@ impl SettingsDisclosureSection {
     const fn card_id(self) -> &'static str {
         match self {
             Self::ProxyDns => "configuration-proxy-dns",
+            Self::Tailscale => "configuration-tailscale",
             Self::ProxySources => "configuration-source",
             Self::RuleSources => "configuration-rule-sources",
         }
@@ -90,6 +90,7 @@ impl SettingsDisclosureSection {
     const fn toggle_id(self) -> &'static str {
         match self {
             Self::ProxyDns => "settings-disclosure-proxy-dns",
+            Self::Tailscale => "settings-disclosure-tailscale",
             Self::ProxySources => "settings-disclosure-proxy-sources",
             Self::RuleSources => "settings-disclosure-rule-sources",
         }
@@ -98,6 +99,7 @@ impl SettingsDisclosureSection {
     const fn body_id(self) -> &'static str {
         match self {
             Self::ProxyDns => "configuration-proxy-dns-body",
+            Self::Tailscale => "configuration-tailscale-body",
             Self::ProxySources => "configuration-source-body",
             Self::RuleSources => "configuration-rule-sources-body",
         }

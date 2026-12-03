@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
 use crate::{
-    GROUP_TEST_URL, HealthCheck, MANIS_EXIT_IP_PROBE_GROUP_NAME, MANIS_GLOBAL_GROUP_NAME, Name,
-    OutboundProxy, PolicyGroup, PolicyGroupKind, PolicyRef, ProfileError, ProxyDnsServer,
-    ProxyProvider, ProxyProviderSource, Rule, SecretUrl, UserPolicyGroup, VlessProxy,
-    compile_user_groups, default_proxy_dns_servers, is_https_url, is_safe_relative_path,
-    validate_groups, validate_rule,
+    GROUP_TEST_URL, HealthCheck, MANIS_EXIT_IP_PROBE_GROUP_NAME, MANIS_GLOBAL_GROUP_NAME,
+    MAX_TAILSCALE_SUBNETS, Name, OutboundProxy, PolicyGroup, PolicyGroupKind, PolicyRef,
+    ProfileError, ProxyDnsServer, ProxyProvider, ProxyProviderSource, Rule, SecretUrl,
+    TAILSCALE_IPV4_CIDR, TAILSCALE_IPV6_CIDR, TAILSCALE_MAGIC_DNS_SUFFIX, TailscaleProxy,
+    UserPolicyGroup, VlessProxy, compile_user_groups, default_proxy_dns_servers, is_https_url,
+    is_safe_relative_path, normalize_ip_cidr, validate_groups, validate_rule,
 };
 
 const MAX_PROXY_DNS_SERVERS: usize = 8;
@@ -276,6 +277,63 @@ impl Profile {
         self.rules.push(Rule::Match {
             policy: PolicyRef::Group(Name::parse(MANIS_GLOBAL_GROUP_NAME)?),
         });
+        Ok(())
+    }
+
+    /// Attaches a managed Tailscale outbound and prepends high-priority split-routing rules ahead
+    /// of any existing LAN/DIRECT rules.
+    ///
+    /// Built-in Tailscale ranges (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`, `*.ts.net`) are always
+    /// included, followed by normalized deduplicated user subnet CIDRs.
+    ///
+    /// # Errors
+    /// Returns a redacted validation error if the proxy, any CIDR, or the resulting profile is
+    /// invalid or collides with an existing name.
+    pub fn attach_tailscale(
+        &mut self,
+        proxy: TailscaleProxy,
+        subnet_cidrs: &[String],
+    ) -> Result<(), ProfileError> {
+        proxy.validate()?;
+        if subnet_cidrs.len() > MAX_TAILSCALE_SUBNETS {
+            return Err(ProfileError::InvalidValue("Tailscale subnet CIDR"));
+        }
+        let target = PolicyRef::Proxy(proxy.name.clone());
+        let mut seen_cidrs = HashSet::new();
+        seen_cidrs.insert(TAILSCALE_IPV4_CIDR.to_owned());
+        seen_cidrs.insert(TAILSCALE_IPV6_CIDR.to_owned());
+
+        let mut prepended = vec![
+            Rule::IpCidr {
+                value: TAILSCALE_IPV4_CIDR.to_owned(),
+                policy: target.clone(),
+                no_resolve: true,
+            },
+            Rule::IpCidr {
+                value: TAILSCALE_IPV6_CIDR.to_owned(),
+                policy: target.clone(),
+                no_resolve: true,
+            },
+            Rule::DomainSuffix {
+                value: TAILSCALE_MAGIC_DNS_SUFFIX.to_owned(),
+                policy: target.clone(),
+            },
+        ];
+        for raw_cidr in subnet_cidrs {
+            let normalized = normalize_ip_cidr(raw_cidr)?;
+            if seen_cidrs.insert(normalized.clone()) {
+                prepended.push(Rule::IpCidr {
+                    value: normalized,
+                    policy: target.clone(),
+                    no_resolve: true,
+                });
+            }
+        }
+
+        self.proxies.push(OutboundProxy::Tailscale(proxy));
+        prepended.append(&mut self.rules);
+        self.rules = prepended;
+        self.validate()?;
         Ok(())
     }
 

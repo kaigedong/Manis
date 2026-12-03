@@ -67,24 +67,42 @@ import dev.manis.app.R
 import dev.manis.app.data.MobileConfig
 import dev.manis.app.data.PROXY_DNS_DOH
 import dev.manis.app.data.PROXY_DNS_SYSTEM
+import dev.manis.app.data.ProxyDnsSourceKind
 import dev.manis.app.data.UpdateChecker
 import dev.manis.app.data.UpdateManager
 import dev.manis.app.data.UpdateState
 import dev.manis.app.data.Workspace
+import dev.manis.app.data.effectiveProxyDns
 
 /** Drill-down destinations reachable from the Settings root list. */
-private enum class SettingsPage(val title: String) {
-    Root("设置"),
-    ProxySources("订阅与节点"),
-    Runtime("路由与内核"),
-    Updates("应用更新"),
+private enum class SettingsPage {
+    Root,
+    ProxySources,
+    RemoteRules,
+    Runtime,
+    ProxyDns,
+    Tailscale,
+    ConfigEditor,
+    Updates,
+    ;
+
+    val title: String
+        get() = when (this) {
+            Root -> tr("设置", "Settings")
+            ProxySources -> tr("订阅与节点", "Subscriptions & Nodes")
+            RemoteRules -> tr("远程规则集", "Remote Rule Sources")
+            Runtime -> tr("路由与内核", "Routing & Core")
+            ProxyDns -> tr("节点域名解析 (DoH)", "Proxy DNS (DoH)")
+            Tailscale -> tr("Tailscale 内网", "Tailscale")
+            ConfigEditor -> tr("配置备份与编辑", "Config Backup & Editor")
+            Updates -> tr("应用更新", "App Updates")
+        }
 }
 
 /** Lightweight sheets for single-pick or compact utility actions. */
 private enum class SettingsModal {
     Appearance,
-    Dns,
-    Backup,
+    Language,
     About,
 }
 
@@ -111,6 +129,10 @@ fun ConfigurationWorkspace(
         if (requested != null) {
             when (requested) {
                 "proxy" -> page = SettingsPage.ProxySources
+                "remote_rules" -> page = SettingsPage.RemoteRules
+                "proxy_dns" -> page = SettingsPage.ProxyDns
+                "tailscale" -> page = SettingsPage.Tailscale
+                "config_editor" -> page = SettingsPage.ConfigEditor
                 "runtime" -> page = SettingsPage.Runtime
                 "updates" -> page = SettingsPage.Updates
                 "about" -> modal = SettingsModal.About
@@ -154,10 +176,27 @@ fun ConfigurationWorkspace(
                 onBack = { page = SettingsPage.Root },
                 onMessage = onMessage,
             )
+            SettingsPage.RemoteRules -> RemoteRulesSubpage(
+                onBack = { page = SettingsPage.Root },
+                onMessage = onMessage,
+            )
             SettingsPage.Runtime -> RuntimeSubpage(
                 connected = connected,
                 mode = mode,
                 onModeSelect = onModeSelect,
+                onBack = { page = SettingsPage.Root },
+                onMessage = onMessage,
+            )
+            SettingsPage.ProxyDns -> ProxyDnsSubpage(
+                onBack = { page = SettingsPage.Root },
+                onMessage = onMessage,
+            )
+            SettingsPage.Tailscale -> TailscaleSubpage(
+                connected = connected,
+                onBack = { page = SettingsPage.Root },
+                onMessage = onMessage,
+            )
+            SettingsPage.ConfigEditor -> ConfigEditorSubpage(
                 onBack = { page = SettingsPage.Root },
                 onMessage = onMessage,
             )
@@ -170,14 +209,7 @@ fun ConfigurationWorkspace(
 
     when (modal) {
         SettingsModal.Appearance -> AppearanceSheet(onDismiss = { modal = null })
-        SettingsModal.Dns -> DnsSheet(
-            onDismiss = { modal = null },
-            onMessage = onMessage,
-        )
-        SettingsModal.Backup -> BackupSheet(
-            onDismiss = { modal = null },
-            onMessage = onMessage,
-        )
+        SettingsModal.Language -> LanguageSheet(onDismiss = { modal = null })
         SettingsModal.About -> AboutSheet(
             onDismiss = { modal = null },
             onMessage = onMessage,
@@ -204,7 +236,8 @@ private fun SettingsRootScreen(
     val currentVersion = remember { UpdateChecker.installedVersion(context).ifBlank { "未知" } }
     val enabledSubs = config.subscriptions.count { it.enabled }
     val enabledNodes = config.nodes.count { it.enabled }
-    val hasSources = enabledSubs > 0 || enabledNodes > 0
+    val tailscaleEnabled = config.tailscale.enabled
+    val hasSources = enabledSubs > 0 || enabledNodes > 0 || tailscaleEnabled
 
     val activeExit = remember(RuntimeState.snapshot) {
         displayProxyName(
@@ -253,6 +286,7 @@ private fun SettingsRootScreen(
                             activeExit = activeExit,
                             enabledSubs = enabledSubs,
                             enabledNodes = enabledNodes,
+                            tailscaleEnabled = tailscaleEnabled,
                             onAction = {
                                 if (!hasSources && !connected) {
                                     onOpenPage(SettingsPage.ProxySources)
@@ -273,74 +307,106 @@ private fun SettingsRootScreen(
                 }
 
                 item(key = "network") {
+                    val remoteSummary = if (config.remoteRuleSources.isEmpty()) {
+                        tr("未添加", "None")
+                    } else {
+                        val enabledCount = config.remoteRuleSources.count { it.enabled }
+                        tr("$enabledCount / ${config.remoteRuleSources.size} 启用", "$enabledCount / ${config.remoteRuleSources.size} active")
+                    }
                     SettingsGroup(
-                        header = "代理与网络",
-                        footer = "代理规则与分流顺序可在「规则」页维护；远程规则集暂未开放。",
+                        header = tr("代理与网络", "Proxy & Network"),
+                        footer = tr(
+                            "支持订阅节点、远程规则集与节点 DoH 解析；规则匹配顺序可在「规则」页调整。",
+                            "Manage subscriptions, remote rule sets, and proxy DoH resolvers; adjust rule priority in Rules.",
+                        ),
                     ) {
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_layers,
-                            title = "订阅与节点",
+                            title = tr("订阅与节点", "Subscriptions & Nodes"),
                             value = sourcesSummary,
                             valueColor = if (pending) colors.actionPrimary else colors.textTertiary,
                             onClick = { onOpenPage(SettingsPage.ProxySources) },
                         )
                         SettingsInsetDivider()
                         SettingsEntryRow(
+                            iconRes = R.drawable.ic_map,
+                            title = tr("远程规则集", "Remote Rule Sources"),
+                            value = remoteSummary,
+                            onClick = { onOpenPage(SettingsPage.RemoteRules) },
+                        )
+                        SettingsInsetDivider()
+                        SettingsEntryRow(
                             iconRes = R.drawable.ic_sliders,
-                            title = "路由与内核",
+                            title = tr("路由与内核", "Routing & Core"),
                             value = runtimeSummary,
                             onClick = { onOpenPage(SettingsPage.Runtime) },
                         )
                         SettingsInsetDivider()
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_globe,
-                            title = "节点域名解析",
+                            title = tr("节点域名解析 (DoH)", "Proxy DNS (DoH)"),
                             value = proxyDnsShortLabel(config),
-                            onClick = { onOpenModal(SettingsModal.Dns) },
+                            onClick = { onOpenPage(SettingsPage.ProxyDns) },
+                        )
+                        SettingsInsetDivider()
+                        val tailscaleSummary = when {
+                            !config.tailscale.enabled -> tr("未启用", "Off")
+                            config.tailscale.subnetCidrs.isEmpty() -> tr("已启用", "On")
+                            else -> tr(
+                                "已启用 · ${config.tailscale.subnetCidrs.size} 个子网",
+                                "On · ${config.tailscale.subnetCidrs.size} subnets",
+                            )
+                        }
+                        SettingsEntryRow(
+                            iconRes = R.drawable.ic_layers,
+                            title = tr("Tailscale 内网", "Tailscale"),
+                            value = tailscaleSummary,
+                            valueColor = if (config.tailscale.enabled) colors.statusSuccess else colors.textTertiary,
+                            onClick = { onOpenPage(SettingsPage.Tailscale) },
                         )
                     }
                 }
 
                 item(key = "preferences") {
-                    SettingsGroup(header = "外观与偏好") {
+                    SettingsGroup(header = tr("外观与偏好", "Appearance & Preferences")) {
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_palette,
-                            title = "外观",
+                            title = tr("外观", "Appearance"),
                             value = appearanceLabel(UiPrefs.dark.value),
                             onClick = { onOpenModal(SettingsModal.Appearance) },
                         )
                         SettingsInsetDivider()
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_language,
-                            title = "语言",
-                            value = "简体中文",
-                            onClick = null,
+                            title = tr("语言", "Language"),
+                            value = languageDisplayLabel(UiPrefs.language.value),
+                            onClick = { onOpenModal(SettingsModal.Language) },
                         )
                     }
                 }
 
                 item(key = "data") {
-                    SettingsGroup(header = "数据与诊断") {
+                    SettingsGroup(header = tr("数据与诊断", "Data & Diagnostics")) {
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_backup,
-                            title = "备份与恢复",
-                            value = "剪贴板",
-                            onClick = { onOpenModal(SettingsModal.Backup) },
+                            title = tr("备份与恢复", "Backup & Restore"),
+                            value = "JSONC",
+                            onClick = { onOpenPage(SettingsPage.ConfigEditor) },
                         )
                         SettingsInsetDivider()
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_terminal,
-                            title = "内核日志",
+                            title = tr("内核日志", "Logs"),
                             onClick = onOpenLogs,
                         )
                     }
                 }
 
                 item(key = "about") {
-                    SettingsGroup(header = "关于") {
+                    SettingsGroup(header = tr("关于", "About")) {
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_download,
-                            title = "应用更新",
+                            title = tr("应用更新", "App Updates"),
                             value = updateLabel,
                             valueColor = updateTone,
                             onClick = { onOpenPage(SettingsPage.Updates) },
@@ -348,7 +414,7 @@ private fun SettingsRootScreen(
                         SettingsInsetDivider()
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_info,
-                            title = "关于 Manis",
+                            title = tr("关于 Manis", "About Manis"),
                             value = currentVersion,
                             onClick = { onOpenModal(SettingsModal.About) },
                         )
@@ -368,6 +434,7 @@ private fun SettingsStatusHero(
     activeExit: String?,
     enabledSubs: Int,
     enabledNodes: Int,
+    tailscaleEnabled: Boolean,
     onAction: () -> Unit,
 ) {
     val colors = LocalManisColors.current
@@ -387,6 +454,7 @@ private fun SettingsStatusHero(
     val title = if (connected) "Manis 已连接" else "Manis 未连接"
     val subtitle = when {
         connected -> "${modeLabel(mode)}分流 · ${activeExit ?: "本机 VPN"}"
+        enabledSubs == 0 && enabledNodes == 0 && tailscaleEnabled -> "Tailscale 内网已就绪"
         hasSources -> "$enabledSubs 个订阅 · $enabledNodes 个节点"
         else -> "添加订阅或节点后开启"
     }
@@ -717,143 +785,42 @@ private fun AppearanceSheet(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun DnsSheet(
-    onDismiss: () -> Unit,
-    onMessage: (String) -> Unit,
-) {
-    val context = LocalContext.current
-    val config = Workspace.config.value
-    val activeHint = when {
-        config.proxyDnsServers.isNotEmpty() -> "当前已配置 ${config.proxyDnsServers.size} 条自定义 DoH 服务器。"
-        config.discoveredDns.isNotEmpty() -> "当前正在使用订阅自动发现的 ${config.discoveredDns.size} 条机场 DNS。"
-        else -> null
-    }
+private fun LanguageSheet(onDismiss: () -> Unit) {
+    val current = UiPrefs.language.value
     SettingsBottomSheet(
-        title = "节点域名解析",
-        subtitle = activeHint ?: "选择解析代理节点服务器域名的方式",
+        title = tr("语言", "Language"),
+        subtitle = tr("即时生效，重启后保持", "Applies immediately and persists across restarts"),
         onDismiss = onDismiss,
     ) {
         SettingsInsetCard {
             SettingsChoiceRow(
-                title = "加密 DNS（DoH）",
-                subtitle = "通过加密连接解析节点域名，减少 DNS 污染",
-                selected = config.proxyDns == PROXY_DNS_DOH,
+                title = tr("跟随系统", "System"),
+                subtitle = tr("自动跟随 Android 系统语言", "Follow Android system language"),
+                selected = current == "system",
                 onClick = {
-                    if (config.proxyDns != PROXY_DNS_DOH) {
-                        Workspace.update { it.copy(proxyDns = PROXY_DNS_DOH) }
-                        applyWorkspace(context)
-                        onMessage("已切换为加密 DNS")
-                    }
+                    UiPrefs.setLanguage("system")
                     onDismiss()
                 },
             )
             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
             SettingsChoiceRow(
-                title = "本机 DNS",
-                subtitle = "使用系统当前网络提供的 DNS 解析",
-                selected = config.proxyDns == PROXY_DNS_SYSTEM,
+                title = "简体中文",
+                selected = current == "zh",
                 onClick = {
-                    if (config.proxyDns != PROXY_DNS_SYSTEM) {
-                        Workspace.update { it.copy(proxyDns = PROXY_DNS_SYSTEM) }
-                        applyWorkspace(context)
-                        onMessage("已切换为本机 DNS")
-                    }
+                    UiPrefs.setLanguage("zh")
+                    onDismiss()
+                },
+            )
+            SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
+            SettingsChoiceRow(
+                title = "English",
+                selected = current == "en",
+                onClick = {
+                    UiPrefs.setLanguage("en")
                     onDismiss()
                 },
             )
         }
-    }
-}
-
-@Composable
-private fun BackupSheet(
-    onDismiss: () -> Unit,
-    onMessage: (String) -> Unit,
-) {
-    val context = LocalContext.current
-    val colors = LocalManisColors.current
-    SettingsBottomSheet(
-        title = "备份与恢复",
-        subtitle = "通过系统剪贴板导出或还原 Manis 配置",
-        onDismiss = onDismiss,
-    ) {
-        SettingsInsetCard {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .clickable {
-                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(
-                            ClipData.newPlainText("Manis 配置", Workspace.config.value.toJson()),
-                        )
-                        onMessage("配置已复制到剪贴板")
-                        onDismiss()
-                    }
-                    .padding(horizontal = ManisDimens.spaceLg, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceMd),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "导出到剪贴板",
-                        style = ManisType.body.copy(fontWeight = FontWeight.Medium),
-                        color = colors.textPrimary,
-                    )
-                    ManisMeta("复制完整订阅、节点、策略组与规则备份")
-                }
-                Icon(
-                    painter = painterResource(R.drawable.ic_chevron_right),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = colors.textTertiary.copy(alpha = 0.6f),
-                )
-            }
-            SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .clickable {
-                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                        val text = clipboard?.primaryClip
-                            ?.takeIf { it.itemCount > 0 }
-                            ?.getItemAt(0)
-                            ?.coerceToText(context)
-                            ?.toString()
-                            .orEmpty()
-                        when (val result = importWorkspace(context, text)) {
-                            null -> onMessage("已从剪贴板导入并生效")
-                            else -> onMessage(result)
-                        }
-                        onDismiss()
-                    }
-                    .padding(horizontal = ManisDimens.spaceLg, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceMd),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "从剪贴板导入",
-                        style = ManisType.body.copy(fontWeight = FontWeight.Medium),
-                        color = colors.textPrimary,
-                    )
-                    ManisMeta("校验通过后立即覆盖并重载配置")
-                }
-                Icon(
-                    painter = painterResource(R.drawable.ic_chevron_right),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = colors.textTertiary.copy(alpha = 0.6f),
-                )
-            }
-        }
-        Text(
-            "导出的是 Manis 备份格式（含订阅链接和节点密钥），不是交给其他客户端的 YAML。",
-            style = ManisType.metadata.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
-            color = colors.textTertiary,
-            modifier = Modifier.padding(horizontal = ManisDimens.spaceXs),
-        )
     }
 }
 
@@ -1113,7 +1080,7 @@ internal fun SettingsValueRow(
 
 /** Single-select radio row with checkmark used in sheets and subpages. */
 @Composable
-private fun SettingsChoiceRow(
+internal fun SettingsChoiceRow(
     title: String,
     selected: Boolean,
     subtitle: String? = null,
@@ -1239,46 +1206,35 @@ private fun SettingsBottomSheet(
 }
 
 private fun appearanceLabel(dark: Boolean?): String = when (dark) {
-    true -> "深色"
-    false -> "浅色"
-    null -> "跟随系统"
+    true -> tr("深色", "Dark")
+    false -> tr("浅色", "Light")
+    null -> tr("跟随系统", "System")
 }
 
 private fun modeLabel(mode: String): String = when (mode) {
-    "global" -> "全局"
-    "direct" -> "直连"
-    else -> "规则"
+    "global" -> tr("全局", "Global")
+    "direct" -> tr("直连", "Direct")
+    else -> tr("规则", "Rule")
 }
 
-private fun proxyDnsShortLabel(config: MobileConfig): String = when {
-    config.proxyDnsServers.isNotEmpty() -> "自定义 DoH"
-    config.discoveredDns.isNotEmpty() -> "机场 DNS"
-    config.proxyDns == PROXY_DNS_SYSTEM -> "本机 DNS"
-    else -> "加密 DNS"
+private fun proxyDnsShortLabel(config: MobileConfig): String {
+    val effective = effectiveProxyDns(config)
+    return when {
+        effective.source == ProxyDnsSourceKind.Custom ->
+            tr("${effective.enabledCount} 条生效 · 自定义", "${effective.enabledCount} active · Custom")
+        effective.source == ProxyDnsSourceKind.Subscription ->
+            tr("${effective.enabledCount} 条生效", "${effective.enabledCount} active")
+        config.proxyDns == PROXY_DNS_SYSTEM -> tr("本机 DNS", "System DNS")
+        else -> tr("${effective.enabledCount} 条生效", "${effective.enabledCount} active")
+    }
 }
 
 private fun updateSummary(state: UpdateState, colors: ManisColors): Pair<String, Color> = when (state) {
     UpdateState.Idle -> "" to colors.textTertiary
-    UpdateState.Checking -> "检查中…" to colors.textTertiary
-    UpdateState.UpToDate -> "已是最新" to colors.textTertiary
-    is UpdateState.Available -> "新版本 ${state.update.version}" to colors.actionPrimary
-    is UpdateState.Downloading -> "下载中 ${state.progress}%" to colors.actionPrimary
-    is UpdateState.Ready -> "可安装" to colors.statusSuccess
-    is UpdateState.Failed -> "检查失败" to colors.statusError
-}
-
-private fun importWorkspace(context: android.content.Context, text: String): String? {
-    if (text.isBlank()) return "剪贴板里没有配置"
-    val imported = runCatching { MobileConfig.fromJson(text) }
-        .getOrElse { return "剪贴板内容不是 Manis 配置" }
-    if (imported.subscriptions.none { it.enabled } && imported.nodes.none { it.enabled }) {
-        return "导入的配置里没有启用的订阅或节点"
-    }
-    val compiled = runCatching {
-        dev.manis.app.core.Native.renderConfig(imported.toJson(), 3)
-    }.getOrElse { error -> return error.message ?: "配置校验失败" }
-    if (compiled.isBlank()) return "配置校验失败"
-    Workspace.update { imported }
-    applyWorkspace(context)
-    return null
+    UpdateState.Checking -> tr("检查中…", "Checking…") to colors.textTertiary
+    UpdateState.UpToDate -> tr("已是最新", "Up to date") to colors.textTertiary
+    is UpdateState.Available -> tr("新版本 ${state.update.version}", "Update ${state.update.version}") to colors.actionPrimary
+    is UpdateState.Downloading -> tr("下载中 ${state.progress}%", "Downloading ${state.progress}%") to colors.actionPrimary
+    is UpdateState.Ready -> tr("可安装", "Ready to install") to colors.statusSuccess
+    is UpdateState.Failed -> tr("检查失败", "Check failed") to colors.statusError
 }

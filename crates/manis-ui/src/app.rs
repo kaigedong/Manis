@@ -215,6 +215,10 @@ pub struct ManisApp {
     auto_connect: AutoConnectState,
     custom_proxy_dns_entries: Vec<mihomo::StoredProxyDnsEntry>,
     proxy_dns_editor: configuration::ProxyDnsEditorState,
+    tailscale_config: mihomo::StoredTailscaleConfig,
+    tailscale_status: mihomo::TailscaleRuntimeStatus,
+    tailscale_editor: configuration::TailscaleEditorState,
+    tailscale_probe_generation: u64,
     proxy_source_editor: ProxySourceEditorState,
     inputs: WorkspaceInputs,
     manual_rules: Vec<crate::manual_rule::ManualRule>,
@@ -360,8 +364,11 @@ impl ManisApp {
             exit_ips,
             routing_mode,
             custom_proxy_dns_entries,
+            tailscale_config,
             error: source_store_error,
         } = stored_workspace;
+        let mut tailscale_status = mihomo::TailscaleRuntimeStatus::default();
+        tailscale_status.reset_for_config(tailscale_config.enabled);
         let traffic_collector = if cfg!(test) || runtime.is_fixture() {
             crate::telemetry::TrafficCollector::in_memory()
         } else {
@@ -451,6 +458,10 @@ impl ManisApp {
             },
             custom_proxy_dns_entries,
             proxy_dns_editor: configuration::ProxyDnsEditorState::default(),
+            tailscale_config,
+            tailscale_status,
+            tailscale_editor: configuration::TailscaleEditorState::default(),
+            tailscale_probe_generation: 0,
             proxy_source_editor: ProxySourceEditorState::default(),
             inputs: WorkspaceInputs::default(),
             manual_rules: Vec::new(),
@@ -870,7 +881,9 @@ impl ManisApp {
                     })
                     .when(
                         self.primary_workspace == PrimaryWorkspace::Configuration,
-                        |main| main.child(self.configuration_workspace(theme, size_class, cx)),
+                        |main| {
+                            main.child(self.configuration_workspace(theme, size_class, window, cx))
+                        },
                     ),
             )
     }

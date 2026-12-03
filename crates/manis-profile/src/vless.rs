@@ -1,8 +1,8 @@
 use std::fmt;
 
 use crate::{
-    MAX_SECRET_URL_BYTES, Name, ProfileError, decode_query_value, is_plain_value, is_uuid,
-    is_vless_host, optional_vless_value, parse_vless_query, parse_vless_security,
+    MAX_SECRET_URL_BYTES, Name, ProfileError, TailscaleProxy, decode_query_value, is_plain_value,
+    is_uuid, is_vless_host, optional_vless_value, parse_vless_query, parse_vless_security,
     parse_vless_server, parse_vless_transport, require_vless_encryption,
 };
 
@@ -11,6 +11,7 @@ pub(crate) const MAX_VLESS_FIELD_BYTES: usize = 1024;
 #[derive(Clone, Eq, PartialEq)]
 pub enum OutboundProxy {
     Vless(VlessProxy),
+    Tailscale(TailscaleProxy),
 }
 
 impl OutboundProxy {
@@ -18,12 +19,14 @@ impl OutboundProxy {
     pub fn name(&self) -> &Name {
         match self {
             Self::Vless(proxy) => proxy.name(),
+            Self::Tailscale(proxy) => proxy.name(),
         }
     }
 
     pub(crate) fn validate(&self) -> Result<(), ProfileError> {
         match self {
             Self::Vless(proxy) => proxy.validate(),
+            Self::Tailscale(proxy) => proxy.validate(),
         }
     }
 }
@@ -32,6 +35,7 @@ impl fmt::Debug for OutboundProxy {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Vless(_) => formatter.write_str("OutboundProxy::Vless(<redacted>)"),
+            Self::Tailscale(_) => formatter.write_str("OutboundProxy::Tailscale(<redacted>)"),
         }
     }
 }

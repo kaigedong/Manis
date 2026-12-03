@@ -47,8 +47,11 @@ class ManisVpnService : VpnService() {
 
         startForegroundNow()
         val workspace = Workspace.config.value
-        if (workspace.subscriptions.none { it.enabled } && workspace.nodes.none { it.enabled }) {
-            fail("先添加一个订阅或节点")
+        if (workspace.subscriptions.none { it.enabled } &&
+            workspace.nodes.none { it.enabled } &&
+            !workspace.tailscale.enabled
+        ) {
+            fail("先添加一个订阅、节点，或启用内置 Tailscale")
             return START_NOT_STICKY
         }
 

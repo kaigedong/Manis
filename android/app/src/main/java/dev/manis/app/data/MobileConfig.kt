@@ -5,14 +5,45 @@ import androidx.compose.runtime.mutableStateOf
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
+
+/** Refresh interval keys shared with desktop (`manual`, `1h`, `6h`, `12h`, `24h`, `7d`). */
+val REFRESH_INTERVALS = listOf("manual", "1h", "6h", "12h", "24h", "7d")
+
+fun refreshIntervalSeconds(key: String): Long? = when (key.trim().lowercase()) {
+    "1h" -> 3_600L
+    "6h" -> 6L * 3_600L
+    "12h" -> 12L * 3_600L
+    "24h" -> 24L * 3_600L
+    "7d" -> 7L * 24L * 3_600L
+    else -> null
+}
 
 data class SubscriptionEntry(
     val name: String,
     val url: String,
     val enabled: Boolean = true,
-)
+    val refreshInterval: String = "manual",
+    /** DoH resolvers discovered from this subscription's `dns.proxy-server-nameserver` block. */
+    val discoveredDns: List<String> = emptyList(),
+    val updatedAtEpochSecs: Long? = null,
+    val uploadBytes: Long? = null,
+    val downloadBytes: Long? = null,
+    val totalBytes: Long? = null,
+    val expireEpochSecs: Long? = null,
+) {
+    val usedBytes: Long?
+        get() = if (uploadBytes != null || downloadBytes != null) {
+            (uploadBytes ?: 0L) + (downloadBytes ?: 0L)
+        } else {
+            null
+        }
+}
 
 data class NodeEntry(
     val link: String,
@@ -29,11 +60,17 @@ data class NodeEntry(
         }
 }
 
+/** Policy group icons matching desktop (`none`, `bolt`, `globe`, `shield`, `compass`). */
+val POLICY_GROUP_ICONS = listOf("none", "bolt", "globe", "shield", "compass")
+
 data class GroupEntry(
     val name: String,
+    val icon: String = "none",
     val strategy: String = "select",
     val subscriptionIndexes: List<Int> = emptyList(),
     val nodeIndexes: List<Int> = emptyList(),
+    /** Nested policy group names or built-ins (`DIRECT`, `REJECT`) included in this group. */
+    val directPolicies: List<String> = emptyList(),
     val filter: String? = null,
     /**
      * The individual nodes the user picked, when the group is not simply "all nodes". The core
@@ -43,6 +80,8 @@ data class GroupEntry(
     /** How the group picks nodes: "all", "contains" (keyword) or "pick". */
     val scope: String = "all",
     val keyword: String? = null,
+    val tolerance: Int = 50,
+    val intervalSecs: Int = 300,
 )
 
 /** Rule kinds shared by the Android editor and the desktop rule model. */
@@ -56,6 +95,7 @@ val RULE_KINDS = listOf(
     "GEOIP",
     "IP-ASN",
     "DST-PORT",
+    "PROCESS-NAME",
     "FINAL",
 )
 
@@ -72,7 +112,7 @@ data class RuleEntry(
 
 /**
  * A named block of rules that all route to one [policy]. Rules in a group are matched before the
- * manual rules, so a user can move a whole set of domains to another proxy without editing each one.
+ * manual rules unless reordered in [MobileConfig.ruleGroupOrder].
  */
 data class RuleGroupEntry(
     val id: String,
@@ -80,6 +120,248 @@ data class RuleGroupEntry(
     val policy: String = "__MANIS_GLOBAL__",
     val enabled: Boolean = true,
 )
+
+/** A remote QX/Clash rule list subscription whose downloaded rules route to [target]. */
+data class RemoteRuleSourceEntry(
+    val id: String,
+    val name: String,
+    val url: String,
+    val target: String = "__MANIS_GLOBAL__",
+    val enabled: Boolean = true,
+    val refreshInterval: String = "24h",
+    val updatedAtEpochSecs: Long? = null,
+    val ruleCount: Int = 0,
+)
+
+/** One user-managed DoH server entry for resolving proxy server hostnames. */
+data class ProxyDnsEntry(
+    val url: String,
+    val enabled: Boolean = true,
+)
+
+enum class ProxyDnsSourceKind { Custom, Subscription, Default }
+
+data class EffectiveProxyDnsEntry(
+    val url: String,
+    val enabled: Boolean,
+    val origin: String?,
+)
+
+data class EffectiveProxyDns(
+    val source: ProxyDnsSourceKind,
+    val entries: List<EffectiveProxyDnsEntry>,
+) {
+    val enabledCount: Int get() = entries.count { it.enabled }
+    val enabledUrls: List<String> get() = entries.filter { it.enabled }.map { it.url }
+}
+
+const val MAX_PROXY_DNS_SERVERS = 8
+const val MAX_TAILSCALE_SUBNETS = 32
+const val DEFAULT_TAILSCALE_HOSTNAME = "manis-android"
+const val TAILSCALE_IPV4_CIDR = "100.64.0.0/10"
+const val TAILSCALE_IPV6_CIDR = "fd7a:115c:a1e0::/48"
+
+/** Built-in Tailscale outbound settings shared with desktop Manis. */
+data class TailscaleConfig(
+    val enabled: Boolean = false,
+    val authKey: String? = null,
+    val hostname: String? = null,
+    val subnetCidrs: List<String> = emptyList(),
+    val exitNode: String? = null,
+) {
+    val effectiveHostname: String
+        get() = hostname?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_TAILSCALE_HOSTNAME
+
+    val isEmptyDefault: Boolean
+        get() = !enabled && authKey.isNullOrBlank() && hostname.isNullOrBlank() &&
+            subnetCidrs.isEmpty() && exitNode.isNullOrBlank()
+
+    override fun toString(): String =
+        "TailscaleConfig(enabled=$enabled, authKey=${if (authKey.isNullOrBlank()) "none" else "<redacted>"}, " +
+            "hostname=$hostname, subnetCidrs=$subnetCidrs, exitNode=$exitNode)"
+}
+
+fun isValidTailscaleAuthKey(raw: String): Boolean {
+    val trimmed = raw.trim()
+    return trimmed.isNotEmpty() && trimmed.length <= 1_024 &&
+        trimmed.none { it.isWhitespace() || it.isISOControl() }
+}
+
+fun normalizeTailscaleHostname(raw: String): String? {
+    val lowered = raw.trim().lowercase()
+    if (lowered.isEmpty() || lowered.length > 63) return null
+    if (lowered.startsWith('-') || lowered.endsWith('-')) return null
+    if (lowered.any { !(it in 'a'..'z' || it in '0'..'9' || it == '-') }) return null
+    return lowered
+}
+
+fun isValidTailscaleExitNode(raw: String): Boolean {
+    val trimmed = raw.trim()
+    return trimmed.isNotEmpty() && trimmed.length <= 128 &&
+        !trimmed.contains(',') && trimmed.none { it.isWhitespace() || it.isISOControl() }
+}
+
+/** Validates and normalizes an IPv4 or IPv6 CIDR string, masking host bits to the network address. */
+fun normalizeTailscaleCidr(raw: String): String? {
+    val trimmed = raw.trim()
+    val slash = trimmed.indexOf('/')
+    if (slash <= 0 || slash != trimmed.lastIndexOf('/')) return null
+    val ipText = trimmed.substring(0, slash)
+    val prefixText = trimmed.substring(slash + 1)
+    if (prefixText.isEmpty() || prefixText.startsWith('+')) return null
+    val prefix = prefixText.toIntOrNull() ?: return null
+    // Reject hostnames: InetAddress.getByName performs DNS on non-numeric strings.
+    val looksNumeric = if (ipText.contains(':')) {
+        ipText.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+    } else {
+        ipText.all { it in '0'..'9' || it == '.' } && ipText.count { it == '.' } == 3
+    }
+    if (!looksNumeric) return null
+    val addr = runCatching { InetAddress.getByName(ipText) }.getOrNull() ?: return null
+    return when (addr) {
+        is Inet4Address -> {
+            if (prefix !in 0..32) return null
+            val bytes = addr.address
+            val rawInt = ((bytes[0].toInt() and 0xff) shl 24) or
+                ((bytes[1].toInt() and 0xff) shl 16) or
+                ((bytes[2].toInt() and 0xff) shl 8) or
+                (bytes[3].toInt() and 0xff)
+            val mask = if (prefix == 0) 0 else (-1 shl (32 - prefix))
+            val net = rawInt and mask
+            val netBytes = byteArrayOf(
+                ((net ushr 24) and 0xff).toByte(),
+                ((net ushr 16) and 0xff).toByte(),
+                ((net ushr 8) and 0xff).toByte(),
+                (net and 0xff).toByte(),
+            )
+            "${InetAddress.getByAddress(netBytes).hostAddress}/$prefix"
+        }
+        is Inet6Address -> {
+            if (prefix !in 0..128) return null
+            val bytes = addr.address.copyOf()
+            var remaining = prefix
+            for (i in bytes.indices) {
+                if (remaining >= 8) {
+                    remaining -= 8
+                } else if (remaining > 0) {
+                    val mask = (0xff shl (8 - remaining)) and 0xff
+                    bytes[i] = (bytes[i].toInt() and mask).toByte()
+                    remaining = 0
+                } else {
+                    bytes[i] = 0
+                }
+            }
+            "${formatIpv6Canonical(bytes)}/$prefix"
+        }
+        else -> null
+    }
+}
+
+private fun formatIpv6Canonical(bytes: ByteArray): String {
+    val hextets = IntArray(8) { index ->
+        ((bytes[index * 2].toInt() and 0xff) shl 8) or (bytes[index * 2 + 1].toInt() and 0xff)
+    }
+    var bestStart = -1
+    var bestLen = 0
+    var runStart = -1
+    for (i in 0..8) {
+        if (i < 8 && hextets[i] == 0) {
+            if (runStart == -1) runStart = i
+        } else if (runStart != -1) {
+            val len = i - runStart
+            if (len > 1 && len > bestLen) {
+                bestStart = runStart
+                bestLen = len
+            }
+            runStart = -1
+        }
+    }
+    if (bestStart == -1) {
+        return hextets.joinToString(":") { it.toString(16) }
+    }
+    val left = (0 until bestStart).joinToString(":") { hextets[it].toString(16) }
+    val right = (bestStart + bestLen until 8).joinToString(":") { hextets[it].toString(16) }
+    return "$left::$right"
+}
+
+/** Built-in fallback DoH resolvers, matching `manis_profile::default_proxy_dns_servers()`. */
+val DEFAULT_PROXY_DNS_SERVERS = listOf(
+    "https://223.5.5.5/dns-query",
+    "https://1.12.12.12/dns-query",
+)
+
+/** Validates a custom DoH endpoint URL (`https://host[/path]`, no whitespace/control chars). */
+fun isValidProxyDnsUrl(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 1_024) return false
+    if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return false
+    return runCatching {
+        val uri = URI(trimmed)
+        uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+    }.getOrDefault(false)
+}
+
+/**
+ * Computes the effective DoH entries in exact desktop priority order:
+ * 1. User-customized [MobileConfig.proxyDnsEntries] (when non-empty)
+ * 2. Subscription-discovered DoH servers (with subscription name origin tags)
+ * 3. Built-in [DEFAULT_PROXY_DNS_SERVERS]
+ */
+fun effectiveProxyDns(config: MobileConfig): EffectiveProxyDns {
+    fun subscriptionOrigin(url: String): String? = config.subscriptions
+        .filter { it.enabled }
+        .firstOrNull { sub -> sub.discoveredDns.any { it == url } }
+        ?.name
+        ?.takeIf { it.isNotBlank() }
+
+    if (config.proxyDnsEntries.isNotEmpty()) {
+        return EffectiveProxyDns(
+            source = ProxyDnsSourceKind.Custom,
+            entries = config.proxyDnsEntries.take(MAX_PROXY_DNS_SERVERS).map { entry ->
+                EffectiveProxyDnsEntry(
+                    url = entry.url,
+                    enabled = entry.enabled,
+                    origin = subscriptionOrigin(entry.url),
+                )
+            },
+        )
+    }
+
+    val seen = LinkedHashSet<String>()
+    val fromSubscriptions = mutableListOf<EffectiveProxyDnsEntry>()
+    for ((index, sub) in config.subscriptions.withIndex()) {
+        if (!sub.enabled) continue
+        val label = sub.name.ifBlank { "订阅 ${index + 1}" }
+        for (url in sub.discoveredDns) {
+            if (seen.add(url)) {
+                fromSubscriptions += EffectiveProxyDnsEntry(url = url, enabled = true, origin = label)
+                if (fromSubscriptions.size >= MAX_PROXY_DNS_SERVERS) break
+            }
+        }
+        if (fromSubscriptions.size >= MAX_PROXY_DNS_SERVERS) break
+    }
+    if (fromSubscriptions.isEmpty() && config.discoveredDns.isNotEmpty()) {
+        for (url in config.discoveredDns.take(MAX_PROXY_DNS_SERVERS)) {
+            if (seen.add(url)) {
+                fromSubscriptions += EffectiveProxyDnsEntry(url = url, enabled = true, origin = null)
+            }
+        }
+    }
+    if (fromSubscriptions.isNotEmpty()) {
+        return EffectiveProxyDns(
+            source = ProxyDnsSourceKind.Subscription,
+            entries = fromSubscriptions,
+        )
+    }
+
+    return EffectiveProxyDns(
+        source = ProxyDnsSourceKind.Default,
+        entries = DEFAULT_PROXY_DNS_SERVERS.map { url ->
+            EffectiveProxyDnsEntry(url = url, enabled = true, origin = null)
+        },
+    )
+}
 
 private val ruleIds = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
 
@@ -91,8 +373,17 @@ private val ruleGroupIds = java.util.concurrent.atomic.AtomicLong(System.current
 /** A locally unique rule group identity, kept in the workspace file and referenced by its rules. */
 internal fun nextRuleGroupId(): String = "rg-" + ruleGroupIds.incrementAndGet()
 
+private val remoteRuleSourceIds = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+
+/** A locally unique remote rule source identity. */
+internal fun nextRemoteRuleSourceId(): String = "qx-" + remoteRuleSourceIds.incrementAndGet()
+
+/** Key representing the manual rules block inside [MobileConfig.ruleGroupOrder]. */
+const val MANUAL_RULE_BLOCK_KEY = "manual"
+
 /** Encrypted DoH resolvers, matching the desktop build; the default. */
 const val PROXY_DNS_DOH = "doh"
+
 /** The active network's own resolvers, as reported by `ConnectivityManager`. */
 const val PROXY_DNS_SYSTEM = "system"
 
@@ -102,28 +393,58 @@ data class MobileConfig(
     val subscriptions: List<SubscriptionEntry> = emptyList(),
     val nodes: List<NodeEntry> = emptyList(),
     val groups: List<GroupEntry> = emptyList(),
-    /** Ordered rule groups, matched before the manual rules; empty means one manual list. */
+    /** Ordered local rule groups. */
     val ruleGroups: List<RuleGroupEntry> = emptyList(),
+    /** Remote QX/Clash rule list subscriptions. */
+    val remoteRuleSources: List<RemoteRuleSourceEntry> = emptyList(),
+    /** Unified priority order of local rule group IDs, remote rule source IDs, and `"manual"`. */
+    val ruleGroupOrder: List<String> = emptyList(),
+    /** Configurable fallback policy for `MATCH` when no explicit manual `FINAL` rule exists. */
+    val defaultRuleTarget: String = "__MANIS_GLOBAL__",
     val ruleEntries: List<RuleEntry> = emptyList(),
     /**
-     * How proxy server hostnames are resolved: [PROXY_DNS_DOH] (encrypted, same as desktop) or
-     * [PROXY_DNS_SYSTEM] (the active network's resolvers, which a carrier can answer with a
-     * blocked address).
+     * How proxy server hostnames are resolved when no custom or discovered DoH entries apply:
+     * [PROXY_DNS_DOH] (encrypted, same as desktop) or [PROXY_DNS_SYSTEM].
      */
     val proxyDns: String = PROXY_DNS_DOH,
     /**
-     * Custom resolvers for proxy server hostnames, e.g. an airport's own DoH endpoint.
-     * Takes precedence over [proxyDns] when not empty.
+     * User-managed DoH entries (URL + individual enabled toggle), matching desktop `proxy-dns.conf`.
+     * Takes precedence over discovered & built-in defaults when non-empty.
      */
-    val proxyDnsServers: List<String> = emptyList(),
+    val proxyDnsEntries: List<ProxyDnsEntry> = emptyList(),
     /**
      * Resolvers read from the subscription document; refreshed by the app, never edited by hand.
-     * Only used when [proxyDnsServers] is empty.
+     * Only used when [proxyDnsEntries] is empty.
      */
     val discoveredDns: List<String> = emptyList(),
     /** A node picked while the VPN was off; applied as soon as the core is running. */
     val pendingNode: String? = null,
+    /** Built-in Tailscale outbound configuration. */
+    val tailscale: TailscaleConfig = TailscaleConfig(),
 ) {
+    /** Enabled custom DoH server URLs (legacy compatibility accessor). */
+    val proxyDnsServers: List<String>
+        get() = proxyDnsEntries.filter { it.enabled }.map { it.url }
+
+    /**
+     * Normalized priority order containing every local rule group ID, remote rule source ID, and
+     * [MANUAL_RULE_BLOCK_KEY] exactly once.
+     */
+    fun normalizedRuleBlockOrder(): List<String> {
+        val valid = LinkedHashSet<String>()
+        ruleGroups.forEach { valid += it.id }
+        remoteRuleSources.forEach { valid += it.id }
+        valid += MANUAL_RULE_BLOCK_KEY
+        val ordered = LinkedHashSet<String>()
+        for (key in ruleGroupOrder) {
+            if (key in valid) ordered += key
+        }
+        for (key in valid) {
+            ordered += key
+        }
+        return ordered.toList()
+    }
+
     fun toJson(): String {
         val subscriptionsJson = JSONArray()
         for (entry in subscriptions) {
@@ -132,6 +453,13 @@ data class MobileConfig(
                     .put("name", entry.name)
                     .put("url", entry.url)
                     .put("enabled", entry.enabled)
+                    .put("refresh_interval", entry.refreshInterval)
+                    .put("discovered_dns", JSONArray(entry.discoveredDns))
+                    .put("updated_at", entry.updatedAtEpochSecs ?: JSONObject.NULL)
+                    .put("upload_bytes", entry.uploadBytes ?: JSONObject.NULL)
+                    .put("download_bytes", entry.downloadBytes ?: JSONObject.NULL)
+                    .put("total_bytes", entry.totalBytes ?: JSONObject.NULL)
+                    .put("expire_epoch", entry.expireEpochSecs ?: JSONObject.NULL)
                     .put("cache_path", subscriptionCachePath(entry.url)),
             )
         }
@@ -144,13 +472,17 @@ data class MobileConfig(
             groupsJson.put(
                 JSONObject()
                     .put("name", group.name)
+                    .put("icon", group.icon)
                     .put("strategy", group.strategy)
                     .put("subscription_indexes", JSONArray(group.subscriptionIndexes))
                     .put("node_indexes", JSONArray(group.nodeIndexes))
+                    .put("direct_policies", JSONArray(group.directPolicies))
                     .put("filter", group.filter ?: JSONObject.NULL)
                     .put("selected_names", JSONArray(group.selectedNames))
                     .put("scope", group.scope)
-                    .put("keyword", group.keyword ?: JSONObject.NULL),
+                    .put("keyword", group.keyword ?: JSONObject.NULL)
+                    .put("tolerance", group.tolerance)
+                    .put("interval_secs", group.intervalSecs),
             )
         }
         val ruleGroupsJson = JSONArray()
@@ -161,6 +493,20 @@ data class MobileConfig(
                     .put("name", group.name)
                     .put("policy", group.policy)
                     .put("enabled", group.enabled),
+            )
+        }
+        val remoteSourcesJson = JSONArray()
+        for (source in remoteRuleSources) {
+            remoteSourcesJson.put(
+                JSONObject()
+                    .put("id", source.id)
+                    .put("name", source.name)
+                    .put("url", source.url)
+                    .put("target", source.target)
+                    .put("enabled", source.enabled)
+                    .put("refresh_interval", source.refreshInterval)
+                    .put("updated_at", source.updatedAtEpochSecs ?: JSONObject.NULL)
+                    .put("rule_count", source.ruleCount),
             )
         }
         val ruleEntriesJson = JSONArray()
@@ -175,17 +521,36 @@ data class MobileConfig(
                     .put("group_id", rule.groupId ?: JSONObject.NULL),
             )
         }
+        val proxyDnsEntriesJson = JSONArray()
+        for (entry in proxyDnsEntries) {
+            proxyDnsEntriesJson.put(
+                JSONObject()
+                    .put("url", entry.url)
+                    .put("enabled", entry.enabled),
+            )
+        }
+        val tailscaleJson = JSONObject()
+            .put("enabled", tailscale.enabled)
+            .put("auth_key", tailscale.authKey?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("hostname", tailscale.hostname?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("subnet_cidrs", JSONArray(tailscale.subnetCidrs))
+            .put("exit_node", tailscale.exitNode?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
         return JSONObject()
             .put("proxy_dns", proxyDns)
+            .put("proxy_dns_entries", proxyDnsEntriesJson)
             .put("proxy_dns_servers", JSONArray(proxyDnsServers))
             .put("discovered_dns", JSONArray(discoveredDns))
             .put("pending_node", pendingNode ?: JSONObject.NULL)
+            .put("tailscale", tailscaleJson)
             .put("mode", mode)
             .put("mixed_port", mixedPort)
             .put("subscriptions", subscriptionsJson)
             .put("nodes", nodesJson)
             .put("groups", groupsJson)
             .put("rule_groups", ruleGroupsJson)
+            .put("remote_rule_sources", remoteSourcesJson)
+            .put("rule_group_order", JSONArray(ruleGroupOrder))
+            .put("default_rule_target", defaultRuleTarget)
             .put("rule_entries", ruleEntriesJson)
             // Older builds only understand the QX text, so keep a compatible projection of the
             // manual rules. Group rules belong to a group-only concept those builds cannot see.
@@ -202,18 +567,25 @@ data class MobileConfig(
             val subscriptions = mutableListOf<SubscriptionEntry>()
             json.optJSONArray("subscriptions")?.let { array ->
                 for (index in 0 until array.length()) {
-                    val item = array.getJSONObject(index)
+                    val item = array.optJSONObject(index) ?: continue
                     subscriptions += SubscriptionEntry(
                         name = item.optString("name"),
                         url = item.optString("url"),
                         enabled = item.optBoolean("enabled", true),
+                        refreshInterval = item.optString("refresh_interval").ifBlank { "manual" },
+                        discoveredDns = item.optJSONArray("discovered_dns").strings(),
+                        updatedAtEpochSecs = item.optNullableLong("updated_at"),
+                        uploadBytes = item.optNullableLong("upload_bytes"),
+                        downloadBytes = item.optNullableLong("download_bytes"),
+                        totalBytes = item.optNullableLong("total_bytes"),
+                        expireEpochSecs = item.optNullableLong("expire_epoch"),
                     )
                 }
             }
             val nodes = mutableListOf<NodeEntry>()
             json.optJSONArray("nodes")?.let { array ->
                 for (index in 0 until array.length()) {
-                    val item = array.getJSONObject(index)
+                    val item = array.optJSONObject(index) ?: continue
                     nodes += NodeEntry(
                         link = item.optString("link"),
                         enabled = item.optBoolean("enabled", true),
@@ -223,16 +595,20 @@ data class MobileConfig(
             val groups = mutableListOf<GroupEntry>()
             json.optJSONArray("groups")?.let { array ->
                 for (index in 0 until array.length()) {
-                    val item = array.getJSONObject(index)
+                    val item = array.optJSONObject(index) ?: continue
                     groups += GroupEntry(
                         name = item.optString("name"),
+                        icon = item.optString("icon").takeIf { it.isNotBlank() && it != "null" } ?: "none",
                         strategy = item.optString("strategy", "select"),
                         subscriptionIndexes = item.optJSONArray("subscription_indexes").ints(),
                         nodeIndexes = item.optJSONArray("node_indexes").ints(),
+                        directPolicies = item.optJSONArray("direct_policies").strings(),
                         filter = item.optString("filter").takeIf { it.isNotBlank() && it != "null" },
                         selectedNames = item.optJSONArray("selected_names").strings(),
                         scope = item.optString("scope", "all"),
                         keyword = item.optString("keyword").takeIf { it.isNotBlank() && it != "null" },
+                        tolerance = item.optInt("tolerance", 50).coerceIn(10, 5000),
+                        intervalSecs = item.optInt("interval_secs", 300).coerceIn(60, 86400),
                     )
                 }
             }
@@ -252,20 +628,76 @@ data class MobileConfig(
                     )
                 }
             }
-            val servers = mutableListOf<String>()
-            json.optJSONArray("proxy_dns_servers")?.let { array ->
+            val remoteRuleSources = mutableListOf<RemoteRuleSourceEntry>()
+            json.optJSONArray("remote_rule_sources")?.let { array ->
                 for (index in 0 until array.length()) {
-                    val value = array.optString(index).trim()
-                    if (value.isNotEmpty()) servers += value
+                    val item = array.optJSONObject(index) ?: continue
+                    val url = item.optString("url").trim()
+                    if (url.isEmpty()) continue
+                    val id = item.optString("id").takeIf { it.isNotBlank() } ?: nextRemoteRuleSourceId()
+                    if (remoteRuleSources.any { it.id == id }) continue
+                    remoteRuleSources += RemoteRuleSourceEntry(
+                        id = id,
+                        name = item.optString("name").trim().ifBlank { "远程规则集 ${remoteRuleSources.size + 1}" },
+                        url = url,
+                        target = item.optString("target").ifBlank { "__MANIS_GLOBAL__" },
+                        enabled = item.optBoolean("enabled", true),
+                        refreshInterval = item.optString("refresh_interval").ifBlank { "24h" },
+                        updatedAtEpochSecs = item.optNullableLong("updated_at"),
+                        ruleCount = item.optInt("rule_count", 0).coerceAtLeast(0),
+                    )
+                }
+            }
+            val proxyDnsEntries = mutableListOf<ProxyDnsEntry>()
+            val entriesArray = json.optJSONArray("proxy_dns_entries")
+            if (entriesArray != null) {
+                for (index in 0 until entriesArray.length()) {
+                    val item = entriesArray.optJSONObject(index) ?: continue
+                    val url = item.optString("url").trim()
+                    if (url.isNotEmpty() && proxyDnsEntries.none { it.url == url }) {
+                        proxyDnsEntries += ProxyDnsEntry(
+                            url = url,
+                            enabled = item.optBoolean("enabled", true),
+                        )
+                    }
+                }
+            } else {
+                json.optJSONArray("proxy_dns_servers")?.let { array ->
+                    for (index in 0 until array.length()) {
+                        val url = array.optString(index).trim()
+                        if (url.isNotEmpty() && proxyDnsEntries.none { it.url == url }) {
+                            proxyDnsEntries += ProxyDnsEntry(url = url, enabled = true)
+                        }
+                    }
                 }
             }
             val discovered = mutableListOf<String>()
             json.optJSONArray("discovered_dns")?.let { array ->
                 for (index in 0 until array.length()) {
                     val value = array.optString(index).trim()
-                    if (value.isNotEmpty()) discovered += value
+                    if (value.isNotEmpty() && value !in discovered) discovered += value
                 }
             }
+            val defaultTarget = json.optString("default_rule_target")
+                .takeIf { it.isNotBlank() && it != "null" }
+                ?: "__MANIS_GLOBAL__"
+            val tailscale = json.optJSONObject("tailscale")?.let { ts ->
+                val subnets = ts.optJSONArray("subnet_cidrs").strings()
+                    .mapNotNull(::normalizeTailscaleCidr)
+                    .filter { it != TAILSCALE_IPV4_CIDR && it != TAILSCALE_IPV6_CIDR }
+                    .distinct()
+                    .take(MAX_TAILSCALE_SUBNETS)
+                TailscaleConfig(
+                    enabled = ts.optBoolean("enabled", false),
+                    authKey = ts.optString("auth_key").takeIf { it.isNotBlank() && it != "null" },
+                    hostname = ts.optString("hostname")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        ?.let(::normalizeTailscaleHostname),
+                    subnetCidrs = subnets,
+                    exitNode = ts.optString("exit_node")
+                        .takeIf { it.isNotBlank() && it != "null" && isValidTailscaleExitNode(it) },
+                )
+            } ?: TailscaleConfig()
             return MobileConfig(
                 mode = json.optString("mode", "rule"),
                 mixedPort = json.optInt("mixed_port", 7890),
@@ -273,14 +705,18 @@ data class MobileConfig(
                 nodes = nodes,
                 groups = groups,
                 ruleGroups = ruleGroups,
+                remoteRuleSources = remoteRuleSources,
+                ruleGroupOrder = json.optJSONArray("rule_group_order").strings(),
+                defaultRuleTarget = defaultTarget,
                 ruleEntries = parseRuleEntries(json, ruleGroups.map { it.id }.toSet()),
                 proxyDns = when (json.optString("proxy_dns")) {
                     PROXY_DNS_SYSTEM -> PROXY_DNS_SYSTEM
                     else -> PROXY_DNS_DOH
                 },
-                proxyDnsServers = servers,
-                discoveredDns = discovered,
+                proxyDnsEntries = proxyDnsEntries.take(MAX_PROXY_DNS_SERVERS),
+                discoveredDns = discovered.take(MAX_PROXY_DNS_SERVERS),
                 pendingNode = json.optString("pending_node").takeIf { it.isNotBlank() && it != "null" },
+                tailscale = tailscale,
             )
         }
 
@@ -299,6 +735,16 @@ data class MobileConfig(
                 temporary.delete()
             }
         }
+    }
+}
+
+private fun JSONObject.optNullableLong(key: String): Long? {
+    if (!has(key) || isNull(key)) return null
+    val raw = opt(key)
+    return when (raw) {
+        is Number -> raw.toLong()
+        is String -> raw.toLongOrNull()
+        else -> null
     }
 }
 
@@ -411,10 +857,29 @@ object Workspace {
     /** The workspace as the core last received it; edits are diffs against this. */
     private var appliedSignature: String? = null
 
-    /** Everything the core reads, without the phone-only pending selection. */
+    /** Everything the core reads, without phone-only UI metadata or pending node choice. */
     private fun MobileConfig.coreSignature(): String {
         val json = JSONObject(toJson())
         json.remove("pending_node")
+        json.optJSONArray("subscriptions")?.let { array ->
+            for (i in 0 until array.length()) {
+                array.optJSONObject(i)?.apply {
+                    remove("updated_at")
+                    remove("upload_bytes")
+                    remove("download_bytes")
+                    remove("total_bytes")
+                    remove("expire_epoch")
+                }
+            }
+        }
+        json.optJSONArray("remote_rule_sources")?.let { array ->
+            for (i in 0 until array.length()) {
+                array.optJSONObject(i)?.apply {
+                    remove("updated_at")
+                    remove("rule_count")
+                }
+            }
+        }
         return json.toString()
     }
 
@@ -438,6 +903,13 @@ object Workspace {
         pending.value = appliedSignature != null && next.coreSignature() != appliedSignature
     }
 
+    /** Persists non-structural refresh metadata (timestamps, quota, discovered DNS) silently. */
+    fun updateMetadata(transform: (MobileConfig) -> MobileConfig) {
+        val next = transform(config.value)
+        config.value = next
+        MobileConfig.save(AppContext.get(), next)
+    }
+
     /** Marks the current workspace as applied, so the apply action disappears. */
     fun markApplied() {
         appliedSignature = config.value.coreSignature()
@@ -459,8 +931,20 @@ object Workspace {
     }
 
     /** Records resolvers discovered from the subscription; not a user edit, so no pending change. */
-    fun setDiscoveredDns(servers: List<String>) {
-        val next = config.value.copy(discoveredDns = servers)
+    fun setDiscoveredDns(servers: List<String>, perSubscription: Map<String, List<String>> = emptyMap()) {
+        val current = config.value
+        val updatedSubs = if (perSubscription.isEmpty()) {
+            current.subscriptions
+        } else {
+            current.subscriptions.map { sub ->
+                val found = perSubscription[sub.url]
+                if (found != null) sub.copy(discoveredDns = found) else sub
+            }
+        }
+        val next = current.copy(
+            subscriptions = updatedSubs,
+            discoveredDns = servers.take(MAX_PROXY_DNS_SERVERS),
+        )
         config.value = next
         MobileConfig.save(AppContext.get(), next)
     }

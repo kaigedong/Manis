@@ -5,7 +5,7 @@ use super::{
     load_custom_proxy_dns_entries_in, load_local_routing_rule_groups_in,
     load_managed_policy_groups_in, load_qx_rule_sources_in, load_routing_mode_in,
     load_routing_rule_group_order_in, load_single_node_sources_in, load_subscription_sources_in,
-    normalized_routing_rule_group_order, profile_mode, record_event,
+    load_tailscale_config_in, normalized_routing_rule_group_order, profile_mode, record_event,
 };
 
 pub(super) fn compile_saved_profile(
@@ -230,6 +230,19 @@ fn apply_saved_routing(
                 .ensure_global_match()
                 .map_err(|error| LoadError::Runtime(error.to_string()))?;
         }
+    }
+    let tailscale = load_tailscale_config_in(store_dir).map_err(|error| {
+        LoadError::Runtime(format!(
+            "saved Tailscale configuration could not be read: {error}"
+        ))
+    })?;
+    if tailscale.enabled {
+        let proxy = tailscale
+            .to_proxy()
+            .map_err(|error| LoadError::Runtime(error.to_string()))?;
+        profile
+            .attach_tailscale(proxy, &tailscale.subnet_cidrs)
+            .map_err(|error| LoadError::Runtime(error.to_string()))?;
     }
     // One gate for every arm: a local group's target can outlive the policy it names, exactly like
     // a source's can, and a dangling policy must fail here instead of reaching the core.

@@ -314,10 +314,22 @@ pub(crate) struct ConfigSummaryData {
     pub(crate) subscriptions: Vec<RedactedSubscriptionData>,
     pub(crate) single_nodes: Vec<RedactedSingleNodeData>,
     pub(crate) custom_proxy_dns: Vec<ProxyDnsEntryData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tailscale: Option<RedactedTailscaleData>,
     pub(crate) policy_groups: Vec<String>,
     pub(crate) manual_rule_count: usize,
     pub(crate) local_rule_group_count: usize,
     pub(crate) remote_rule_source_count: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub(crate) struct RedactedTailscaleData {
+    pub(crate) enabled: bool,
+    pub(crate) hostname: String,
+    pub(crate) has_auth_key: bool,
+    pub(crate) subnet_cidrs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) exit_node: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]

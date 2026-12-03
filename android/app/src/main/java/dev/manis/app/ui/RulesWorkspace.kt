@@ -72,13 +72,22 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import dev.manis.app.R
+import dev.manis.app.data.MANUAL_RULE_BLOCK_KEY
 import dev.manis.app.data.MobileConfig
+import dev.manis.app.data.ParsedRemoteRule
 import dev.manis.app.data.RULE_KINDS
+import dev.manis.app.data.RemoteRuleCache
+import dev.manis.app.data.RemoteRuleSourceEntry
 import dev.manis.app.data.RuleEntry
 import dev.manis.app.data.RuleGroupEntry
 import dev.manis.app.data.Workspace
 import dev.manis.app.data.nextRuleGroupId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /** An open rule editor: a new rule for [entry]'s group, or the rule at [index] in the flat list. */
@@ -115,17 +124,23 @@ private val RuleRowStep = PipelineRuleHeight + PipelineGap
 fun RulesWorkspace(onMessage: (String) -> Unit) {
     val colors = LocalManisColors.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val config = Workspace.config.value
     val pending = Workspace.pending.value
+    val blockOrder = remember(config.ruleGroups, config.remoteRuleSources, config.ruleGroupOrder) {
+        config.normalizedRuleBlockOrder()
+    }
     var ruleEditor by remember { mutableStateOf<RuleEditor?>(null) }
     var groupEditor by remember { mutableStateOf<GroupEditor?>(null) }
-    // Collapsed sections by id: survives rotation, and an unknown id stays expanded.
+    var remoteEditor by remember { mutableStateOf<RemoteRuleSourceEntry?>(null) }
+    var creatingRemote by remember { mutableStateOf(false) }
+    var refreshingRemoteId by remember { mutableStateOf<String?>(null) }
     var collapsed by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var expandedRemotes by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var draggingId by remember { mutableStateOf<Long?>(null) }
     var draggingIndex by remember { mutableStateOf(-1) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
-    // A dragged header floats alone; the list keeps its order until the drop.
-    var draggingGroupId by remember { mutableStateOf<String?>(null) }
+    var draggingBlockKey by remember { mutableStateOf<String?>(null) }
     var groupDragOffset by remember { mutableFloatStateOf(0f) }
     var groupDropIndex by remember { mutableStateOf<Int?>(null) }
     var groupDropLineY by remember { mutableStateOf<Float?>(null) }
@@ -137,7 +152,6 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
         Workspace.update { it.copy(ruleEntries = entries) }
     }
 
-    /** The rules of one section, live: a null [groupId] is the manual section. */
     fun sectionRules(groupId: String?): List<RuleEntry> =
         Workspace.config.value.ruleEntries.filter { it.groupId == groupId }
 
@@ -153,7 +167,6 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
         val section = sectionRules(groupId).toMutableList()
         if (from !in section.indices || to !in section.indices) return
         section.add(to, section.removeAt(from))
-        // Refill this section's slots in the flat list; the other sections keep their positions.
         val ordered = section.iterator()
         saveEntries(
             Workspace.config.value.ruleEntries.map {
@@ -162,16 +175,16 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
         )
     }
 
-    /** One group swapped with its neighbour: the menu path to the same order a drag produces. */
-    fun moveGroup(index: Int, delta: Int) {
-        val to = index + delta
+    fun moveBlock(index: Int, delta: Int) {
         Workspace.update { current ->
-            if (index !in current.ruleGroups.indices || to !in current.ruleGroups.indices) {
+            val order = current.normalizedRuleBlockOrder().toMutableList()
+            val to = index + delta
+            if (index !in order.indices || to !in order.indices) {
                 current
             } else {
-                val groups = current.ruleGroups.toMutableList()
-                groups.add(to, groups.removeAt(index))
-                current.copy(ruleGroups = groups)
+                order.add(to, order.removeAt(index))
+                val localById = current.ruleGroups.associateBy { it.id }
+                current.copy(ruleGroupOrder = order, ruleGroups = order.mapNotNull { localById[it] })
             }
         }
     }
@@ -188,25 +201,18 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
         }
     }
 
-    /** A group header as currently laid out, or null when that group is scrolled out of view. */
-    fun groupHeader(groupId: String) =
-        listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "group-$groupId" }
+    fun blockHeader(key: String) =
+        listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "block-$key" }
 
-    /**
-     * The slot and the line the dragged header would land in. The header follows the finger, so its
-     * centre is where it was laid out plus the drag offset; it goes before the first other header
-     * whose centre is still below that, and last when none is. Headers off screen keep their order,
-     * which is what the finger is passing anyway.
-     */
     fun trackGroupDrop() {
-        val id = draggingGroupId ?: return
-        val header = groupHeader(id) ?: return
-        val others = Workspace.config.value.ruleGroups.filterNot { it.id == id }
+        val id = draggingBlockKey ?: return
+        val header = blockHeader(id) ?: return
+        val others = Workspace.config.value.normalizedRuleBlockOrder().filterNot { it == id }
         val centre = header.offset + header.size / 2f + groupDragOffset
         var slot = others.size
         var line: Float? = null
-        for ((index, group) in others.withIndex()) {
-            val info = groupHeader(group.id) ?: continue
+        for ((index, key) in others.withIndex()) {
+            val info = blockHeader(key) ?: continue
             if (centre < info.offset + info.size / 2f) {
                 slot = index
                 line = info.offset.toFloat()
@@ -215,32 +221,30 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
             slot = index + 1
             line = (info.offset + info.size).toFloat()
         }
-        // Item offsets are measured from the content, which starts below the top content padding.
         val padding = listState.layoutInfo.beforeContentPadding
         groupDropIndex = slot
         groupDropLineY = line?.let { it + padding }
     }
 
-    /** Drops the drag without touching the order, which nothing has changed yet. */
     fun cancelGroupDrag() {
-        draggingGroupId = null
+        draggingBlockKey = null
         groupDragOffset = 0f
         groupDropIndex = null
         groupDropLineY = null
     }
 
-    /** One move, and only when the header actually left its slot. */
     fun dropGroup() {
-        val id = draggingGroupId
+        val id = draggingBlockKey
         val slot = groupDropIndex
         cancelGroupDrag()
         if (id == null || slot == null) return
         Workspace.update { current ->
-            val from = current.ruleGroups.indexOfFirst { it.id == id }
+            val order = current.normalizedRuleBlockOrder().toMutableList()
+            val from = order.indexOf(id)
             if (from < 0 || from == slot) return@update current
-            val groups = current.ruleGroups.toMutableList()
-            groups.add(slot, groups.removeAt(from))
-            current.copy(ruleGroups = groups)
+            order.add(slot, order.removeAt(from))
+            val localById = current.ruleGroups.associateBy { it.id }
+            current.copy(ruleGroupOrder = order, ruleGroups = order.mapNotNull { localById[it] })
         }
     }
 
@@ -251,18 +255,26 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
 
     Column(Modifier.fillMaxSize().background(colors.surfaceBase)) {
         ManisPageHeader(
-            title = "分流规则",
+            title = tr("分流规则", "Routing Rules"),
             trailing = {
                 CompositionLocalProvider(LocalManisTightActions provides true) {
                     ManisButton(
-                        "新建组",
+                        tr("远程", "Remote"),
+                        modifier = Modifier.widthIn(min = 56.dp),
+                        onClick = {
+                            remoteEditor = null
+                            creatingRemote = true
+                        },
+                    )
+                    Spacer(Modifier.width(ManisDimens.spaceXs))
+                    ManisButton(
+                        tr("新建组", "New Group"),
                         modifier = Modifier.widthIn(min = 64.dp),
                         onClick = {
                             groupEditor = GroupEditor(
                                 group = RuleGroupEntry(
                                     id = nextRuleGroupId(),
                                     name = "",
-                                    // A new group routes to the first policy group when there is one.
                                     policy = config.groups.firstOrNull()?.name ?: "__MANIS_GLOBAL__",
                                 ),
                                 saved = false,
@@ -274,7 +286,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                         pending = pending,
                         onApply = {
                             applyWorkspace(context)
-                            onMessage("已应用工作区")
+                            onMessage(tr("已应用工作区", "Workspace applied"))
                         },
                     )
                 }
@@ -282,6 +294,12 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
         )
 
         Box(Modifier.fillMaxSize()) {
+            val localById = remember(config.ruleGroups) { config.ruleGroups.associateBy { it.id } }
+            val remoteById = remember(config.remoteRuleSources) { config.remoteRuleSources.associateBy { it.id } }
+            val manualRules = remember(config.ruleEntries) { config.ruleEntries.filter { it.groupId == null } }
+            val pageEmpty = config.ruleGroups.isEmpty() && config.remoteRuleSources.isEmpty() && config.ruleEntries.isEmpty()
+            val totalRemoteRules = config.remoteRuleSources.sumOf { it.ruleCount }
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -294,179 +312,346 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(PipelineGap),
             ) {
                 item(key = "rules-meta") {
+                    val meta = buildString {
+                        append(tr("${config.ruleGroups.size} 本地组", "${config.ruleGroups.size} local"))
+                        if (config.remoteRuleSources.isNotEmpty()) {
+                            append(" · ")
+                            append(tr("${config.remoteRuleSources.size} 远程集 ($totalRemoteRules)", "${config.remoteRuleSources.size} remote ($totalRemoteRules)"))
+                        }
+                        append(" · ")
+                        append(tr("${config.ruleEntries.size} 条", "${config.ruleEntries.size} rules"))
+                    }
                     PipelineMeta(
-                        meta = "${config.ruleGroups.size} 组 · ${config.ruleEntries.size} 条",
-                        hint = "自上而下依次匹配",
+                        meta = meta,
+                        hint = tr("自上而下依次匹配", "Top-to-bottom priority"),
                     )
                 }
-                for ((index, group) in config.ruleGroups.withIndex()) {
-                    val rules = config.ruleEntries.filter { it.groupId == group.id }
-                    val expanded = group.id !in collapsed
-                    item(key = "group-${group.id}") {
-                        PipelineCard(
-                            order = orderLabel(index + 1),
-                            title = group.name,
-                            target = policyLabel(group.policy),
-                            count = rules.size,
-                            titleColor = if (group.enabled) colors.textPrimary else colors.textTertiary,
-                            expanded = expanded,
-                            dragging = draggingGroupId == group.id,
-                            // After a drop the section settles into its new slot instead of jumping.
-                            modifier = if (draggingGroupId == null) Modifier.animateItem() else Modifier,
-                            onToggleExpanded = {
-                                collapsed = if (expanded) collapsed + group.id else collapsed - group.id
-                            },
-                            grip = {
-                                PipelineGrip(
-                                    key = group.id,
-                                    onDragStart = {
-                                        draggingGroupId = group.id
-                                        groupDragOffset = 0f
-                                        groupDropIndex = null
-                                        groupDropLineY = null
+
+                blockOrder.forEachIndexed { blockIndex, blockKey ->
+                    val localGroup = localById[blockKey]
+                    val remoteSource = remoteById[blockKey]
+                    when {
+                        localGroup != null -> {
+                            val rules = config.ruleEntries.filter { it.groupId == localGroup.id }
+                            val expanded = localGroup.id !in collapsed
+                            item(key = "block-${localGroup.id}") {
+                                PipelineCard(
+                                    order = orderLabel(blockIndex + 1),
+                                    title = localGroup.name,
+                                    target = policyLabel(localGroup.policy),
+                                    count = rules.size,
+                                    titleColor = if (localGroup.enabled) colors.textPrimary else colors.textTertiary,
+                                    expanded = expanded,
+                                    dragging = draggingBlockKey == localGroup.id,
+                                    modifier = if (draggingBlockKey == null) Modifier.animateItem() else Modifier,
+                                    onToggleExpanded = {
+                                        collapsed = if (expanded) collapsed + localGroup.id else collapsed - localGroup.id
                                     },
-                                    onDrag = { delta ->
-                                        groupDragOffset += delta
-                                        trackGroupDrop()
+                                    grip = {
+                                        PipelineGrip(
+                                            key = localGroup.id,
+                                            onDragStart = {
+                                                draggingBlockKey = localGroup.id
+                                                groupDragOffset = 0f
+                                                groupDropIndex = null
+                                                groupDropLineY = null
+                                            },
+                                            onDrag = { delta ->
+                                                groupDragOffset += delta
+                                                trackGroupDrop()
+                                            },
+                                            onDragEnd = ::dropGroup,
+                                            onDragCancel = ::cancelGroupDrag,
+                                            menu = { dismiss ->
+                                                ReorderMenu(
+                                                    canMoveUp = blockIndex > 0,
+                                                    canMoveDown = blockIndex < blockOrder.lastIndex,
+                                                    onMoveUp = {
+                                                        dismiss()
+                                                        moveBlock(blockIndex, -1)
+                                                    },
+                                                    onMoveDown = {
+                                                        dismiss()
+                                                        moveBlock(blockIndex, 1)
+                                                    },
+                                                    onSettings = {
+                                                        dismiss()
+                                                        groupEditor = GroupEditor(localGroup, saved = true)
+                                                    },
+                                                )
+                                            },
+                                        )
                                     },
-                                    onDragEnd = ::dropGroup,
-                                    onDragCancel = ::cancelGroupDrag,
-                                    menu = { dismiss ->
-                                        ReorderMenu(
-                                            canMoveUp = index > 0,
-                                            canMoveDown = index < config.ruleGroups.lastIndex,
-                                            onMoveUp = {
-                                                dismiss()
-                                                moveGroup(index, -1)
+                                    switch = {
+                                        ManisToggle(checked = localGroup.enabled, onCheckedChange = { enabled ->
+                                            Workspace.update { current ->
+                                                current.copy(
+                                                    ruleGroups = current.ruleGroups.map {
+                                                        if (it.id == localGroup.id) it.copy(enabled = enabled) else it
+                                                    },
+                                                )
+                                            }
+                                        })
+                                    },
+                                )
+                            }
+                            if (expanded) {
+                                if (rules.isEmpty()) {
+                                    item(key = "group-empty-${localGroup.id}") {
+                                        PipelineNote(tr("这个组还没有规则。", "No rules in this group yet."))
+                                    }
+                                } else {
+                                    ruleRows(
+                                        rules = rules,
+                                        target = localGroup.policy,
+                                        draggingId = draggingId,
+                                        dragOffset = dragOffset,
+                                        onToggle = ::toggleRule,
+                                        onEdit = ::editRule,
+                                        onDragStart = { at ->
+                                            draggingId = rules[at].id
+                                            draggingIndex = at
+                                            dragOffset = 0f
+                                        },
+                                        onDrag = { delta -> dragRule(localGroup.id, delta) },
+                                        onDragEnd = {
+                                            draggingId = null
+                                            draggingIndex = -1
+                                            dragOffset = 0f
+                                        },
+                                    )
+                                }
+                                item(key = "group-add-${localGroup.id}") {
+                                    PipelineAddRow(
+                                        onClick = {
+                                            ruleEditor = RuleEditor(null, RuleEntry(groupId = localGroup.id))
+                                        },
+                                        extraLabel = tr("组设置", "Group Settings"),
+                                        onExtra = { groupEditor = GroupEditor(localGroup, saved = true) },
+                                    )
+                                }
+                            }
+                        }
+
+                        remoteSource != null -> {
+                            val expanded = remoteSource.id in expandedRemotes
+                            val refreshing = refreshingRemoteId == remoteSource.id
+                            item(key = "block-${remoteSource.id}") {
+                                PipelineCard(
+                                    order = orderLabel(blockIndex + 1),
+                                    title = remoteSource.name,
+                                    target = policyLabel(remoteSource.target),
+                                    meta = tr("远程 · ${remoteSource.ruleCount} 条", "Remote · ${remoteSource.ruleCount}"),
+                                    titleColor = if (remoteSource.enabled) colors.textPrimary else colors.textTertiary,
+                                    expanded = expanded,
+                                    dragging = draggingBlockKey == remoteSource.id,
+                                    modifier = if (draggingBlockKey == null) Modifier.animateItem() else Modifier,
+                                    onToggleExpanded = {
+                                        expandedRemotes = if (expanded) {
+                                            expandedRemotes - remoteSource.id
+                                        } else {
+                                            expandedRemotes + remoteSource.id
+                                        }
+                                    },
+                                    grip = {
+                                        PipelineGrip(
+                                            key = remoteSource.id,
+                                            onDragStart = {
+                                                draggingBlockKey = remoteSource.id
+                                                groupDragOffset = 0f
+                                                groupDropIndex = null
+                                                groupDropLineY = null
                                             },
-                                            onMoveDown = {
-                                                dismiss()
-                                                moveGroup(index, 1)
+                                            onDrag = { delta ->
+                                                groupDragOffset += delta
+                                                trackGroupDrop()
                                             },
-                                            onSettings = {
-                                                dismiss()
-                                                groupEditor = GroupEditor(group, saved = true)
+                                            onDragEnd = ::dropGroup,
+                                            onDragCancel = ::cancelGroupDrag,
+                                            menu = { dismiss ->
+                                                ReorderMenu(
+                                                    canMoveUp = blockIndex > 0,
+                                                    canMoveDown = blockIndex < blockOrder.lastIndex,
+                                                    onMoveUp = {
+                                                        dismiss()
+                                                        moveBlock(blockIndex, -1)
+                                                    },
+                                                    onMoveDown = {
+                                                        dismiss()
+                                                        moveBlock(blockIndex, 1)
+                                                    },
+                                                    onSettings = {
+                                                        dismiss()
+                                                        creatingRemote = false
+                                                        remoteEditor = remoteSource
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    },
+                                    switch = {
+                                        ManisToggle(checked = remoteSource.enabled, onCheckedChange = { enabled ->
+                                            Workspace.update { current ->
+                                                current.copy(
+                                                    remoteRuleSources = current.remoteRuleSources.map {
+                                                        if (it.id == remoteSource.id) it.copy(enabled = enabled) else it
+                                                    },
+                                                )
+                                            }
+                                        })
+                                    },
+                                )
+                            }
+                            if (expanded) {
+                                item(key = "remote-preview-${remoteSource.id}") {
+                                    RemoteRulePreviewCard(
+                                        source = remoteSource,
+                                        refreshing = refreshing,
+                                        onRefresh = {
+                                            if (refreshing) return@RemoteRulePreviewCard
+                                            refreshingRemoteId = remoteSource.id
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    RemoteRuleCache.refreshOne(context, remoteSource)
+                                                }
+                                                refreshingRemoteId = null
+                                                res.onSuccess { count ->
+                                                    applyWorkspace(context)
+                                                    onMessage(tr("已更新「${remoteSource.name}」（$count 条）", "Updated ${remoteSource.name} ($count rules)"))
+                                                }.onFailure { err ->
+                                                    onMessage(tr("刷新失败：${err.message}", "Refresh failed: ${err.message}"))
+                                                }
+                                            }
+                                        },
+                                        onEdit = {
+                                            creatingRemote = false
+                                            remoteEditor = remoteSource
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        blockKey == MANUAL_RULE_BLOCK_KEY -> {
+                            val manualExpanded = ManualSectionKey !in collapsed
+                            item(key = "block-$MANUAL_RULE_BLOCK_KEY") {
+                                PipelineCard(
+                                    order = orderLabel(blockIndex + 1),
+                                    title = tr(ManualSectionTitle, "Manual Rules"),
+                                    target = null,
+                                    meta = tr("${manualRules.size} 条", "${manualRules.size} rules"),
+                                    expanded = manualExpanded,
+                                    dragging = draggingBlockKey == MANUAL_RULE_BLOCK_KEY,
+                                    modifier = if (draggingBlockKey == null) Modifier.animateItem() else Modifier,
+                                    onToggleExpanded = {
+                                        collapsed = if (manualExpanded) {
+                                            collapsed + ManualSectionKey
+                                        } else {
+                                            collapsed - ManualSectionKey
+                                        }
+                                    },
+                                    grip = {
+                                        PipelineGrip(
+                                            key = MANUAL_RULE_BLOCK_KEY,
+                                            onDragStart = {
+                                                draggingBlockKey = MANUAL_RULE_BLOCK_KEY
+                                                groupDragOffset = 0f
+                                                groupDropIndex = null
+                                                groupDropLineY = null
+                                            },
+                                            onDrag = { delta ->
+                                                groupDragOffset += delta
+                                                trackGroupDrop()
+                                            },
+                                            onDragEnd = ::dropGroup,
+                                            onDragCancel = ::cancelGroupDrag,
+                                            menu = { dismiss ->
+                                                ReorderMenu(
+                                                    canMoveUp = blockIndex > 0,
+                                                    canMoveDown = blockIndex < blockOrder.lastIndex,
+                                                    onMoveUp = {
+                                                        dismiss()
+                                                        moveBlock(blockIndex, -1)
+                                                    },
+                                                    onMoveDown = {
+                                                        dismiss()
+                                                        moveBlock(blockIndex, 1)
+                                                    },
+                                                    onSettings = {
+                                                        dismiss()
+                                                        ruleEditor = RuleEditor(null, RuleEntry())
+                                                    },
+                                                )
                                             },
                                         )
                                     },
                                 )
-                            },
-                            switch = {
-                                ManisToggle(checked = group.enabled, onCheckedChange = { enabled ->
-                                    Workspace.update { current ->
-                                        current.copy(
-                                            ruleGroups = current.ruleGroups.map {
-                                                if (it.id == group.id) it.copy(enabled = enabled) else it
-                                            },
-                                        )
-                                    }
-                                })
-                            },
-                        )
-                    }
-                    if (expanded) {
-                        if (rules.isEmpty()) {
-                            item(key = "group-empty-${group.id}") {
-                                PipelineNote("这个组还没有规则。")
                             }
-                        } else {
-                            ruleRows(
-                                rules = rules,
-                                // The group header states the target once, so rows only name the kind.
-                                target = group.policy,
-                                draggingId = draggingId,
-                                dragOffset = dragOffset,
-                                onToggle = ::toggleRule,
-                                onEdit = ::editRule,
-                                onDragStart = { at ->
-                                    draggingId = rules[at].id
-                                    draggingIndex = at
-                                    dragOffset = 0f
-                                },
-                                onDrag = { delta -> dragRule(group.id, delta) },
-                                onDragEnd = {
-                                    draggingId = null
-                                    draggingIndex = -1
-                                    dragOffset = 0f
-                                },
-                            )
-                        }
-                        item(key = "group-add-${group.id}") {
-                            PipelineAddRow(
-                                onClick = {
-                                    ruleEditor = RuleEditor(null, RuleEntry(groupId = group.id))
-                                },
-                                extraLabel = "组设置",
-                                onExtra = { groupEditor = GroupEditor(group, saved = true) },
-                            )
+                            if (manualExpanded) {
+                                if (manualRules.isEmpty()) {
+                                    if (pageEmpty) {
+                                        item(key = "rules-empty") {
+                                            EmptyRules(onAdd = { ruleEditor = RuleEditor(null, RuleEntry()) })
+                                        }
+                                    } else {
+                                        item(key = "rules-manual-empty") {
+                                            PipelineNote(tr("还没有手动规则。", "No manual rules yet."))
+                                        }
+                                    }
+                                } else {
+                                    ruleRows(
+                                        rules = manualRules,
+                                        target = null,
+                                        draggingId = draggingId,
+                                        dragOffset = dragOffset,
+                                        onToggle = ::toggleRule,
+                                        onEdit = ::editRule,
+                                        onDragStart = { at ->
+                                            draggingId = manualRules[at].id
+                                            draggingIndex = at
+                                            dragOffset = 0f
+                                        },
+                                        onDrag = { delta -> dragRule(null, delta) },
+                                        onDragEnd = {
+                                            draggingId = null
+                                            draggingIndex = -1
+                                            dragOffset = 0f
+                                        },
+                                    )
+                                }
+                                if (!pageEmpty) {
+                                    item(key = "rules-manual-add") {
+                                        PipelineAddRow(onClick = { ruleEditor = RuleEditor(null, RuleEntry()) })
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                val manualRules = config.ruleEntries.filter { it.groupId == null }
-                val manualExpanded = ManualSectionKey !in collapsed
-                val pageEmpty = config.ruleGroups.isEmpty() && config.ruleEntries.isEmpty()
-                item(key = "rules-manual-header") {
-                    PipelineCard(
-                        order = orderLabel(config.ruleGroups.size + 1),
-                        title = ManualSectionTitle,
-                        target = null,
-                        meta = "${manualRules.size} 条 · 最后匹配",
-                        expanded = manualExpanded,
-                        dragging = false,
-                        onToggleExpanded = {
-                            collapsed = if (manualExpanded) {
-                                collapsed + ManualSectionKey
-                            } else {
-                                collapsed - ManualSectionKey
-                            }
+                item(key = "rules-fallback") {
+                    FallbackCard(
+                        target = config.defaultRuleTarget,
+                        policies = policyOptions(config),
+                        onSelectTarget = { selected ->
+                            Workspace.update { it.copy(defaultRuleTarget = selected) }
+                            onMessage(tr("默认兜底已设为 ${policyLabel(selected)}，点「应用」生效", "Fallback set to ${policyLabel(selected)}"))
                         },
                     )
                 }
-                if (manualExpanded) {
-                    if (manualRules.isEmpty()) {
-                        if (pageEmpty) {
-                            item(key = "rules-empty") {
-                                EmptyRules(onAdd = { ruleEditor = RuleEditor(null, RuleEntry()) })
-                            }
-                        } else {
-                            item(key = "rules-manual-empty") { PipelineNote("还没有手动规则。") }
-                        }
-                    } else {
-                        ruleRows(
-                            rules = manualRules,
-                            target = null,
-                            draggingId = draggingId,
-                            dragOffset = dragOffset,
-                            onToggle = ::toggleRule,
-                            onEdit = ::editRule,
-                            onDragStart = { at ->
-                                draggingId = manualRules[at].id
-                                draggingIndex = at
-                                dragOffset = 0f
-                            },
-                            onDrag = { delta -> dragRule(null, delta) },
-                            onDragEnd = {
-                                draggingId = null
-                                draggingIndex = -1
-                                dragOffset = 0f
-                            },
-                        )
-                    }
-                    // The empty page already offers one filled call to action, so it gets no second.
-                    if (!pageEmpty) {
-                        item(key = "rules-manual-add") {
-                            PipelineAddRow(onClick = { ruleEditor = RuleEditor(null, RuleEntry()) })
-                        }
-                    }
+                item(key = "rules-help") {
+                    ManisMeta(
+                        tr(
+                            "从上到下依次匹配本地规则组、远程规则集与手动规则，未命中的流量落入底部 FINAL 兜底。",
+                            "Matched top-to-bottom across local groups, remote rule sets, and manual rules, falling back to FINAL.",
+                        ),
+                        maxLines = 2,
+                    )
                 }
-
-                item(key = "rules-fallback") { FallbackCard() }
-                item(key = "rules-help") { ManisMeta(RulesHelp, maxLines = 2) }
                 if (RuntimeState.warnings.isNotEmpty()) {
                     item(key = "rules-warnings") {
                         ManisCard {
-                            Text("解析提示", style = ManisType.label, color = colors.textPrimary)
+                            Text(tr("解析提示", "Compiler Notices"), style = ManisType.label, color = colors.textPrimary)
                             RuntimeState.warnings.take(8).forEach { warning ->
                                 ManisMeta(warning, color = colors.statusWarning)
                             }
@@ -475,8 +660,6 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                 }
             }
 
-            // Where the dragged group header will land. The padding shift is what turns an item
-            // offset into a position in this Box, since the list measures items from its content.
             val dropLineY = groupDropLineY
             if (dropLineY != null) {
                 Spacer(
@@ -487,14 +670,15 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                         .background(colors.actionPrimary),
                 )
             }
-            // The header itself stays in place, so the list keeps showing what is being passed; a
-            // pill under the finger says which group is moving, even when the finger reaches the end.
-            val draggedGroup = config.ruleGroups.firstOrNull { it.id == draggingGroupId }
-            val draggedHeader = draggingGroupId?.let(::groupHeader)
-            if (draggedGroup != null && draggedHeader != null) {
+            val draggedTitle = when (val key = draggingBlockKey) {
+                null -> null
+                MANUAL_RULE_BLOCK_KEY -> tr(ManualSectionTitle, "Manual Rules") to null
+                else -> localById[key]?.let { it.name to policyLabel(it.policy) }
+                    ?: remoteById[key]?.let { it.name to policyLabel(it.target) }
+            }
+            val draggedHeader = draggingBlockKey?.let(::blockHeader)
+            if (draggedTitle != null && draggedHeader != null) {
                 val padding = listState.layoutInfo.beforeContentPadding
-                // The pill follows the finger, but stays inside the list: an unclamped one would
-                // leave the page bounds whenever the finger reaches the fallback card.
                 val maxY = (listState.layoutInfo.viewportEndOffset + padding - pillHeightPx)
                     .coerceAtLeast(0f)
                 val pillY = (draggedHeader.offset + padding + groupDragOffset).coerceIn(0f, maxY)
@@ -517,13 +701,15 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                draggedGroup.name,
+                                draggedTitle.first,
                                 style = ManisType.label,
                                 color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            ManisPill("→ ${policyLabel(draggedGroup.policy)}", ManisTone.Route)
+                            draggedTitle.second?.let { target ->
+                                ManisPill("→ $target", ManisTone.Route)
+                            }
                         }
                     }
                 }
@@ -582,16 +768,72 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
             },
             onConfirm = { group ->
                 Workspace.update { current ->
-                    current.copy(
-                        ruleGroups = if (current.ruleGroups.any { it.id == group.id }) {
-                            current.ruleGroups.map { if (it.id == group.id) group else it }
-                        } else {
-                            current.ruleGroups + group
-                        },
-                    )
+                    val isNew = current.ruleGroups.none { it.id == group.id }
+                    val nextGroups = if (isNew) {
+                        current.ruleGroups + group
+                    } else {
+                        current.ruleGroups.map { if (it.id == group.id) group else it }
+                    }
+                    val nextOrder = if (isNew && group.id !in current.ruleGroupOrder) {
+                        val base = current.normalizedRuleBlockOrder().toMutableList()
+                        val manualIdx = base.indexOf(MANUAL_RULE_BLOCK_KEY)
+                        if (manualIdx >= 0) base.add(manualIdx, group.id) else base.add(group.id)
+                        base
+                    } else {
+                        current.ruleGroupOrder
+                    }
+                    current.copy(ruleGroups = nextGroups, ruleGroupOrder = nextOrder)
                 }
                 groupEditor = null
-                onMessage("规则组已保存，点「应用」生效")
+                onMessage(tr("规则组已保存，点「应用」生效", "Rule group saved"))
+            },
+        )
+    }
+
+    if (creatingRemote || remoteEditor != null) {
+        RemoteRuleSourceEditorDialog(
+            initial = remoteEditor,
+            policies = policyOptions(config),
+            onDismiss = {
+                creatingRemote = false
+                remoteEditor = null
+            },
+            onSave = { saved, urlChanged ->
+                val isEdit = remoteEditor != null
+                Workspace.update { current ->
+                    val list = if (isEdit) {
+                        current.remoteRuleSources.map { if (it.id == saved.id) saved else it }
+                    } else {
+                        current.remoteRuleSources + saved
+                    }
+                    val order = if (!isEdit && saved.id !in current.ruleGroupOrder) {
+                        val base = current.normalizedRuleBlockOrder().toMutableList()
+                        val manualIdx = base.indexOf(MANUAL_RULE_BLOCK_KEY)
+                        if (manualIdx >= 0) base.add(manualIdx, saved.id) else base.add(saved.id)
+                        base
+                    } else {
+                        current.ruleGroupOrder
+                    }
+                    current.copy(remoteRuleSources = list, ruleGroupOrder = order)
+                }
+                creatingRemote = false
+                remoteEditor = null
+                if (!isEdit || urlChanged) {
+                    onMessage(tr("已保存，正在下载规则集…", "Saved, downloading rule list…"))
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            RemoteRuleCache.refreshOne(context, saved)
+                        }
+                        res.onSuccess { count ->
+                            applyWorkspace(context)
+                            onMessage(tr("规则集已就绪（$count 条）并应用", "Rule set ready ($count rules)"))
+                        }.onFailure { err ->
+                            onMessage(tr("下载失败：${err.message}", "Download failed: ${err.message}"))
+                        }
+                    }
+                } else {
+                    onMessage(tr("远程规则集已更新，点「应用」生效", "Remote rule source updated"))
+                }
             },
         )
     }
@@ -871,42 +1113,154 @@ private fun ReorderMenu(
     )
 }
 
-/** The last step: everything the rules above did not match. Dashed, so it reads as the floor. */
+/** Expandable preview of cached remote rules plus refresh/edit actions. */
 @Composable
-private fun FallbackCard() {
+private fun RemoteRulePreviewCard(
+    source: RemoteRuleSourceEntry,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    onEdit: () -> Unit,
+) {
     val colors = LocalManisColors.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(ManisDimens.radiusCard))
-            .background(colors.surfaceLow)
-            .drawBehind {
-                drawRoundRect(
-                    color = colors.outlineStrong,
-                    cornerRadius = CornerRadius(ManisDimens.radiusCard.toPx()),
-                    style = Stroke(
-                        width = 1.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(
-                            floatArrayOf(6.dp.toPx(), 4.dp.toPx()),
-                        ),
+    val context = LocalContext.current
+    var preview by remember(source.id, source.updatedAtEpochSecs, source.ruleCount) {
+        mutableStateOf<List<ParsedRemoteRule>>(emptyList())
+    }
+    LaunchedEffect(source.id, source.updatedAtEpochSecs, source.ruleCount) {
+        preview = withContext(Dispatchers.IO) {
+            RemoteRuleCache.previewRules(context, source.id, limit = 40)
+        }
+    }
+
+    ManisCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.weight(1f)) {
+                ManisMeta(
+                    source.updatedAtEpochSecs?.let {
+                        tr("更新于 ${formatShortUpdatedTime(it)}", "Updated ${formatShortUpdatedTime(it)}")
+                    } ?: tr("尚未下载缓存", "Not downloaded yet"),
+                )
+            }
+            SmallChipAction(
+                label = if (refreshing) tr("刷新中…", "Refreshing…") else tr("刷新", "Refresh"),
+                danger = false,
+                onClick = onRefresh,
+            )
+            SmallChipAction(
+                label = tr("编辑源", "Edit"),
+                danger = false,
+                onClick = onEdit,
+            )
+        }
+        if (preview.isEmpty()) {
+            ManisMeta(tr("点击「刷新」下载此远程规则集内容。", "Tap Refresh to download this rule set."))
+        } else {
+            preview.forEachIndexed { idx, rule ->
+                if (idx > 0) ManisDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = rule.kind,
+                        style = ManisType.data.copy(fontSize = 11.sp),
+                        color = colors.routeTrace,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = rule.value,
+                        style = ManisType.data.copy(fontSize = 12.sp),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            if (source.ruleCount > preview.size) {
+                ManisMeta(
+                    tr(
+                        "仅预览前 ${preview.size} 条（共 ${source.ruleCount} 条已全部生效）",
+                        "Showing first ${preview.size} of ${source.ruleCount} active rules",
                     ),
                 )
             }
-            .padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceMd),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceMd),
-    ) {
-        OrderBadge("END")
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("FINAL · 默认兜底", style = ManisType.label, color = colors.textPrimary, maxLines = 1)
-            Text(
-                "未命中以上任何规则的流量",
-                style = ManisType.metadata,
-                color = colors.textTertiary,
-                maxLines = 2,
-            )
         }
-        ManisPill("→ 全局", ManisTone.Route)
+    }
+}
+
+/** The last step: everything the rules above did not match. Dashed, clickable to change target. */
+@Composable
+private fun FallbackCard(
+    target: String,
+    policies: List<String>,
+    onSelectTarget: (String) -> Unit,
+) {
+    val colors = LocalManisColors.current
+    var menuOpen by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(ManisDimens.radiusCard))
+                .background(colors.surfaceLow)
+                .clickable { menuOpen = true }
+                .drawBehind {
+                    drawRoundRect(
+                        color = colors.outlineStrong,
+                        cornerRadius = CornerRadius(ManisDimens.radiusCard.toPx()),
+                        style = Stroke(
+                            width = 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(
+                                floatArrayOf(6.dp.toPx(), 4.dp.toPx()),
+                            ),
+                        ),
+                    )
+                }
+                .padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceMd),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceMd),
+        ) {
+            OrderBadge("END")
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    tr("FINAL · 默认兜底", "FINAL · Default Fallback"),
+                    style = ManisType.label,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                )
+                Text(
+                    tr("点击切换未命中规则时的默认策略", "Tap to change fallback policy for unmatched traffic"),
+                    style = ManisType.metadata,
+                    color = colors.textTertiary,
+                    maxLines = 2,
+                )
+            }
+            ManisPill("→ ${policyLabel(target)}", ManisTone.Route)
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            for (policy in policies) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            policyLabel(policy),
+                            style = ManisType.body,
+                            fontWeight = if (policy == target) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (policy == target) colors.actionPrimary else colors.textPrimary,
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        if (policy != target) onSelectTarget(policy)
+                    },
+                )
+            }
+        }
     }
 }
 

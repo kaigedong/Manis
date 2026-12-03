@@ -141,7 +141,7 @@ impl ManisApp {
         let benchmarking = view.benchmarking;
         let benchmark_name = view.policy.name.clone();
         Self::policy_group_icon(
-            PolicyGroupIconView {
+            &PolicyGroupIconView {
                 id: &format!("saved-{}", view.policy.id),
                 icon: view.policy.icon,
                 policy_name: &view.policy.name,

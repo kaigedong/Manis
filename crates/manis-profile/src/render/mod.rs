@@ -174,4 +174,136 @@ mod tests {
         assert_eq!(probe["hidden"], true);
         assert_eq!(probe["use"], serde_json::json!(["Subscription 1"]));
     }
+
+    #[test]
+    fn tailscale_disabled_leaves_dns_tun_and_rules_unchanged() {
+        let mut profile = Profile::qx_default(
+            SecretUrl::parse_https("https://example.invalid/sub?token=fixture").unwrap(),
+        )
+        .unwrap();
+        profile.rules.push(crate::Rule::GeoIp {
+            country: "LAN".to_owned(),
+            policy: crate::PolicyRef::Direct,
+            no_resolve: true,
+        });
+        profile.ensure_global_match().unwrap();
+
+        let document: Value =
+            serde_saphyr::from_str(&crate::render_mihomo_yaml_with_tun(&profile, true).unwrap())
+                .unwrap();
+        assert!(document["dns"].get("fake-ip-filter").is_none());
+        assert!(document["dns"].get("nameserver-policy").is_none());
+        assert!(document["tun"].get("route-exclude-address").is_none());
+        assert_eq!(document["proxies"], json!([]));
+        assert_eq!(
+            document["rules"],
+            json!(["GEOIP,LAN,DIRECT,no-resolve", "MATCH,__MANIS_GLOBAL__"])
+        );
+    }
+
+    #[test]
+    fn tailscale_rules_precede_lan_direct_and_never_exclude_tun_routes() {
+        let mut profile = Profile::qx_default(
+            SecretUrl::parse_https("https://example.invalid/sub?token=fixture").unwrap(),
+        )
+        .unwrap();
+        profile.rules.push(crate::Rule::IpCidr {
+            value: "192.168.0.0/16".to_owned(),
+            policy: crate::PolicyRef::Direct,
+            no_resolve: true,
+        });
+        profile.rules.push(crate::Rule::GeoIp {
+            country: "LAN".to_owned(),
+            policy: crate::PolicyRef::Direct,
+            no_resolve: true,
+        });
+        profile.ensure_global_match().unwrap();
+
+        let ts = crate::TailscaleProxy::managed(
+            Some("Manis-Mac"),
+            Some(crate::SecretAuthKey::parse("tskey-auth-fixture").unwrap()),
+            Some("100.64.0.9"),
+        )
+        .unwrap();
+        profile
+            .attach_tailscale(
+                ts,
+                &[
+                    "192.168.3.10/24".to_owned(),
+                    "100.64.0.0/10".to_owned(),
+                    "192.168.3.0/24".to_owned(),
+                ],
+            )
+            .unwrap();
+
+        let yaml = crate::render_mihomo_yaml_with_tun(&profile, true).unwrap();
+        let document: Value = serde_saphyr::from_str(&yaml).unwrap();
+
+        let rules = document["rules"].as_array().unwrap();
+        assert_eq!(
+            rules,
+            &vec![
+                json!("IP-CIDR,100.64.0.0/10,Tailscale,no-resolve"),
+                json!("IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve"),
+                json!("DOMAIN-SUFFIX,ts.net,Tailscale"),
+                json!("IP-CIDR,192.168.3.0/24,Tailscale,no-resolve"),
+                json!("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"),
+                json!("GEOIP,LAN,DIRECT,no-resolve"),
+                json!("MATCH,__MANIS_GLOBAL__"),
+            ]
+        );
+
+        let proxy = &document["proxies"][0];
+        assert_eq!(proxy["name"], "Tailscale");
+        assert_eq!(proxy["type"], "tailscale");
+        assert_eq!(proxy["hostname"], "manis-mac");
+        assert_eq!(proxy["auth-key"], "tskey-auth-fixture");
+        assert_eq!(proxy["state-dir"], "tailscale");
+        assert_eq!(proxy["ephemeral"], false);
+        assert_eq!(proxy["udp"], true);
+        assert_eq!(proxy["accept-routes"], true);
+        assert_eq!(proxy["exit-node"], "100.64.0.9");
+        assert_eq!(proxy["exit-node-allow-lan-access"], true);
+
+        assert_eq!(
+            document["dns"]["nameserver-policy"]["+.ts.net"],
+            json!(["tailscale://Tailscale"])
+        );
+        assert_eq!(
+            document["dns"]["nameserver-policy"]["manis-mac"],
+            json!(["tailscale://Tailscale"])
+        );
+        let filter = document["dns"]["fake-ip-filter"].as_array().unwrap();
+        assert!(filter.contains(&json!("+.ts.net")));
+        assert!(filter.contains(&json!("manis-mac")));
+
+        // TUN must not exclude 100.64.0.0/10 or home subnet CIDRs when built-in Tailscale is on.
+        assert!(document["tun"].get("route-exclude-address").is_none());
+        assert!(document["tun"].get("inet4-route-exclude-address").is_none());
+    }
+
+    #[test]
+    fn standalone_empty_profile_supports_tailscale_without_subscriptions() {
+        let mut profile = Profile::managed_empty(17_890).unwrap();
+        let ts = crate::TailscaleProxy::managed(None, None, None).unwrap();
+        profile
+            .attach_tailscale(ts, &["192.168.50.0/24".to_owned()])
+            .unwrap();
+
+        let document: Value =
+            serde_saphyr::from_str(&render_mihomo_yaml(&profile).unwrap()).unwrap();
+        assert_eq!(document["proxies"][0]["type"], "tailscale");
+        assert!(document["proxies"][0].get("auth-key").is_none());
+        assert!(document["proxies"][0].get("exit-node").is_none());
+        assert_eq!(
+            document["rules"],
+            json!([
+                "IP-CIDR,100.64.0.0/10,Tailscale,no-resolve",
+                "IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve",
+                "DOMAIN-SUFFIX,ts.net,Tailscale",
+                "IP-CIDR,192.168.50.0/24,Tailscale,no-resolve",
+                "MATCH,DIRECT",
+            ])
+        );
+    }
 }

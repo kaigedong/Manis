@@ -124,6 +124,7 @@ fn readable_entry(name: &str, contents: &str) -> String {
                 readable.push_str(&fields[1..].join(" | "));
             }
             "content" if fields.len() == 2 && is_qx_rule_source(name) => {}
+            "auth-key" if fields.len() == 2 && name == "tailscale.state" => {}
             "content" if fields.len() == 2 => {
                 readable.push('\n');
                 readable.push_str("content:");
@@ -293,6 +294,7 @@ fn entry_heading(name: &str) -> &'static str {
         "routing-rule-group-order.state" => "规则来源顺序",
         "routing.mode" => "路由模式",
         "proxy-dns.state" => "节点域名解析",
+        "tailscale.state" => "Tailscale 内网",
         "language.preference" => "语言偏好",
         "workspace.state" => "工作区状态",
         name if has_extension(name, "policy") || has_extension(name, "group") => "策略组",
@@ -321,7 +323,15 @@ fn is_storage_version(value: &str) -> bool {
 fn needs_hex_encoding(key: &str) -> bool {
     matches!(
         key,
-        "name" | "filter" | "url" | "target" | "proxy-dns" | "proxy-dns-disabled"
+        "name"
+            | "filter"
+            | "url"
+            | "target"
+            | "proxy-dns"
+            | "proxy-dns-disabled"
+            | "hostname"
+            | "auth-key"
+            | "exit-node"
     )
 }
 
@@ -454,6 +464,21 @@ last-success	123
             .and_then(Item::as_value)
             .and_then(|item| item.as_str());
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn readable_source_omits_tailscale_auth_key_on_export() {
+        let source = format!(
+            "schema_version = 1\n[configuration]\n\"tailscale.state\" = \"\"\"\nmanis-tailscale-v1\nenabled\ttrue\nhostname\t{}\nauth-key\t{}\nsubnet\t192.168.3.0/24\n\"\"\"\n",
+            hex::encode("manis-mac"),
+            hex::encode("tskey-auth-super-secret"),
+        );
+        let readable = to_readable_source(&source).expect("readable");
+        assert!(readable.contains("# Tailscale 内网"));
+        assert!(readable.contains("hostname: manis-mac"));
+        assert!(readable.contains("subnet: 192.168.3.0/24"));
+        assert!(!readable.contains("tskey-auth-super-secret"));
+        assert!(!readable.contains("auth-key:"));
     }
 
     #[test]

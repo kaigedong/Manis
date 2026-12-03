@@ -28,6 +28,7 @@ private enum CliError: Error, CustomStringConvertible {
                   manis-helperctl status
                   manis-helperctl stage-core
                   manis-helperctl stage-core-update
+                  manis-helperctl clear-tailscale-state
                   manis-helperctl start --data-dir PATH --config PATH --controller PATH
                   manis-helperctl stop --pid PID
                 """
@@ -55,6 +56,7 @@ private enum Command {
     case reinstall
     case status
     case stageCore(MihomoCoreStagingMode)
+    case clearTailscaleState
     case start(dataDir: String, config: String, controller: String)
     case stop(expectedPid: pid_t)
 }
@@ -79,6 +81,9 @@ private func parseCommand(_ arguments: [String]) throws -> Command {
     case "stage-core-update":
         guard arguments.count == 1 else { throw CliError.usage }
         return .stageCore(.explicitUpdate)
+    case "clear-tailscale-state":
+        guard arguments.count == 1 else { throw CliError.usage }
+        return .clearTailscaleState
     case "stop":
         guard arguments.count == 3,
             arguments[1] == "--pid",
@@ -356,7 +361,7 @@ private func validateParentProcess(for command: Command) throws {
             // A new version may request approval, but cannot call the daemon until the user
             // approves its exact app and controller fingerprints in the root-owned policy.
             requirement = try ManisHelperSecurity.pinnedRequirement(at: app, identifier: "dev.manis.app")
-        case .status, .stageCore(_), .start, .stop:
+        case .status, .stageCore(_), .clearTailscaleState, .start, .stop:
             let approval = try ManisHelperSecurity.installedApproval()
             let controller = app.appendingPathComponent("Contents/MacOS/manis-helperctl")
             guard approval.user == getuid(),
@@ -435,6 +440,8 @@ do {
                 helper.stageCore(contents: contents, sha256: digest, withReply: reply)
             }
         }
+    case .clearTailscaleState:
+        try callHelper { helper, reply in helper.clearTailscaleState(withReply: reply) }
     case .stop(let expectedPid):
         try callHelper { helper, reply in helper.stop(expectedPid: expectedPid, withReply: reply) }
     case .start(let dataDir, let config, let controller):

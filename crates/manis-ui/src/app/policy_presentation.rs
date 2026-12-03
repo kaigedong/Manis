@@ -209,10 +209,10 @@ impl ManisApp {
     }
 
     pub(super) fn policy_group_icon(
-        view: PolicyGroupIconView<'_>,
+        view: &PolicyGroupIconView<'_>,
         listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
-        let PolicyGroupIconView {
+        let &PolicyGroupIconView {
             id,
             icon,
             policy_name,

@@ -4,7 +4,8 @@ use super::{QuotedYaml, optional};
 use crate::{
     LogLevel, MANIS_EXIT_IP_PROBE_GROUP_NAME, MANIS_GLOBAL_GROUP_NAME, Name, OutboundProxy,
     PolicyGroup, PolicyGroupKind, Profile, ProfileError, ProxyDnsServer, ProxyProviderSource,
-    VlessProxy, VlessSecurity, VlessTransport, policy_name, render_rule,
+    TAILSCALE_MAGIC_DNS_SUFFIX, TailscaleProxy, VlessProxy, VlessSecurity, VlessTransport,
+    policy_name, render_rule,
 };
 
 const ANDROID_TUN_MTU: u16 = 1500;
@@ -88,6 +89,19 @@ fn render_with_android_tun(
             "users": [],
         }));
     }
+    let mut dns = json!({
+        "enable": true, "ipv6": false, "enhanced-mode": "fake-ip",
+        "fake-ip-range": "198.18.0.1/16",
+        "default-nameserver": ["223.5.5.5", "1.12.12.12"],
+        "nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
+        "proxy-server-nameserver": profile.proxy_server_nameservers.iter().map(ProxyDnsServer::as_str).collect::<Vec<_>>(),
+    });
+    if let Some(tailscale_proxy) = profile.proxies.iter().find_map(|proxy| match proxy {
+        OutboundProxy::Tailscale(proxy) => Some(proxy),
+        OutboundProxy::Vless(_) => None,
+    }) {
+        apply_tailscale_dns(&mut dns, tailscale_proxy);
+    }
     let document = json!({
         "mode": profile.mode.as_mihomo_mode(),
         "unified-delay": true, "find-process-mode": "always", "allow-lan": false,
@@ -95,14 +109,11 @@ fn render_with_android_tun(
         "log-level": match profile.log_level { LogLevel::Silent => "silent", LogLevel::Warning => "warning", LogLevel::Info => "info" },
         "profile": {"store-selected": profile.store_selected, "store-fake-ip": true},
         "tun": tun,
-        "dns": {
-            "enable": true, "ipv6": false, "enhanced-mode": "fake-ip",
-            "fake-ip-range": "198.18.0.1/16",
-            "default-nameserver": ["223.5.5.5", "1.12.12.12"],
-            "nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
-            "proxy-server-nameserver": profile.proxy_server_nameservers.iter().map(ProxyDnsServer::as_str).collect::<Vec<_>>(),
-        },
-        "proxies": profile.proxies.iter().map(|proxy| match proxy { OutboundProxy::Vless(proxy) => vless(proxy) }).collect::<Vec<_>>(),
+        "dns": dns,
+        "proxies": profile.proxies.iter().map(|proxy| match proxy {
+            OutboundProxy::Vless(proxy) => vless(proxy),
+            OutboundProxy::Tailscale(proxy) => tailscale(proxy),
+        }).collect::<Vec<_>>(),
         "proxy-providers": providers,
         "proxy-groups": groups,
         "listeners": listeners,
@@ -112,6 +123,47 @@ fn render_with_android_tun(
         serde_saphyr::ser_options! { compact_list_indent: false, prefer_block_scalars: false };
     serde_saphyr::to_string_with_options(&QuotedYaml(&document), options)
         .map_err(|_| ProfileError::Serialization("Mihomo YAML"))
+}
+
+fn apply_tailscale_dns(dns: &mut Value, proxy: &TailscaleProxy) {
+    let resolver = format!("tailscale://{}", proxy.name.as_str());
+    let suffix_pattern = format!("+.{TAILSCALE_MAGIC_DNS_SUFFIX}");
+    let mut fake_ip_filter = vec![
+        "*.lan".to_owned(),
+        "*.local".to_owned(),
+        "localhost.ptlogin2.qq.com".to_owned(),
+        suffix_pattern.clone(),
+    ];
+    let mut nameserver_policy = Map::new();
+    nameserver_policy.insert(suffix_pattern, json!([resolver.clone()]));
+    if let Some(hostname) = proxy.hostname.as_deref() {
+        fake_ip_filter.push(hostname.to_owned());
+        nameserver_policy.insert(hostname.to_owned(), json!([resolver]));
+    }
+    dns["fake-ip-filter"] = json!(fake_ip_filter);
+    dns["nameserver-policy"] = Value::Object(nameserver_policy);
+}
+
+fn tailscale(proxy: &TailscaleProxy) -> Value {
+    let mut value = json!({
+        "name": proxy.name.as_str(),
+        "type": "tailscale",
+        "state-dir": proxy.state_dir,
+        "ephemeral": proxy.ephemeral,
+        "udp": proxy.udp,
+        "accept-routes": proxy.accept_routes,
+    });
+    optional(&mut value, "hostname", proxy.hostname.as_deref());
+    if let Some(auth_key) = proxy.auth_key.as_ref() {
+        auth_key.expose_to(|secret| {
+            value["auth-key"] = json!(secret);
+        });
+    }
+    if let Some(exit_node) = proxy.exit_node.as_ref() {
+        value["exit-node"] = json!(exit_node.target);
+        value["exit-node-allow-lan-access"] = json!(exit_node.allow_lan_access);
+    }
+    value
 }
 
 fn group(group: &PolicyGroup) -> Value {

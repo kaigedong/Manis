@@ -112,7 +112,7 @@ impl ManisApp {
         let benchmarking = view.benchmarking;
         let benchmark_id = view.item.id.clone();
         Self::policy_group_icon(
-            PolicyGroupIconView {
+            &PolicyGroupIconView {
                 id: &view.benchmark_key,
                 icon: view.icon,
                 policy_name: &view.item.name,

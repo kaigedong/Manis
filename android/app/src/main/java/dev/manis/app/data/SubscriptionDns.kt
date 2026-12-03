@@ -18,30 +18,40 @@ internal object SubscriptionDns {
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 6_000
     private const val MAX_BYTES = 2 * 1024 * 1024
-    private const val MAX_SERVERS = 8
+    private const val MAX_SERVERS = MAX_PROXY_DNS_SERVERS
 
     /**
      * Refreshes the discovered resolvers and returns true when they changed.
      *
-     * A manually entered list always wins, so discovery is skipped entirely in that case.
+     * Unless [force] is true, discovery is skipped when the user has customized DoH entries.
      */
-    fun refresh(context: Context): Boolean {
+    fun refresh(context: Context, force: Boolean = false): Boolean {
         val config = Workspace.config.value
-        if (config.proxyDnsServers.isNotEmpty()) return false
+        if (!force && config.proxyDnsEntries.isNotEmpty()) return false
         val enabled = config.subscriptions.filter { it.enabled }
         if (enabled.isEmpty()) return false
 
         val discovered = LinkedHashSet<String>()
+        val perSubscription = LinkedHashMap<String, List<String>>()
         for (subscription in enabled) {
             val document = runCatching { fetch(subscription.url) }.getOrNull() ?: continue
-            discovered += extract(document)
+            val extracted = extract(document)
+            if (extracted.isNotEmpty()) {
+                perSubscription[subscription.url] = extracted
+                discovered += extracted
+            }
             if (discovered.size >= MAX_SERVERS) break
         }
         val servers = discovered.take(MAX_SERVERS)
-        if (servers == config.discoveredDns) return false
-        // Endpoints can disappear; keep the last working list instead of clearing it on a bad fetch.
+        // Endpoints can disappear on transient failures; keep the last working list instead of clearing it.
         if (servers.isEmpty()) return false
-        Workspace.setDiscoveredDns(servers)
+        val changed = servers != config.discoveredDns ||
+            perSubscription.any { (url, list) ->
+                config.subscriptions.firstOrNull { it.url == url }?.discoveredDns != list
+            }
+        if (!changed) return false
+        Workspace.setDiscoveredDns(servers, perSubscription)
+        AppLogBuffer.info("已从订阅发现 ${servers.size} 条节点 DoH 解析器")
         return true
     }
 

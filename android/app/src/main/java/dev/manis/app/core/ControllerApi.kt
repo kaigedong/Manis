@@ -4,8 +4,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
+
+data class ExitIpInfo(
+    val ip: String,
+    val country: String? = null,
+    val city: String? = null,
+) {
+    val label: String
+        get() = listOfNotNull(ip.takeIf { it.isNotBlank() }, country?.takeIf { it.isNotBlank() })
+            .joinToString(" · ")
+}
 
 data class NodeInfo(
     val name: String,
@@ -246,6 +258,98 @@ internal object ControllerApi {
             downloadTotal = json.optLong("downloadTotal"),
             connections = items,
         )
+    }
+
+    /** Closes one active connection by its Mihomo connection ID. */
+    suspend fun closeConnection(id: String) = withContext(Dispatchers.IO) {
+        configure(CoreController.secret)
+        request("/connections/${encode(id)}", method = "DELETE")
+        Unit
+    }
+
+    /** Closes all active connections currently tracked by Mihomo. */
+    suspend fun closeAllConnections() = withContext(Dispatchers.IO) {
+        configure(CoreController.secret)
+        request("/connections", method = "DELETE")
+        Unit
+    }
+
+    /** Queries Mihomo's `/dns/query` endpoint and returns resolved IP answers. */
+    suspend fun queryDns(name: String, type: String = "A"): List<String> = withContext(Dispatchers.IO) {
+        configure(CoreController.secret)
+        val json = request("/dns/query?name=${encode(name)}&type=${encode(type)}")
+        val answers = json.optJSONArray("Answer") ?: return@withContext emptyList()
+        buildList {
+            for (index in 0 until answers.length()) {
+                val item = answers.optJSONObject(index) ?: continue
+                val recordType = item.optInt("type", 0)
+                if (recordType == 1 || recordType == 28) {
+                    val data = item.stringOrEmpty("data")
+                    if (data.isNotEmpty()) add(data)
+                }
+            }
+        }
+    }
+
+    /**
+     * Wakes Mihomo's native `tailscale` outbound via `tailscale://Tailscale` MagicDNS and returns
+     * this device's assigned Tailscale IP (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`).
+     */
+    suspend fun probeTailscaleIp(hostname: String): String? {
+        val v4 = runCatching { queryDns(hostname, "A") }.getOrDefault(emptyList())
+        v4.firstOrNull(::isTailscaleIpv4)?.let { return it }
+        val v6 = runCatching { queryDns(hostname, "AAAA") }.getOrDefault(emptyList())
+        return v6.firstOrNull(::isTailscaleIpv6)
+    }
+
+    private fun isTailscaleIpv4(ip: String): Boolean {
+        val parts = ip.split('.')
+        if (parts.size != 4) return false
+        val first = parts[0].toIntOrNull() ?: return false
+        val second = parts[1].toIntOrNull() ?: return false
+        return first == 100 && (second and 0xc0) == 64
+    }
+
+    private fun isTailscaleIpv6(ip: String): Boolean =
+        ip.lowercase().startsWith("fd7a:115c:a1e0:")
+
+    /**
+     * Probes the current public exit IP through the local Mihomo mixed HTTP proxy so the user can
+     * verify which IP/region their active exit reaches.
+     */
+    suspend fun probeExitIp(mixedPort: Int = CoreController.MIXED_PORT): ExitIpInfo = withContext(Dispatchers.IO) {
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", mixedPort))
+        val endpoints = listOf(
+            "https://ipinfo.io/json",
+            "https://api.ipify.org?format=json",
+        )
+        var lastErr: Throwable? = null
+        for (endpoint in endpoints) {
+            val result = runCatching {
+                val conn = URL(endpoint).openConnection(proxy) as HttpURLConnection
+                conn.connectTimeout = 4_000
+                conn.readTimeout = 6_000
+                conn.setRequestProperty("Accept", "application/json")
+                conn.setRequestProperty("User-Agent", "Manis-Android")
+                try {
+                    if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
+                    val text = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(text)
+                    val ip = json.optString("ip").trim()
+                    if (ip.isEmpty()) error("未返回出口 IP")
+                    ExitIpInfo(
+                        ip = ip,
+                        country = json.optString("country").takeIf { it.isNotBlank() && it != "null" },
+                        city = json.optString("city").takeIf { it.isNotBlank() && it != "null" },
+                    )
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            if (result.isSuccess) return@withContext result.getOrThrow()
+            lastErr = result.exceptionOrNull()
+        }
+        throw lastErr ?: IllegalStateException("出口 IP 探测失败")
     }
 
     private fun JSONObject.stringOrEmpty(key: String): String =

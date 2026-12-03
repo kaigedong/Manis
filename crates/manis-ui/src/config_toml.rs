@@ -213,6 +213,7 @@ pub(crate) fn is_config_entry_name(name: &str) -> bool {
             | "workspace.state"
             | "routing.mode"
             | "proxy-dns.state"
+            | "tailscale.state"
             | "node-selection.state"
             | "manual-routing-rules.state"
             | "local-routing-rule-groups.state"

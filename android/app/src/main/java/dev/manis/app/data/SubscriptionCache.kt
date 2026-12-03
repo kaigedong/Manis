@@ -6,15 +6,18 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** Parsed `Subscription-Userinfo` HTTP response header. */
+data class SubscriptionUserInfo(
+    val upload: Long? = null,
+    val download: Long? = null,
+    val total: Long? = null,
+    val expire: Long? = null,
+)
+
 /**
  * Downloads subscriptions without the VPN and stores them where the core expects its provider
- * cache.
- *
- * Each enabled subscription gets a provider path derived from a hash of its URL. When that file
- * exists, Mihomo uses it immediately and updates it from the URL in the background, so a first
- * connect does not have to wait for the subscription to be reachable from the tunnel. Because the
- * path changes with the URL, replacing a subscription can never load another airport's cached
- * nodes.
+ * cache, while capturing `Subscription-Userinfo` quota/expiry metadata and `proxy-server-nameserver`
+ * DoH endpoints immediately.
  */
 internal object SubscriptionCache {
     private const val USER_AGENT = "clash.meta"
@@ -29,30 +32,76 @@ internal object SubscriptionCache {
         val failures: List<String>,
     )
 
+    private data class FetchResponse(
+        val body: String,
+        val userInfo: SubscriptionUserInfo?,
+    )
+
     /** Re-downloads every enabled subscription into the provider cache. */
     fun refresh(context: Context, config: MobileConfig): Result {
         val directory = File(context.filesDir, DIRECTORY).apply { mkdirs() }
         val failures = mutableListOf<String>()
         var downloaded = 0
         var nodes = 0
+        val discoveredAggregate = LinkedHashSet<String>()
+        val perSubscriptionUpdates = HashMap<String, Triple<SubscriptionUserInfo?, List<String>, Long>>()
 
         config.subscriptions.filter { it.enabled }.forEachIndexed { index, subscription ->
             val file = File(directory, fileName(subscription.url))
             val label = subscription.name.ifBlank { "订阅 ${index + 1}" }
-            val body = runCatching { fetch(subscription.url) }
-                .onFailure { failures += "$label：${it.message ?: "下载失败"}" }
+            val response = runCatching { fetch(subscription.url) }
+                .onFailure {
+                    failures += "$label：${it.message ?: "下载失败"}"
+                    AppLogBuffer.warn("订阅「$label」刷新失败：${it.message ?: "下载失败"}")
+                }
                 .getOrNull()
-            if (body != null) {
+            if (response != null) {
+                val body = response.body
                 if (!body.contains("proxies:")) {
                     failures += "$label：不是 Clash 订阅（未找到 proxies）"
                 } else {
                     file.writeText(body)
                     downloaded += 1
-                    nodes += countProxies(body)
+                    val count = countProxies(body)
+                    nodes += count
+                    val extractedDns = SubscriptionDns.extract(body)
+                    discoveredAggregate += extractedDns
+                    val nowSecs = System.currentTimeMillis() / 1_000L
+                    perSubscriptionUpdates[subscription.url] = Triple(
+                        response.userInfo,
+                        extractedDns,
+                        nowSecs,
+                    )
+                    AppLogBuffer.info("已更新订阅「$label」：$count 个节点" +
+                        if (extractedDns.isNotEmpty()) " · ${extractedDns.size} 条 DoH" else "")
                 }
             } else if (file.isFile) {
-                // The path is the URL hash, so an existing file is always this subscription.
-                nodes += countProxies(file.readText())
+                val cached = file.readText()
+                nodes += countProxies(cached)
+                discoveredAggregate += SubscriptionDns.extract(cached)
+            }
+        }
+
+        if (perSubscriptionUpdates.isNotEmpty()) {
+            Workspace.updateMetadata { current ->
+                val updatedSubs = current.subscriptions.map { sub ->
+                    val update = perSubscriptionUpdates[sub.url] ?: return@map sub
+                    val (info, dns, nowSecs) = update
+                    sub.copy(
+                        discoveredDns = dns.ifEmpty { sub.discoveredDns },
+                        updatedAtEpochSecs = nowSecs,
+                        uploadBytes = info?.upload ?: sub.uploadBytes,
+                        downloadBytes = info?.download ?: sub.downloadBytes,
+                        totalBytes = info?.total ?: sub.totalBytes,
+                        expireEpochSecs = info?.expire ?: sub.expireEpochSecs,
+                    )
+                }
+                val mergedDns = if (discoveredAggregate.isNotEmpty()) {
+                    discoveredAggregate.take(MAX_PROXY_DNS_SERVERS)
+                } else {
+                    current.discoveredDns
+                }
+                current.copy(subscriptions = updatedSubs, discoveredDns = mergedDns)
             }
         }
 
@@ -66,12 +115,7 @@ internal object SubscriptionCache {
         return Result(downloaded, nodes, failures)
     }
 
-    /**
-     * Removes provider files that no enabled subscription references before the core starts.
-     *
-     * The hash-based names already prevent a replaced URL from reusing another file; this only
-     * reclaims space for removed or disabled subscriptions.
-     */
+    /** Removes provider files that no enabled subscription references before the core starts. */
     fun prune(context: Context, config: MobileConfig) {
         val directory = File(context.filesDir, DIRECTORY)
         if (!directory.isDirectory) return
@@ -81,6 +125,32 @@ internal object SubscriptionCache {
             .toSet()
         directory.listFiles()?.forEach { file ->
             if (isCacheFile(file.name) && file.name !in expected) file.delete()
+        }
+    }
+
+    /** Parses `upload=123; download=456; total=789; expire=1700000000` header values. */
+    internal fun parseUserInfo(header: String?): SubscriptionUserInfo? {
+        if (header.isNullOrBlank()) return null
+        var upload: Long? = null
+        var download: Long? = null
+        var total: Long? = null
+        var expire: Long? = null
+        for (part in header.split(';')) {
+            val pair = part.split('=', limit = 2)
+            if (pair.size != 2) continue
+            val key = pair[0].trim().lowercase()
+            val value = pair[1].trim().toDoubleOrNull()?.toLong() ?: continue
+            when (key) {
+                "upload" -> upload = value.coerceAtLeast(0L)
+                "download" -> download = value.coerceAtLeast(0L)
+                "total" -> total = value.coerceAtLeast(0L)
+                "expire" -> if (value > 0L) expire = value
+            }
+        }
+        return if (upload != null || download != null || total != null || expire != null) {
+            SubscriptionUserInfo(upload = upload, download = download, total = total, expire = expire)
+        } else {
+            null
         }
     }
 
@@ -145,7 +215,6 @@ internal object SubscriptionCache {
             val item = if (startsItem) trimmed.removePrefix("- ").trim() else trimmed
             if (startsItem) flush()
             if (item.startsWith("{")) {
-                // Flow style: `- {name: "…", type: vless, …}`.
                 val flow = item.trim('{', '}', ' ')
                 if (name == null) name = flowField(flow, "name")
                 if (type == null) type = flowField(flow, "type")
@@ -173,7 +242,7 @@ internal object SubscriptionCache {
     private fun isCacheFile(name: String): Boolean =
         name.endsWith(".yaml") && (name.startsWith("sub-") || name.startsWith("subscription-"))
 
-    private fun fetch(url: String): String {
+    private fun fetch(url: String): FetchResponse {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = CONNECT_TIMEOUT_MS
         connection.readTimeout = READ_TIMEOUT_MS
@@ -182,6 +251,10 @@ internal object SubscriptionCache {
         try {
             val code = connection.responseCode
             if (code !in 200..299) error("HTTP $code")
+            val userInfoHeader = connection.headerFields.entries
+                .firstOrNull { (k, _) -> k.equals("Subscription-Userinfo", ignoreCase = true) }
+                ?.value
+                ?.firstOrNull()
             val output = ByteArrayOutputStream()
             connection.inputStream.use { stream ->
                 val buffer = ByteArray(16 * 1024)
@@ -192,7 +265,10 @@ internal object SubscriptionCache {
                     if (output.size() > MAX_BYTES) error("订阅超过 8 MB")
                 }
             }
-            return String(output.toByteArray(), Charsets.UTF_8)
+            return FetchResponse(
+                body = String(output.toByteArray(), Charsets.UTF_8),
+                userInfo = parseUserInfo(userInfoHeader),
+            )
         } finally {
             connection.disconnect()
         }

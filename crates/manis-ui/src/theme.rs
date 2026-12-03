@@ -34,6 +34,8 @@ pub(crate) struct Theme {
     pub action_primary_active: Rgba,
     pub action_on_primary: Rgba,
     pub action_soft: Rgba,
+    /// High-clarity text selection fill projected into inputs, editors and selectable text.
+    pub text_selection: Rgba,
     pub button_bg: Rgba,
     pub button_hover: Rgba,
     pub button_active: Rgba,
@@ -79,6 +81,7 @@ impl Theme {
             action_primary_active: rgb(0x1732bd),
             action_on_primary: rgb(0xffffff),
             action_soft: rgb(0xeef2ff),
+            text_selection: rgba(0x2b4eff5c),
             button_bg: rgb(0xf4f3ef),
             button_hover: rgb(0xeae7e0),
             button_active: rgb(0xdfdcd3),
@@ -122,6 +125,7 @@ impl Theme {
             action_primary_active: rgb(0xa1b5ff),
             action_on_primary: rgb(0x0a0d18),
             action_soft: rgb(0x1b2342),
+            text_selection: rgba(0x6b8aff7a),
             button_bg: rgb(0x24242c),
             button_hover: rgb(0x2e2e38),
             button_active: rgb(0x383844),
@@ -348,7 +352,7 @@ fn project_component_palette(component: &mut ComponentTheme, theme: Theme) {
     component.primary_foreground = theme.action_on_primary.into();
     component.ring = theme.focus_ring.into();
     component.caret = theme.text_primary.into();
-    component.selection = theme.action_soft.into();
+    component.selection = theme.text_selection.into();
     component.overlay = theme.modal_scrim.into();
     component.button = theme.button_bg.into();
     component.button_foreground = theme.text_primary.into();
@@ -673,6 +677,11 @@ mod tests {
             }
             assert_eq!(component.background, theme.surface_base.into());
             assert_eq!(component.popover, theme.surface_overlay.into());
+            assert_eq!(component.selection, theme.text_selection.into());
+            assert_eq!(
+                component.tokens.selection.color,
+                theme.text_selection.into()
+            );
             assert_eq!(component.tokens.ring.color, theme.focus_ring.into());
             assert_eq!(component.tokens.overlay.color, theme.modal_scrim.into());
             assert!(component.tokens.accordion.color.a.abs() < f32::EPSILON);
@@ -682,6 +691,25 @@ mod tests {
                 component.button_danger_active,
             ] {
                 assert_contrast(component.button_danger_foreground.into(), fill.into(), 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn text_selection_is_distinct_and_readable_on_every_input_surface() {
+        for theme in [Theme::light(), Theme::dark()] {
+            assert_ne!(theme.text_selection, theme.action_soft);
+            for surface in [
+                theme.surface_base,
+                theme.surface_low,
+                theme.surface_elevated,
+                theme.surface_overlay,
+            ] {
+                let blended = surface.blend(theme.text_selection);
+                // Selected text itself stays well above WCAG AA readability.
+                assert_contrast(theme.text_primary, blended, 6.0);
+                // The highlight block stands out clearly against the input surface (unlike 1.03:1).
+                assert_contrast(blended, surface, 1.65);
             }
         }
     }

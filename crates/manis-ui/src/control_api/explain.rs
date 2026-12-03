@@ -2,11 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use manis_core::RoutingMode;
-use manis_profile::{QxRule, QxRuleKind};
+use manis_profile::{
+    QxRule, QxRuleKind, TAILSCALE_IPV4_CIDR, TAILSCALE_IPV6_CIDR, TAILSCALE_MAGIC_DNS_SUFFIX,
+    TAILSCALE_PROXY_NAME,
+};
 
 use crate::manual_rule::{ManualRule, ManualRuleCondition, ManualRuleKind};
 use crate::mihomo::{
-    LocalRoutingRuleGroup, MANUAL_ROUTING_RULE_GROUP_ID, StoredQxRuleSource, parsed_qx_rules,
+    LocalRoutingRuleGroup, MANUAL_ROUTING_RULE_GROUP_ID, StoredQxRuleSource, StoredTailscaleConfig,
+    parsed_qx_rules,
 };
 
 use super::protocol::{ConnectionData, ExplainData, ExplainParams, LogEntryData};
@@ -14,6 +18,7 @@ use super::protocol::{ConnectionData, ExplainData, ExplainParams, LogEntryData};
 pub(crate) struct ExplainContext<'a> {
     pub(crate) routing_mode: RoutingMode,
     pub(crate) global_target: Option<&'a str>,
+    pub(crate) tailscale: Option<&'a StoredTailscaleConfig>,
     pub(crate) group_order: &'a [String],
     pub(crate) manual_rules: &'a [ManualRule],
     pub(crate) local_groups: &'a [LocalRoutingRuleGroup],
@@ -162,6 +167,16 @@ fn find_first_matching_rule(ctx: &ExplainContext<'_>, query: &MatchQuery<'_>) ->
     let mut unexpanded_remote_sources = 0usize;
     let mut deferred_geo_rules = Vec::new();
 
+    if let Some(tailscale) = ctx.tailscale.filter(|config| config.enabled)
+        && let Some(found) = match_tailscale_rules(tailscale, query)
+    {
+        return RuleSearchOutcome {
+            matched: Some(found),
+            unexpanded_remote_sources,
+            deferred_geo_rules,
+        };
+    }
+
     for group_id in ctx.group_order {
         if group_id == MANUAL_ROUTING_RULE_GROUP_ID {
             if let Some(found) = match_manual_rule_slice(
@@ -224,6 +239,63 @@ fn find_first_matching_rule(ctx: &ExplainContext<'_>, query: &MatchQuery<'_>) ->
         unexpanded_remote_sources,
         deferred_geo_rules,
     }
+}
+
+fn match_tailscale_rules(
+    tailscale: &StoredTailscaleConfig,
+    query: &MatchQuery<'_>,
+) -> Option<(String, String, String)> {
+    if query
+        .ips
+        .iter()
+        .any(|ip| matches_ipv4_cidr(*ip, TAILSCALE_IPV4_CIDR))
+    {
+        return Some((
+            "tailscale".to_owned(),
+            format!("IP-CIDR,{TAILSCALE_IPV4_CIDR},no-resolve"),
+            TAILSCALE_PROXY_NAME.to_owned(),
+        ));
+    }
+    if query
+        .ips
+        .iter()
+        .any(|ip| matches_ipv6_cidr(*ip, TAILSCALE_IPV6_CIDR))
+    {
+        return Some((
+            "tailscale".to_owned(),
+            format!("IP-CIDR6,{TAILSCALE_IPV6_CIDR},no-resolve"),
+            TAILSCALE_PROXY_NAME.to_owned(),
+        ));
+    }
+    if query.host_lower.is_some_and(|host| {
+        host == TAILSCALE_MAGIC_DNS_SUFFIX
+            || host
+                .strip_suffix(TAILSCALE_MAGIC_DNS_SUFFIX)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    }) {
+        return Some((
+            "tailscale".to_owned(),
+            format!("DOMAIN-SUFFIX,{TAILSCALE_MAGIC_DNS_SUFFIX}"),
+            TAILSCALE_PROXY_NAME.to_owned(),
+        ));
+    }
+    for cidr in &tailscale.subnet_cidrs {
+        let is_v6 = cidr.contains(':');
+        let matched = if is_v6 {
+            query.ips.iter().any(|ip| matches_ipv6_cidr(*ip, cidr))
+        } else {
+            query.ips.iter().any(|ip| matches_ipv4_cidr(*ip, cidr))
+        };
+        if matched {
+            let kind = if is_v6 { "IP-CIDR6" } else { "IP-CIDR" };
+            return Some((
+                "tailscale".to_owned(),
+                format!("{kind},{cidr},no-resolve"),
+                TAILSCALE_PROXY_NAME.to_owned(),
+            ));
+        }
+    }
+    None
 }
 
 fn match_manual_rule_slice(
@@ -659,6 +731,7 @@ mod tests {
         let ctx_google = ExplainContext {
             routing_mode: RoutingMode::Rule,
             global_target: None,
+            tailscale: None,
             group_order: &order,
             manual_rules: &[],
             local_groups: std::slice::from_ref(&cn_group),
@@ -702,6 +775,7 @@ mod tests {
         let ctx_geo = ExplainContext {
             routing_mode: RoutingMode::Rule,
             global_target: None,
+            tailscale: None,
             group_order: &order,
             manual_rules: &[],
             local_groups: std::slice::from_ref(&cn_group),
@@ -731,5 +805,62 @@ mod tests {
         assert_eq!(res_geo.matched_rule, "GEOIP,CN");
         assert_eq!(res_geo.target_policy, "DIRECT");
         assert_eq!(res_geo.resolved_ips, vec!["120.253.253.161"]);
+    }
+
+    #[test]
+    fn explain_route_prioritizes_tailscale_ahead_of_lan_direct() {
+        let lan_rules = vec![
+            ManualRule::parse(ManualRuleKind::IpCidr, "192.168.0.0/16", "DIRECT").expect("lan"),
+            ManualRule::parse(ManualRuleKind::GeoIp, "CN", "DIRECT").expect("geoip cn"),
+        ];
+        let order = vec![MANUAL_ROUTING_RULE_GROUP_ID.to_owned()];
+        let policy_exits = BTreeMap::new();
+        let tailscale = StoredTailscaleConfig {
+            enabled: true,
+            auth_key: None,
+            hostname: Some("manis-mac".to_owned()),
+            subnet_cidrs: vec!["192.168.3.0/24".to_owned()],
+            exit_node: None,
+        };
+        let ctx = ExplainContext {
+            routing_mode: RoutingMode::Rule,
+            global_target: None,
+            tailscale: Some(&tailscale),
+            group_order: &order,
+            manual_rules: &lan_rules,
+            local_groups: &[],
+            remote_sources: &[],
+            policy_exits: &policy_exits,
+            resolved_ips: Vec::new(),
+            live_connections: Vec::new(),
+            recent_logs: Vec::new(),
+        };
+
+        for (target, expected_policy, expected_rule) in [
+            (
+                "100.64.0.5",
+                "Tailscale",
+                "IP-CIDR,100.64.0.0/10,no-resolve",
+            ),
+            ("fnos.tail1234.ts.net", "Tailscale", "DOMAIN-SUFFIX,ts.net"),
+            (
+                "192.168.3.12",
+                "Tailscale",
+                "IP-CIDR,192.168.3.0/24,no-resolve",
+            ),
+            ("192.168.50.1", "DIRECT", "IP-CIDR,192.168.0.0/16"),
+        ] {
+            let res = explain_route(
+                &ExplainParams {
+                    target: target.to_owned(),
+                    process: None,
+                    process_path: None,
+                    port: None,
+                },
+                &ctx,
+            );
+            assert_eq!(res.target_policy, expected_policy, "target={target}");
+            assert_eq!(res.matched_rule, expected_rule, "target={target}");
+        }
     }
 }

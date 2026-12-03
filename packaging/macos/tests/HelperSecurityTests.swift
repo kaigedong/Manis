@@ -58,7 +58,7 @@ for unsafe in ["identifier \"dev.manis.app.helperctl\"", pin("dev.manis.app.help
     malformed["MANIS_REQUIRED_CLIENT_REQUIREMENT"] = unsafe
     rejects("broad or foreign policy accepted") { _ = try ManisHelperSecurity.Approval(environment: malformed) }
 }
-check(manisHelperProtocolVersion == "v9", "helper protocol version not updated")
+check(manisHelperProtocolVersion == "v10", "helper protocol version not updated")
 check(
     validateMihomoStop(childOwner: 501, actualPid: 42, owner: 501, expectedPid: 42) == nil,
     "matching stop identity was rejected"

@@ -2,9 +2,13 @@ package dev.manis.app.core
 
 import android.content.Context
 import android.net.ConnectivityManager
+import dev.manis.app.data.AppLogBuffer
 import dev.manis.app.data.PROXY_DNS_SYSTEM
+import dev.manis.app.data.ProxyDnsSourceKind
+import dev.manis.app.data.RemoteRuleCache
 import dev.manis.app.data.SubscriptionCache
 import dev.manis.app.data.Workspace
+import dev.manis.app.data.effectiveProxyDns
 import java.io.File
 import java.security.SecureRandom
 import org.json.JSONArray
@@ -56,6 +60,57 @@ internal object CoreController {
         running = false
     }
 
+    /** Deletes persisted `tailscaled.state` under app-private `filesDir/mihomo/tailscale`. */
+    fun clearTailscaleState(context: Context): Boolean {
+        val stateDir = File(File(context.filesDir, "mihomo"), "tailscale")
+        return if (!stateDir.exists()) true else stateDir.deleteRecursively()
+    }
+
+    /** Reads the latest `[Tailscale]` log status from Mihomo's `core.log`. */
+    fun readTailscaleLogState(context: Context): TailscaleLogState {
+        val logFile = File(File(context.filesDir, "mihomo"), "core.log")
+        if (!logFile.isFile) return TailscaleLogState()
+        val tail = runCatching {
+            val maxBytes = 128 * 1024L
+            val length = logFile.length()
+            val from = (length - maxBytes).coerceAtLeast(0L)
+            java.io.RandomAccessFile(logFile, "r").use { handle ->
+                handle.seek(from)
+                val bytes = ByteArray((length - from).toInt())
+                handle.readFully(bytes)
+                bytes.toString(Charsets.UTF_8).lineSequence().toList()
+            }
+        }.getOrDefault(emptyList())
+        var phase = TailscaleLogPhase.Unknown
+        var detail: String? = null
+        for (line in tail) {
+            if (!line.contains("[Tailscale]")) continue
+            when {
+                line.contains("AuthLoop: state is Running") -> {
+                    phase = TailscaleLogPhase.Connected
+                    detail = null
+                }
+                line.contains("To start this tsnet server") ||
+                    line.contains("NeedsLogin") ||
+                    line.contains("NeedsMachineAuth") -> {
+                    phase = TailscaleLogPhase.NeedsAuth
+                    detail = "需要认证：请输入有效的 Tailscale Auth Key 后保存，或重置设备状态重新注册。"
+                }
+                line.contains("set exit node failed:") -> {
+                    phase = TailscaleLogPhase.Error
+                    val reason = line.substringAfter("set exit node failed:").trim()
+                    detail = if (reason.isEmpty()) "Exit Node 配置失败" else "Exit Node 失败：$reason"
+                }
+                line.contains("tsnet starting with hostname") -> {
+                    if (phase != TailscaleLogPhase.Connected) {
+                        phase = TailscaleLogPhase.Connecting
+                    }
+                }
+            }
+        }
+        return TailscaleLogState(phase = phase, detail = detail)
+    }
+
     fun controllerEndpoint(): String = "127.0.0.1:$CONTROLLER_PORT"
 
     private fun renderAndRun(context: Context, descriptor: Int, restart: Boolean): Boolean {
@@ -66,13 +121,29 @@ internal object CoreController {
             val config = File(dataDirectory, "config.yaml")
             // Drop provider caches that no longer belong to the enabled subscription at this index;
             // Mihomo will fetch the correct URL instead of loading another airport's nodes.
-            SubscriptionCache.prune(context, Workspace.config.value)
-            val document = JSONObject(Workspace.config.value.toJson())
-            val customResolvers = Workspace.config.value.proxyDnsServers
-                .ifEmpty { Workspace.config.value.discoveredDns }
-            if (customResolvers.isNotEmpty()) {
-                document.put("system_dns", JSONArray(customResolvers))
-            } else if (Workspace.config.value.proxyDns == PROXY_DNS_SYSTEM) {
+            val currentConfig = Workspace.config.value
+            SubscriptionCache.prune(context, currentConfig)
+            RemoteRuleCache.prune(context, currentConfig)
+            val document = JSONObject(currentConfig.toJson())
+            // Inject cached remote rule list contents so manis-android compiles them into Mihomo YAML.
+            document.optJSONArray("remote_rule_sources")?.let { sources ->
+                for (i in 0 until sources.length()) {
+                    val item = sources.optJSONObject(i) ?: continue
+                    val id = item.optString("id")
+                    if (id.isNotBlank()) {
+                        item.put("content", RemoteRuleCache.readContent(context, id))
+                    }
+                }
+            }
+            val effectiveDns = effectiveProxyDns(currentConfig)
+            val customOrDiscovered = when (effectiveDns.source) {
+                ProxyDnsSourceKind.Custom -> effectiveDns.enabledUrls
+                ProxyDnsSourceKind.Subscription -> effectiveDns.enabledUrls
+                ProxyDnsSourceKind.Default -> emptyList()
+            }
+            if (customOrDiscovered.isNotEmpty()) {
+                document.put("system_dns", JSONArray(customOrDiscovered))
+            } else if (currentConfig.proxyDns == PROXY_DNS_SYSTEM) {
                 val resolvers = systemDns(context)
                 if (resolvers.isNotEmpty()) {
                     document.put("system_dns", JSONArray(resolvers))
@@ -112,11 +183,19 @@ internal object CoreController {
             )
             android.util.Log.d("Manis", "core pid=$pid")
             running = pid > 0
-            if (!running) lastError = "Mihomo 未能启动"
+            if (!running) {
+                lastError = "Mihomo 未能启动"
+                AppLogBuffer.error("Mihomo 内核未能启动")
+            } else {
+                AppLogBuffer.info(
+                    if (restart) "已重载内核配置（$summary）" else "Mihomo 内核已启动（PID $pid · $summary）",
+                )
+            }
             running
         } catch (error: Throwable) {
             android.util.Log.w("Manis", "renderAndRun failed", error)
             lastError = error.message ?: error.javaClass.simpleName
+            AppLogBuffer.error("内核配置渲染或启动失败：$lastError")
             running = false
             false
         }
@@ -150,3 +229,16 @@ internal object CoreController {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 }
+
+internal enum class TailscaleLogPhase {
+    Unknown,
+    Connecting,
+    Connected,
+    NeedsAuth,
+    Error,
+}
+
+internal data class TailscaleLogState(
+    val phase: TailscaleLogPhase = TailscaleLogPhase.Unknown,
+    val detail: String? = null,
+)

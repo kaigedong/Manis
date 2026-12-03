@@ -27,6 +27,7 @@
   --accent-primary-active: #1732BD;
   --accent-on-primary: #FFFFFF;
   --accent-soft: #EEF2FF;
+  --accent-selection: rgba(43, 78, 255, 0.36);
   --focus-ring: #2B4EFF;
 
   /* Secondary Controls */
@@ -105,6 +106,7 @@
   --accent-primary-active: #A1B5FF;
   --accent-on-primary: #0A0D18;
   --accent-soft: #1B2342;
+  --accent-selection: rgba(107, 138, 255, 0.48);
   --focus-ring: #859FFF;
 
   --control-bg: #24242C;

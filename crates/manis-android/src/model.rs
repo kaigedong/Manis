@@ -6,8 +6,8 @@
 
 use manis_profile::{
     MANIS_GLOBAL_GROUP_NAME, Name, PolicyRef, Profile, ProfileMode, ProxyDnsServer, QxRuleList,
-    Rule, SecretUrl, UserPolicyGroup, UserPolicyGroupKind, VlessProxy,
-    render_mihomo_yaml_for_android,
+    Rule, SecretAuthKey, SecretUrl, TailscaleProxy, UserPolicyGroup, UserPolicyGroupKind,
+    VlessProxy, render_mihomo_yaml_for_android,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -30,9 +30,60 @@ pub struct MobileConfig {
     /// Absent or empty keeps the single-list behaviour of workspaces written before groups.
     #[serde(default)]
     pub rule_groups: Vec<MobileRuleGroup>,
-    /// Resolvers of the active Android network; proxy server hostnames are resolved with these.
+    /// Remote QX/Clash rule sources whose cached contents are compiled into the profile.
+    #[serde(default)]
+    pub remote_rule_sources: Vec<MobileRemoteRuleSource>,
+    /// Unified priority order of local rule group IDs, remote rule source IDs, and `"manual"`.
+    #[serde(default)]
+    pub rule_group_order: Vec<String>,
+    /// Configurable fallback target for `MATCH` when no explicit manual `FINAL` rule exists.
+    #[serde(default)]
+    pub default_rule_target: Option<String>,
+    /// Resolvers of the active Android network or custom DoH servers; proxy server hostnames are
+    /// resolved with these (up to 8 entries, matching desktop).
     #[serde(default)]
     pub system_dns: Vec<String>,
+    /// Optional built-in Tailscale outbound configuration, shared with desktop semantics.
+    #[serde(default)]
+    pub tailscale: MobileTailscaleConfig,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct MobileTailscaleConfig {
+    pub enabled: bool,
+    pub auth_key: Option<String>,
+    pub hostname: Option<String>,
+    pub subnet_cidrs: Vec<String>,
+    pub exit_node: Option<String>,
+}
+
+impl std::fmt::Debug for MobileTailscaleConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MobileTailscaleConfig")
+            .field("enabled", &self.enabled)
+            .field("auth_key", &self.auth_key.as_ref().map(|_| "<redacted>"))
+            .field("hostname", &self.hostname)
+            .field("subnet_cidrs", &self.subnet_cidrs)
+            .field("exit_node", &self.exit_node)
+            .finish()
+    }
+}
+
+/// A remote QX/Clash rule list whose cached body is supplied by the Android host at compile time.
+#[derive(Debug, Deserialize)]
+pub struct MobileRemoteRuleSource {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub content: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,11 +139,16 @@ pub struct MobileNode {
 pub struct MobileGroup {
     pub name: String,
     #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
     pub strategy: String,
     #[serde(default)]
     pub subscription_indexes: Vec<usize>,
     #[serde(default)]
     pub node_indexes: Vec<usize>,
+    /// Nested policy group names or built-ins (`DIRECT`, `REJECT`) included in this group.
+    #[serde(default)]
+    pub direct_policies: Vec<String>,
     #[serde(default)]
     pub filter: Option<String>,
     #[serde(default)]
@@ -106,6 +162,9 @@ const fn default_true() -> bool {
 }
 
 const DEFAULT_MIXED_PORT: u16 = 7890;
+const DEFAULT_ANDROID_TAILSCALE_HOSTNAME: &str = "manis-android";
+const MAX_PROXY_DNS_SERVERS: usize = 8;
+const MANUAL_BLOCK_KEY: &str = "manual";
 
 /// Compiles the mobile document and returns a JSON envelope:
 /// `{"yaml": "...", "warnings": [...], "providers": n, "nodes": n, "groups": n, "rules": n}`.
@@ -116,48 +175,54 @@ pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String
 
     let subscriptions = compile_subscriptions(&config.subscriptions, &mut warnings);
     let nodes = compile_nodes(&config.nodes, &mut warnings);
-    if subscriptions.is_empty() && nodes.is_empty() {
+    let standalone_tailscale =
+        subscriptions.is_empty() && nodes.is_empty() && config.tailscale.enabled;
+    if subscriptions.is_empty() && nodes.is_empty() && !standalone_tailscale {
         return Err("至少需要一个启用的订阅或节点".to_owned());
     }
 
-    let enabled_subscription_indexes = config
-        .subscriptions
-        .iter()
-        .enumerate()
-        .filter(|(_, subscription)| subscription.enabled)
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    let enabled_node_indexes = config
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| node.enabled)
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    let node_names = nodes
-        .iter()
-        .map(|node| node.name().as_str().to_owned())
-        .collect::<Vec<_>>();
+    let mixed_port = if config.mixed_port == 0 {
+        DEFAULT_MIXED_PORT
+    } else {
+        config.mixed_port
+    };
+    let mut profile = if standalone_tailscale {
+        let mut empty =
+            Profile::managed_empty(mixed_port).map_err(|error| format!("生成配置失败：{error}"))?;
+        empty.rules.clear();
+        empty
+    } else {
+        let enabled_subscription_indexes = config
+            .subscriptions
+            .iter()
+            .enumerate()
+            .filter(|(_, subscription)| subscription.enabled)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let enabled_node_indexes = config
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.enabled)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let node_names = nodes
+            .iter()
+            .map(|node| node.name().as_str().to_owned())
+            .collect::<Vec<_>>();
 
-    let groups = compile_groups(
-        &config.groups,
-        &enabled_subscription_indexes,
-        &enabled_node_indexes,
-        &node_names,
-        &mut warnings,
-    )?;
-    let mut profile = Profile::qx_sources_with_groups(
-        subscriptions,
-        nodes,
-        groups,
-        if config.mixed_port == 0 {
-            DEFAULT_MIXED_PORT
-        } else {
-            config.mixed_port
-        },
-    )
-    .map_err(|error| format!("生成配置失败：{error}"))?;
-    apply_subscription_cache_paths(&mut profile, &config.subscriptions);
+        let groups = compile_groups(
+            &config.groups,
+            &enabled_subscription_indexes,
+            &enabled_node_indexes,
+            &node_names,
+            &mut warnings,
+        )?;
+        let mut built = Profile::qx_sources_with_groups(subscriptions, nodes, groups, mixed_port)
+            .map_err(|error| format!("生成配置失败：{error}"))?;
+        apply_subscription_cache_paths(&mut built, &config.subscriptions);
+        built
+    };
 
     profile.mode = parse_mode(&config.mode);
     if !config.system_dns.is_empty() {
@@ -171,7 +236,7 @@ pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String
                     None
                 }
             })
-            .take(4)
+            .take(MAX_PROXY_DNS_SERVERS)
             .collect::<Vec<_>>();
         if !resolvers.is_empty() {
             profile.set_proxy_server_nameservers(resolvers);
@@ -183,9 +248,30 @@ pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String
         .map(|group| group.name.as_str().to_owned())
         .collect::<Vec<_>>();
     profile.rules = compile_rules(&config, &group_names, &mut warnings)?;
-    profile
-        .ensure_global_match()
-        .map_err(|error| format!("生成默认规则失败：{error}"))?;
+    if standalone_tailscale {
+        if !profile
+            .rules
+            .iter()
+            .any(|rule| matches!(rule, Rule::Match { .. }))
+        {
+            profile.rules.push(Rule::Match {
+                policy: PolicyRef::Direct,
+            });
+        }
+    } else {
+        apply_default_rule_target(
+            &mut profile,
+            config.default_rule_target.as_deref(),
+            &group_names,
+            &mut warnings,
+        );
+        profile
+            .ensure_global_match()
+            .map_err(|error| format!("生成默认规则失败：{error}"))?;
+    }
+    if config.tailscale.enabled {
+        attach_mobile_tailscale(&mut profile, &config.tailscale)?;
+    }
 
     let yaml = render_mihomo_yaml_for_android(&profile, file_descriptor)
         .map_err(|error| format!("渲染配置失败：{error}"))?;
@@ -199,6 +285,30 @@ pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String
         "rules": profile.rules.len(),
     })
     .to_string())
+}
+
+fn attach_mobile_tailscale(
+    profile: &mut Profile,
+    config: &MobileTailscaleConfig,
+) -> Result<(), String> {
+    let auth_key = match config.auth_key.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => Some(
+            SecretAuthKey::parse(raw)
+                .map_err(|_| "Tailscale Auth Key 格式无效，不能包含空格或控制字符".to_owned())?,
+        ),
+    };
+    let hostname = config
+        .hostname
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_ANDROID_TAILSCALE_HOSTNAME);
+    let proxy = TailscaleProxy::managed(Some(hostname), auth_key, config.exit_node.as_deref())
+        .map_err(|error| format!("Tailscale 配置无效：{error}"))?;
+    profile
+        .attach_tailscale(proxy, &config.subnet_cidrs)
+        .map_err(|error| format!("Tailscale 规则或子网无效：{error}"))
 }
 
 /// Uses the app-downloaded provider cache when the workspace supplies a safe relative path.
@@ -280,6 +390,11 @@ fn compile_groups(
     warnings: &mut Vec<String>,
 ) -> Result<Vec<UserPolicyGroup>, String> {
     let mut groups: Vec<UserPolicyGroup> = Vec::new();
+    let declared_group_names = values
+        .iter()
+        .map(|group| group.name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>();
     for (position, group) in values.iter().enumerate() {
         let name = Name::parse(group.name.trim())
             .map_err(|_error| format!("策略组 {} 的名称无效", position + 1))?;
@@ -319,12 +434,24 @@ fn compile_groups(
             }
         }
 
-        if providers.is_empty() && proxies.is_empty() {
+        let direct_policies = compile_direct_policies(
+            &group.direct_policies,
+            name.as_str(),
+            &declared_group_names,
+            warnings,
+        );
+
+        if providers.is_empty() && proxies.is_empty() && direct_policies.is_empty() {
             warnings.push(format!("策略组 {}：没有可用成员", name.as_str()));
             continue;
         }
 
-        let kind = if group.strategy.eq_ignore_ascii_case("urltest") {
+        let strategy = group.strategy.trim();
+        let kind = if strategy.eq_ignore_ascii_case("urltest")
+            || strategy.eq_ignore_ascii_case("url-test")
+            || strategy.eq_ignore_ascii_case("lowest-latency")
+            || strategy.eq_ignore_ascii_case("url-latency-benchmark")
+        {
             UserPolicyGroupKind::UrlTest {
                 tolerance: group.tolerance.unwrap_or(50),
                 interval_secs: group.interval_secs.unwrap_or(300),
@@ -332,13 +459,19 @@ fn compile_groups(
         } else {
             UserPolicyGroupKind::Select
         };
+        let icon = group
+            .icon
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("none"))
+            .map(str::to_owned);
         groups.push(UserPolicyGroup {
             name,
-            icon: None,
+            icon,
             kind,
             provider_indexes: providers,
             direct_proxies: proxies,
-            direct_policies: Vec::new(),
+            direct_policies,
             filter: group
                 .filter
                 .clone()
@@ -348,25 +481,65 @@ fn compile_groups(
     Ok(groups)
 }
 
+fn compile_direct_policies(
+    values: &[String],
+    owner_name: &str,
+    declared_group_names: &[String],
+    warnings: &mut Vec<String>,
+) -> Vec<PolicyRef> {
+    let mut policies = Vec::new();
+    for raw in values {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case(owner_name) {
+            warnings.push(format!("策略组 {owner_name}：不能引用自身，已忽略"));
+            continue;
+        }
+        let resolved = if trimmed.eq_ignore_ascii_case("DIRECT") {
+            Some(PolicyRef::Direct)
+        } else if trimmed.eq_ignore_ascii_case("REJECT") {
+            Some(PolicyRef::Reject)
+        } else {
+            declared_group_names
+                .iter()
+                .find(|candidate| candidate.eq_ignore_ascii_case(trimmed))
+                .and_then(|candidate| Name::parse(candidate).ok())
+                .map(PolicyRef::Group)
+        };
+        match resolved {
+            Some(policy) if !policies.contains(&policy) => policies.push(policy),
+            Some(_) => {}
+            None => warnings.push(format!(
+                "策略组 {owner_name}：子策略 {trimmed} 不存在，已忽略"
+            )),
+        }
+    }
+    policies
+}
+
 fn compile_rules(
     config: &MobileConfig,
     group_names: &[String],
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Rule>, String> {
-    if config.rule_entries.is_empty() {
+    if config.rule_entries.is_empty() && config.remote_rule_sources.is_empty() {
         return compile_qx_rules(&config.rules, group_names, warnings);
     }
-    let blocks = plan_rule_blocks(
-        &config.rule_groups,
-        &config.rule_entries,
-        group_names,
-        warnings,
-    )?;
+    let blocks = plan_rule_blocks(config, group_names, warnings)?;
     let mut rules = Vec::new();
     for block in blocks {
         match block {
             RuleBlock::Group { policy, entries } => {
-                rules.extend(compile_group_block(&entries, policy, warnings))
+                rules.extend(compile_group_block(&entries, policy, warnings));
+            }
+            RuleBlock::Remote {
+                name,
+                policy,
+                content,
+            } => {
+                rules.extend(compile_remote_block(&name, content, &policy, warnings));
             }
             RuleBlock::Manual(entries) => {
                 rules.extend(compile_manual_block(&entries, group_names, warnings)?);
@@ -376,17 +549,52 @@ fn compile_rules(
     Ok(rules)
 }
 
+/// Applies the configured `default_rule_target` when no manual `FINAL` / `MATCH` rule exists.
+fn apply_default_rule_target(
+    profile: &mut Profile,
+    default_target: Option<&str>,
+    group_names: &[String],
+    warnings: &mut Vec<String>,
+) {
+    if profile
+        .rules
+        .iter()
+        .any(|rule| matches!(rule, Rule::Match { .. }))
+    {
+        return;
+    }
+    let Some(target) = default_target
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    let global = MANIS_GLOBAL_GROUP_NAME.to_owned();
+    match resolve_policy(target, group_names, &global) {
+        Some(policy) => profile.rules.push(Rule::Match { policy }),
+        None => warnings.push(format!("默认兜底策略 {target} 不存在，已改走全局组")),
+    }
+}
+
 /// One ordered block of the compiled rule list.
-///
-/// Group blocks come first, in `rule_groups` order, and every rule inside one carries that
-/// group's resolved policy. The manual block comes last and each rule keeps its own policy.
-/// Each entry keeps its position in `rule_entries` so warnings still name the row the user sees.
 enum RuleBlock<'a> {
     Group {
         policy: PolicyRef,
         entries: Vec<(usize, &'a MobileRule)>,
     },
+    Remote {
+        name: String,
+        policy: PolicyRef,
+        content: &'a str,
+    },
     Manual(Vec<(usize, &'a MobileRule)>),
+}
+
+struct PlannedRemote<'a> {
+    id: String,
+    name: String,
+    policy: PolicyRef,
+    content: &'a str,
 }
 
 /// A group that passed validation and can own rules.
@@ -406,20 +614,17 @@ enum RuleOwner {
     Manual,
 }
 
-/// Sorts the enabled rule rows into group blocks followed by the manual block.
-///
-/// Every group-level diagnostic is emitted here, so emitting a block only has to convert kinds.
-/// A row joins the first group whose id matches, and a row whose id names no group is manual.
+/// Sorts enabled local rule groups, remote rule sources, and manual rules into the unified
+/// priority order defined by `rule_group_order` (defaulting to local groups -> remote -> manual).
 fn plan_rule_blocks<'a>(
-    groups: &[MobileRuleGroup],
-    entries: &'a [MobileRule],
+    config: &'a MobileConfig,
     group_names: &[String],
     warnings: &mut Vec<String>,
 ) -> Result<Vec<RuleBlock<'a>>, String> {
     let global = MANIS_GLOBAL_GROUP_NAME.to_owned();
     let mut planned: Vec<PlannedGroup> = Vec::new();
     let mut disabled: Vec<String> = Vec::new();
-    for (position, group) in groups.iter().enumerate() {
+    for (position, group) in config.rule_groups.iter().enumerate() {
         let name = group.name.trim();
         let policy = group.policy.trim();
         let id = group.id.trim();
@@ -437,15 +642,13 @@ fn plan_rule_blocks<'a>(
         if planned.iter().any(|existing| existing.name == name) {
             warnings.push(format!("规则组 {name}：名称重复，规则仍按 ID 生效"));
         }
-        let policy = match resolve_policy(policy, group_names, &global) {
-            Some(policy) => policy,
-            None => {
-                warnings.push(format!("规则组 {name}：策略 {policy} 不存在，已改走全局组"));
-                PolicyRef::Group(
-                    Name::parse(&global).map_err(|error| format!("全局组名称无效：{error}"))?,
-                )
-            }
-        };
+        let policy = resolve_or_global(
+            policy,
+            &format!("规则组 {name}"),
+            group_names,
+            &global,
+            warnings,
+        )?;
         planned.push(PlannedGroup {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -453,9 +656,38 @@ fn plan_rule_blocks<'a>(
         });
     }
 
+    let mut remotes: Vec<PlannedRemote<'a>> = Vec::new();
+    for (position, source) in config.remote_rule_sources.iter().enumerate() {
+        if !source.enabled {
+            continue;
+        }
+        let id = source.id.trim();
+        let name = if source.name.trim().is_empty() {
+            format!("远程规则集 {}", position + 1)
+        } else {
+            source.name.trim().to_owned()
+        };
+        if id.is_empty() {
+            warnings.push(format!("{name}：ID 为空，已忽略"));
+            continue;
+        }
+        let target = if source.target.trim().is_empty() {
+            global.as_str()
+        } else {
+            source.target.trim()
+        };
+        let policy = resolve_or_global(target, &name, group_names, &global, warnings)?;
+        remotes.push(PlannedRemote {
+            id: id.to_owned(),
+            name,
+            policy,
+            content: source.content.as_str(),
+        });
+    }
+
     let mut collected: Vec<Vec<(usize, &MobileRule)>> = vec![Vec::new(); planned.len()];
     let mut manual: Vec<(usize, &MobileRule)> = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
+    for (index, entry) in config.rule_entries.iter().enumerate() {
         if !entry.enabled {
             continue;
         }
@@ -472,15 +704,162 @@ fn plan_rule_blocks<'a>(
         }
     }
 
-    let mut blocks = Vec::with_capacity(planned.len() + 1);
+    let mut keyed: Vec<(String, Option<RuleBlock<'a>>)> =
+        Vec::with_capacity(planned.len() + remotes.len() + 1);
     for (group, group_entries) in planned.into_iter().zip(collected) {
-        blocks.push(RuleBlock::Group {
-            policy: group.policy,
-            entries: group_entries,
-        });
+        keyed.push((
+            group.id,
+            Some(RuleBlock::Group {
+                policy: group.policy,
+                entries: group_entries,
+            }),
+        ));
     }
-    blocks.push(RuleBlock::Manual(manual));
+    for remote in remotes {
+        keyed.push((
+            remote.id,
+            Some(RuleBlock::Remote {
+                name: remote.name,
+                policy: remote.policy,
+                content: remote.content,
+            }),
+        ));
+    }
+    keyed.push((MANUAL_BLOCK_KEY.to_owned(), Some(RuleBlock::Manual(manual))));
+
+    let mut blocks = Vec::with_capacity(keyed.len());
+    for key in &config.rule_group_order {
+        let key = key.trim();
+        if let Some((_, slot)) = keyed
+            .iter_mut()
+            .find(|(id, slot)| slot.is_some() && id == key)
+            && let Some(block) = slot.take()
+        {
+            blocks.push(block);
+        }
+    }
+    for (_, mut slot) in keyed {
+        if let Some(block) = slot.take() {
+            blocks.push(block);
+        }
+    }
     Ok(blocks)
+}
+
+fn resolve_or_global(
+    raw_policy: &str,
+    label: &str,
+    group_names: &[String],
+    global: &str,
+    warnings: &mut Vec<String>,
+) -> Result<PolicyRef, String> {
+    if let Some(policy) = resolve_policy(raw_policy, group_names, global) {
+        return Ok(policy);
+    }
+    warnings.push(format!("{label}：策略 {raw_policy} 不存在，已改走全局组"));
+    Name::parse(global)
+        .map(PolicyRef::Group)
+        .map_err(|error| format!("全局组名称无效：{error}"))
+}
+
+fn compile_remote_block(
+    source_name: &str,
+    content: &str,
+    policy: &PolicyRef,
+    warnings: &mut Vec<String>,
+) -> Vec<Rule> {
+    if content.trim().is_empty() {
+        return Vec::new();
+    }
+    let normalized = normalize_remote_rule_content(content);
+    let parsed = QxRuleList::parse(&normalized);
+    if !parsed.diagnostics.is_empty() && parsed.rules.is_empty() {
+        warnings.push(format!(
+            "{source_name}：未解析到有效规则（{} 行跳过）",
+            parsed.diagnostics.len()
+        ));
+    }
+    parsed
+        .to_profile_rules(|_| Some(policy.clone()))
+        .unwrap_or_default()
+}
+
+/// Accepts both Quantumult X (`HOST-SUFFIX,example.com,Policy`) and Clash rule-provider payload
+/// (`- DOMAIN-SUFFIX,example.com` or `- '+.example.com'`) lines by normalizing them into 3-field
+/// QX lines whose policy column is overridden by the remote source's target.
+fn normalize_remote_rule_content(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    for raw_line in content.lines() {
+        let mut line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with("//")
+            || line.starts_with(';')
+            || line.eq_ignore_ascii_case("payload:")
+        {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('-') {
+            line = rest.trim();
+        }
+        if line.len() >= 2
+            && ((line.starts_with('\'') && line.ends_with('\''))
+                || (line.starts_with('"') && line.ends_with('"')))
+        {
+            line = line[1..line.len() - 1].trim();
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let fields = line.split(',').map(str::trim).collect::<Vec<_>>();
+        match fields.len() {
+            1 => {
+                // Clash domain behavior shorthand: `+.example.com` or `example.com`
+                if let Some(suffix) = fields[0].strip_prefix("+.") {
+                    if !suffix.is_empty() {
+                        out.push_str("DOMAIN-SUFFIX,");
+                        out.push_str(suffix);
+                        out.push_str(",TARGET\n");
+                    }
+                } else if fields[0].contains('/') {
+                    let kind = if fields[0].contains(':') {
+                        "IP6-CIDR"
+                    } else {
+                        "IP-CIDR"
+                    };
+                    out.push_str(kind);
+                    out.push(',');
+                    out.push_str(fields[0]);
+                    out.push_str(",TARGET\n");
+                } else {
+                    out.push_str("DOMAIN,");
+                    out.push_str(fields[0]);
+                    out.push_str(",TARGET\n");
+                }
+            }
+            2 => {
+                if !fields[0].eq_ignore_ascii_case("FINAL")
+                    && !fields[0].eq_ignore_ascii_case("MATCH")
+                {
+                    out.push_str(fields[0]);
+                    out.push(',');
+                    out.push_str(fields[1]);
+                    out.push_str(",TARGET\n");
+                }
+            }
+            _ => {
+                if !fields[0].eq_ignore_ascii_case("FINAL")
+                    && !fields[0].eq_ignore_ascii_case("MATCH")
+                {
+                    out.push_str(fields[0]);
+                    out.push(',');
+                    out.push_str(fields[1]);
+                    out.push_str(",TARGET\n");
+                }
+            }
+        }
+    }
+    out
 }
 
 fn rule_owner(entry: &MobileRule, planned: &[PlannedGroup], disabled: &[String]) -> RuleOwner {
@@ -645,6 +1024,14 @@ fn rule_from_entry(
             };
             Rule::DstPort { port, policy }
         }
+        "PROCESS-NAME" => Rule::ProcessName {
+            value: value.to_owned(),
+            policy,
+        },
+        "PROCESS-PATH" => Rule::ProcessPath {
+            value: value.to_owned(),
+            policy,
+        },
         _ => {
             warnings.push(format!("规则 {number}：不支持的类型 {}", entry.kind));
             return None;
@@ -1100,5 +1487,148 @@ mod tests {
                 .any(|warning| warning == "规则 3：不支持的类型 NOPE"),
             "a manual row keeps its index in rule_entries: {warnings:?}"
         );
+    }
+
+    #[test]
+    fn compiles_remote_rule_sources_in_unified_order_with_default_target_and_eight_dns() {
+        let mut value = fixture();
+        value["system_dns"] = serde_json::json!([
+            "https://1.1.1.1/dns-query",
+            "https://8.8.8.8/dns-query",
+            "https://9.9.9.9/dns-query",
+            "https://223.5.5.5/dns-query",
+            "https://223.6.6.6/dns-query",
+            "https://1.0.0.1/dns-query",
+            "https://8.8.4.4/dns-query",
+            "https://119.29.29.29/dns-query"
+        ]);
+        value["groups"] = serde_json::json!([
+            {
+                "name": "自动选择",
+                "icon": "bolt",
+                "strategy": "url-test",
+                "tolerance": 80,
+                "interval_secs": 180,
+                "subscription_indexes": [0],
+                "node_indexes": [0]
+            },
+            {
+                "name": "AI 平台",
+                "icon": "shield",
+                "strategy": "select",
+                "direct_policies": ["自动选择", "DIRECT"]
+            }
+        ]);
+        value["rule_groups"] = serde_json::json!([
+            {"id": "rg-1", "name": "工作", "policy": "DIRECT", "enabled": true}
+        ]);
+        value["remote_rule_sources"] = serde_json::json!([
+            {
+                "id": "qx-ai",
+                "name": "AI 规则集",
+                "target": "AI 平台",
+                "enabled": true,
+                "content": "HOST-SUFFIX,openai.com,Proxy\npayload:\n  - '+.anthropic.com'\n  - 'DOMAIN,claude.ai'\n"
+            }
+        ]);
+        value["rule_entries"] = serde_json::json!([
+            {"kind": "DOMAIN-SUFFIX", "value": "corp.example", "policy": "REJECT", "group_id": "rg-1"},
+            {"kind": "DOMAIN", "value": "manual.example", "policy": "自动选择"}
+        ]);
+        value["rule_group_order"] = serde_json::json!(["qx-ai", "manual", "rg-1"]);
+        value["default_rule_target"] = serde_json::json!("DIRECT");
+
+        let (yaml, warnings) = compiled(&value);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(yaml.contains("https://119.29.29.29/dns-query"), "{yaml}");
+        assert!(yaml.contains("DOMAIN-SUFFIX,openai.com,AI 平台"), "{yaml}");
+        assert!(
+            yaml.contains("DOMAIN-SUFFIX,anthropic.com,AI 平台"),
+            "{yaml}"
+        );
+        assert!(yaml.contains("DOMAIN,claude.ai,AI 平台"), "{yaml}");
+        assert!(yaml.contains("MATCH,DIRECT"), "{yaml}");
+
+        let ai_pos = yaml.find("DOMAIN-SUFFIX,openai.com,AI 平台").unwrap();
+        let manual_pos = yaml.find("DOMAIN,manual.example,自动选择").unwrap();
+        let work_pos = yaml.find("DOMAIN-SUFFIX,corp.example,DIRECT").unwrap();
+        assert!(
+            ai_pos < manual_pos && manual_pos < work_pos,
+            "order mismatch:\n{yaml}"
+        );
+    }
+
+    #[test]
+    fn tailscale_disabled_keeps_android_yaml_identical_and_enabled_precedes_lan_direct() {
+        let mut baseline = fixture();
+        baseline["rule_entries"] = serde_json::json!([
+            {"kind": "IP-CIDR", "value": "192.168.0.0/16", "policy": "DIRECT"},
+            {"kind": "GEOIP", "value": "CN", "policy": "DIRECT"}
+        ]);
+        let (baseline_yaml, _) = compiled(&baseline);
+
+        let mut disabled = baseline.clone();
+        disabled["tailscale"] = serde_json::json!({
+            "enabled": false,
+            "auth_key": "tskey-auth-unused",
+            "hostname": "pixel-9",
+            "subnet_cidrs": ["192.168.3.0/24"],
+            "exit_node": "100.64.0.9"
+        });
+        let (disabled_yaml, _) = compiled(&disabled);
+        assert_eq!(disabled_yaml, baseline_yaml);
+
+        let mut enabled = baseline;
+        enabled["tailscale"] = serde_json::json!({
+            "enabled": true,
+            "auth_key": "tskey-auth-mobile",
+            "hostname": "Pixel-9",
+            "subnet_cidrs": ["192.168.3.42/24", "100.64.0.0/10"],
+            "exit_node": "100.64.0.9"
+        });
+        let (yaml, warnings) = compiled(&enabled);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(yaml.contains("type: \"tailscale\""), "{yaml}");
+        assert!(yaml.contains("hostname: \"pixel-9\""), "{yaml}");
+        assert!(yaml.contains("accept-routes: true"), "{yaml}");
+        assert!(yaml.contains("ephemeral: false"), "{yaml}");
+        assert!(yaml.contains("exit-node: \"100.64.0.9\""), "{yaml}");
+        assert!(yaml.contains("tailscale://Tailscale"), "{yaml}");
+        assert!(yaml.contains("+.ts.net"), "{yaml}");
+        assert!(!yaml.contains("route-exclude-address"), "{yaml}");
+
+        let ts_v4 = yaml
+            .find("IP-CIDR,100.64.0.0/10,Tailscale,no-resolve")
+            .unwrap();
+        let ts_v6 = yaml
+            .find("IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve")
+            .unwrap();
+        let ts_dns = yaml.find("DOMAIN-SUFFIX,ts.net,Tailscale").unwrap();
+        let home = yaml
+            .find("IP-CIDR,192.168.3.0/24,Tailscale,no-resolve")
+            .unwrap();
+        let lan = yaml
+            .find("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve")
+            .unwrap();
+        assert!(ts_v4 < ts_v6 && ts_v6 < ts_dns && ts_dns < home && home < lan);
+    }
+
+    #[test]
+    fn android_allows_standalone_tailscale_without_subscriptions_or_nodes() {
+        let value = serde_json::json!({
+            "mode": "rule",
+            "mixed_port": 7890,
+            "subscriptions": [],
+            "nodes": [],
+            "tailscale": {
+                "enabled": true,
+                "subnet_cidrs": ["192.168.3.0/24"]
+            }
+        });
+        let (yaml, warnings) = compiled(&value);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(yaml.contains("hostname: \"manis-android\""), "{yaml}");
+        assert!(yaml.contains("IP-CIDR,192.168.3.0/24,Tailscale,no-resolve"));
+        assert!(yaml.contains("MATCH,DIRECT"));
     }
 }

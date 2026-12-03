@@ -2,18 +2,24 @@ package dev.manis.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,9 +28,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,6 +42,10 @@ import dev.manis.app.core.ConnectionsSnapshot
 import dev.manis.app.core.ControllerApi
 import dev.manis.app.data.MobileConfig
 import dev.manis.app.data.RuleEntry
+import dev.manis.app.data.TrafficAnalyticsView
+import dev.manis.app.data.TrafficGroupBy
+import dev.manis.app.data.TrafficRange
+import dev.manis.app.data.TrafficStore
 import dev.manis.app.data.Workspace
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -66,6 +79,10 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
     var refreshing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf<RuleEditor?>(null) }
+    var activeTab by rememberSaveable { mutableStateOf(0) } // 0 = Live Connections, 1 = Traffic Analytics
+    var trafficRange by rememberSaveable { mutableStateOf(TrafficRange.Last15m) }
+    var trafficGroupBy by rememberSaveable { mutableStateOf(TrafficGroupBy.Domain) }
+    var showDirect by rememberSaveable { mutableStateOf(true) }
     val config = Workspace.config.value
     val runtimeSnapshot = RuntimeState.snapshot
     val policies = remember(config.groups) { policyOptions(config) }
@@ -78,9 +95,10 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
                     .onSuccess {
                         snapshot = it
                         loadError = null
+                        TrafficStore.record(it)
                     }
                     .onFailure { error ->
-                        loadError = error.message ?: "读取连接失败"
+                        loadError = error.message ?: tr("读取连接失败", "Failed to load connections")
                     }
             } else {
                 snapshot = null
@@ -123,116 +141,370 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
                 // mirroring desktop Activity behavior.
                 Workspace.update { it.copy(ruleEntries = listOf(entry) + it.ruleEntries) }
                 draft = null
-                onMessage("已添加规则，点「应用」后生效")
+                onMessage(tr("已添加规则，点「应用」后生效", "Rule added; tap Apply to activate"))
             },
         )
     }
 
     Column(Modifier.fillMaxSize().background(colors.surfaceBase)) {
-        ManisPageHeader(title = "网络活动")
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = ManisDimens.spaceLg),
-            verticalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().height(ManisDimens.controlStandard),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
-            ) {
-                Box(Modifier.weight(1f)) {
-                    ManisSearchField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = "搜索域名、规则、分组或出口",
-                    )
-                }
-                ManisSectionAction(if (refreshing) "刷新中…" else "刷新") {
-                    if (!RuntimeState.active) {
-                        onMessage("先连接 VPN")
-                    } else {
-                        refreshing = true
+        ManisPageHeader(
+            title = tr("网络活动", "Activity"),
+            trailing = {
+                if (activeTab == 0 && RuntimeState.active && allConnections.isNotEmpty()) {
+                    ManisSectionAction(tr("全部断开", "Close All")) {
                         scope.launch {
-                            runCatching { ControllerApi.connections() }
+                            runCatching { ControllerApi.closeAllConnections() }
                                 .onSuccess {
-                                    snapshot = it
-                                    loadError = null
-                                    onMessage("已刷新连接")
+                                    onMessage(tr("已断开全部连接", "Closed all connections"))
+                                    runCatching { ControllerApi.connections() }.onSuccess { snapshot = it }
                                 }
-                                .onFailure { error ->
-                                    loadError = error.message ?: "读取连接失败"
-                                    onMessage("读取连接失败")
-                                }
-                            refreshing = false
+                                .onFailure { onMessage(tr("断开失败：${it.message}", "Close failed: ${it.message}")) }
                         }
                     }
                 }
-            }
-            // One compact mono line: how many connections, and what they have moved.
-            Text(
-                summaryLine(
-                    shown = visibleViews.size,
-                    total = allConnections.size,
-                    download = visibleViews.sumOf { it.connection.download },
-                    upload = visibleViews.sumOf { it.connection.upload },
-                    pending = snapshot == null && loadError == null && RuntimeState.active,
-                    idle = !RuntimeState.active && query.isBlank(),
-                ),
-                style = ManisType.data.copy(fontSize = 11.5.sp),
-                color = colors.textTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            },
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceXs),
+        ) {
+            ManisSegmented(
+                options = listOf(tr("实时连接", "Connections"), tr("流量统计", "Traffic")),
+                selectedIndex = activeTab,
+                onSelect = { activeTab = it },
             )
         }
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = ManisDimens.spaceLg,
-                end = ManisDimens.spaceLg,
-                top = ManisDimens.spaceSm,
-                bottom = ManisDimens.spaceXl,
-            ),
-            verticalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
-        ) {
-            if (!RuntimeState.active) {
-                item(key = "inactive") {
-                    ManisCard {
-                        Text("暂无活动连接", style = ManisType.label, color = colors.textPrimary)
-                        ManisMeta("连接 VPN 后，这里会显示每条连接的域名、规则与流量。")
+
+        if (activeTab == 1) {
+            val revision = TrafficStore.revision.value
+            val analytics = remember(revision, trafficRange, trafficGroupBy, showDirect) {
+                TrafficStore.query(trafficRange, trafficGroupBy, showDirect)
+            }
+            TrafficAnalyticsSection(
+                analytics = analytics,
+                range = trafficRange,
+                groupBy = trafficGroupBy,
+                showDirect = showDirect,
+                onRangeChange = { trafficRange = it },
+                onGroupByChange = { trafficGroupBy = it },
+                onToggleDirect = { showDirect = !showDirect },
+            )
+        } else {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = ManisDimens.spaceLg),
+                verticalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().height(ManisDimens.controlStandard),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        ManisSearchField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = tr("搜索域名、规则、分组或出口", "Search host, rule, group, or exit"),
+                        )
+                    }
+                    ManisSectionAction(if (refreshing) tr("刷新中…", "Refreshing…") else tr("刷新", "Refresh")) {
+                        if (!RuntimeState.active) {
+                            onMessage(tr("先连接 VPN", "Connect VPN first"))
+                        } else {
+                            refreshing = true
+                            scope.launch {
+                                runCatching { ControllerApi.connections() }
+                                    .onSuccess {
+                                        snapshot = it
+                                        loadError = null
+                                        TrafficStore.record(it)
+                                        onMessage(tr("已刷新连接", "Connections refreshed"))
+                                    }
+                                    .onFailure { error ->
+                                        loadError = error.message ?: tr("读取连接失败", "Failed to load connections")
+                                        onMessage(tr("读取连接失败", "Failed to load connections"))
+                                    }
+                                refreshing = false
+                            }
+                        }
                     }
                 }
-            } else if (loadError != null && allConnections.isEmpty()) {
-                item(key = "load-error") {
-                    ManisCard {
-                        Text("读取连接失败", style = ManisType.label, color = colors.statusError)
-                        ManisMeta(loadError.orEmpty())
+                Text(
+                    summaryLine(
+                        shown = visibleViews.size,
+                        total = allConnections.size,
+                        download = visibleViews.sumOf { it.connection.download },
+                        upload = visibleViews.sumOf { it.connection.upload },
+                        pending = snapshot == null && loadError == null && RuntimeState.active,
+                        idle = !RuntimeState.active && query.isBlank(),
+                    ),
+                    style = ManisType.data.copy(fontSize = 11.5.sp),
+                    color = colors.textTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = ManisDimens.spaceLg,
+                    end = ManisDimens.spaceLg,
+                    top = ManisDimens.spaceSm,
+                    bottom = ManisDimens.spaceXl,
+                ),
+                verticalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+            ) {
+                if (!RuntimeState.active) {
+                    item(key = "inactive") {
+                        ManisCard {
+                            Text(tr("暂无活动连接", "No active connections"), style = ManisType.label, color = colors.textPrimary)
+                            ManisMeta(tr("连接 VPN 后，这里会显示每条连接的域名、规则与流量。", "Connect VPN to inspect live connections, rules, and traffic."))
+                        }
+                    }
+                } else if (loadError != null && allConnections.isEmpty()) {
+                    item(key = "load-error") {
+                        ManisCard {
+                            Text(tr("读取连接失败", "Failed to load connections"), style = ManisType.label, color = colors.statusError)
+                            ManisMeta(loadError.orEmpty())
+                        }
+                    }
+                } else if (allConnections.isEmpty()) {
+                    item(key = "empty") {
+                        ManisCard {
+                            ManisMeta(tr("还没有连接；有流量经过内核时会出现在这里。", "No connections yet; active traffic will appear here."))
+                        }
+                    }
+                } else if (visibleViews.isEmpty()) {
+                    item(key = "no-match") {
+                        ManisCard {
+                            Text(tr("没有匹配的连接", "No matching connections"), style = ManisType.label, color = colors.textPrimary)
+                            ManisMeta(tr("试试搜索目标域名、IP、规则名称、规则组或出口节点。", "Try searching by domain, IP, rule, group, or exit."))
+                        }
+                    }
+                } else {
+                    itemsIndexed(
+                        items = visibleViews.take(200),
+                        key = { index, view ->
+                            view.connection.id.ifBlank { "conn-$index" }
+                        },
+                    ) { _, view ->
+                        ConnectionCard(
+                            view = view,
+                            onClick = { draft = ruleDraft(view.connection, policies) },
+                            onClose = view.connection.id.takeIf { it.isNotBlank() }?.let { connId ->
+                                {
+                                    scope.launch {
+                                        runCatching { ControllerApi.closeConnection(connId) }
+                                            .onSuccess {
+                                                onMessage(tr("已断开连接", "Connection closed"))
+                                                runCatching { ControllerApi.connections() }.onSuccess { snapshot = it }
+                                            }
+                                            .onFailure { onMessage(tr("断开失败：${it.message}", "Close failed: ${it.message}")) }
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
-            } else if (allConnections.isEmpty()) {
-                item(key = "empty") {
-                    ManisCard {
-                        ManisMeta("还没有连接；有流量经过内核时会出现在这里。")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrafficAnalyticsSection(
+    analytics: TrafficAnalyticsView,
+    range: TrafficRange,
+    groupBy: TrafficGroupBy,
+    showDirect: Boolean,
+    onRangeChange: (TrafficRange) -> Unit,
+    onGroupByChange: (TrafficGroupBy) -> Unit,
+    onToggleDirect: () -> Unit,
+) {
+    val colors = LocalManisColors.current
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = ManisDimens.spaceLg,
+            end = ManisDimens.spaceLg,
+            top = ManisDimens.spaceSm,
+            bottom = ManisDimens.spaceXl,
+        ),
+        verticalArrangement = Arrangement.spacedBy(ManisDimens.spaceMd),
+    ) {
+        item(key = "traffic-controls") {
+            Column(verticalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceXs),
+                ) {
+                    for (option in TrafficRange.entries) {
+                        ManisChip(
+                            label = option.key,
+                            selected = option == range,
+                            onClick = { onRangeChange(option) },
+                        )
                     }
-                }
-            } else if (visibleViews.isEmpty()) {
-                item(key = "no-match") {
-                    ManisCard {
-                        Text("没有匹配的连接", style = ManisType.label, color = colors.textPrimary)
-                        ManisMeta("试试搜索目标域名、IP、规则名称、规则组或出口节点。")
-                    }
-                }
-            } else {
-                itemsIndexed(
-                    items = visibleViews.take(200),
-                    key = { index, view ->
-                        view.connection.id.ifBlank { "conn-$index" }
-                    },
-                ) { _, view ->
-                    ConnectionCard(
-                        view = view,
-                        onClick = { draft = ruleDraft(view.connection, policies) },
+                    Spacer(Modifier.width(4.dp))
+                    ManisChip(
+                        label = if (showDirect) tr("含直连", "Incl. DIRECT") else tr("仅代理", "Proxy Only"),
+                        selected = !showDirect,
+                        onClick = onToggleDirect,
                     )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceXs),
+                ) {
+                    ManisChip(
+                        label = tr("按域名", "By Domain"),
+                        selected = groupBy == TrafficGroupBy.Domain,
+                        onClick = { onGroupByChange(TrafficGroupBy.Domain) },
+                    )
+                    ManisChip(
+                        label = tr("按规则", "By Rule"),
+                        selected = groupBy == TrafficGroupBy.Rule,
+                        onClick = { onGroupByChange(TrafficGroupBy.Rule) },
+                    )
+                    ManisChip(
+                        label = tr("按出口", "By Exit"),
+                        selected = groupBy == TrafficGroupBy.Exit,
+                        onClick = { onGroupByChange(TrafficGroupBy.Exit) },
+                    )
+                }
+            }
+        }
+
+        item(key = "traffic-summary") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+            ) {
+                ManisCard(modifier = Modifier.weight(1f)) {
+                    ManisMeta(tr("总下载", "Download"))
+                    Text(
+                        formatBytes(analytics.downloadTotal),
+                        style = ManisType.sectionTitle.copy(fontFamily = ManisType.data.fontFamily),
+                        color = colors.actionPrimary,
+                    )
+                    ManisMeta("↓ ${formatBytes(analytics.downloadRatePerSec)}/s")
+                }
+                ManisCard(modifier = Modifier.weight(1f)) {
+                    ManisMeta(tr("总上传", "Upload"))
+                    Text(
+                        formatBytes(analytics.uploadTotal),
+                        style = ManisType.sectionTitle.copy(fontFamily = ManisType.data.fontFamily),
+                        color = colors.routeTrace,
+                    )
+                    ManisMeta("↑ ${formatBytes(analytics.uploadRatePerSec)}/s")
+                }
+            }
+        }
+
+        item(key = "traffic-chart") {
+            ManisCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        tr("流量趋势 (${range.key})", "Traffic Trend (${range.key})"),
+                        style = ManisType.label,
+                        color = colors.textPrimary,
+                    )
+                    ManisMeta(formatBytes(analytics.totalBytes))
+                }
+                val maxBucket = analytics.buckets.maxOfOrNull { it.total }?.coerceAtLeast(1L) ?: 1L
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(84.dp)
+                        .clip(RoundedCornerShape(ManisDimens.radiusControl))
+                        .background(colors.surfaceLow)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    for (bucket in analytics.buckets) {
+                        val fraction = (bucket.total.toFloat() / maxBucket.toFloat()).coerceIn(0.05f, 1f)
+                        val barColor = if (bucket.total > 0L) colors.actionPrimary else colors.outlineSubtle
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(if (bucket.total > 0L) fraction else 0.06f)
+                                .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                .background(barColor),
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "traffic-rank-header") {
+            ManisMeta(
+                tr(
+                    "排行（共 ${analytics.rankings.size} 项${if (!showDirect) " · 已隐藏直连" else ""}）",
+                    "Top breakdown (${analytics.rankings.size} items${if (!showDirect) " · DIRECT hidden" else ""})",
+                ),
+            )
+        }
+
+        if (analytics.rankings.isEmpty()) {
+            item(key = "traffic-empty") {
+                ManisCard {
+                    ManisMeta(
+                        tr(
+                            "暂无该时间段的流量记录；连接 VPN 并产生流量后会自动统计。",
+                            "No traffic samples in this window yet; data appears automatically while connected.",
+                        ),
+                        maxLines = 2,
+                    )
+                }
+            }
+        } else {
+            val topBytes = analytics.rankings.first().total.coerceAtLeast(1L)
+            itemsIndexed(
+                items = analytics.rankings,
+                key = { idx, item -> "rank-$idx-${item.label}" },
+            ) { _, item ->
+                val share = (item.total.toFloat() / topBytes.toFloat()).coerceIn(0.02f, 1f)
+                ManisCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = item.label,
+                            modifier = Modifier.weight(1f),
+                            style = ManisType.data.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (item.direct) {
+                            ManisPill(tr("直连", "DIRECT"), ManisTone.Neutral)
+                        }
+                        Text(
+                            text = formatBytes(item.total),
+                            style = ManisType.data,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { share },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(999.dp)),
+                        color = if (item.direct) colors.textTertiary else colors.actionPrimary,
+                        trackColor = colors.surfaceLow,
+                    )
+                    ManisMeta("↓ ${formatBytes(item.download)} · ↑ ${formatBytes(item.upload)}")
                 }
             }
         }
@@ -431,7 +703,11 @@ internal fun observedRoute(
 
 /** One live connection: what asked, where it went, and the chain that proves it. */
 @Composable
-private fun ConnectionCard(view: ActivityConnectionView, onClick: () -> Unit) {
+private fun ConnectionCard(
+    view: ActivityConnectionView,
+    onClick: () -> Unit,
+    onClose: (() -> Unit)? = null,
+) {
     val colors = LocalManisColors.current
     val connection = view.connection
     val route = view.route
@@ -473,14 +749,25 @@ private fun ConnectionCard(view: ActivityConnectionView, onClick: () -> Unit) {
                     maxLines = 1,
                 )
             }
-            ManisRouteChain(
-                rule = route.rule,
-                group = route.group,
-                exit = route.exit,
-                latency = route.latency,
-                direct = route.direct,
-                rejected = route.rejected,
-            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+            ) {
+                Box(Modifier.weight(1f)) {
+                    ManisRouteChain(
+                        rule = route.rule,
+                        group = route.group,
+                        exit = route.exit,
+                        latency = route.latency,
+                        direct = route.direct,
+                        rejected = route.rejected,
+                    )
+                }
+                if (onClose != null) {
+                    SmallChipAction(label = tr("断开", "Close"), danger = true, onClick = onClose)
+                }
+            }
         }
     }
 }
