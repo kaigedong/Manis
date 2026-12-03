@@ -10,6 +10,17 @@ const POLICY_CATALOG_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 /// `Fallback`) always reflect the kernel's actual `now` exit instead of stale cached targets.
 const POLICY_TARGET_SYNC_POLL_TICKS: u8 = 8;
 
+fn log_stream_recovered(previous: &LiveStreamPhase, next: &LiveStreamPhase) -> bool {
+    matches!(
+        previous,
+        LiveStreamPhase::Reconnecting(_)
+            | LiveStreamPhase::ControllerUnavailable
+            | LiveStreamPhase::Retrying
+            | LiveStreamPhase::InterruptedHttp(_)
+            | LiveStreamPhase::Unavailable
+    ) && *next == LiveStreamPhase::Live
+}
+
 impl ManisApp {
     pub(in crate::app) fn start_live_runtime(
         &mut self,
@@ -125,15 +136,19 @@ impl ManisApp {
     ) -> bool {
         let mut changed = self.primary_workspace == manis_core::PrimaryWorkspace::Logs;
         let mut probe_tailscale = false;
+        let mut wake_after_reload = false;
         for entry in logs {
-            if self.tailscale_config.enabled
-                && self.tailscale_status.observe_kernel_log(&entry.payload)
-            {
-                changed = true;
-                if self.tailscale_status.phase == mihomo::TailscaleConnectionPhase::Connected
-                    && self.tailscale_status.tailscale_ip.is_none()
-                {
-                    probe_tailscale = true;
+            if self.tailscale_config.enabled {
+                if mihomo::is_tailscale_outbound_closed_log(&entry.payload) {
+                    wake_after_reload = true;
+                }
+                if self.tailscale_status.observe_kernel_log(&entry.payload) {
+                    changed = true;
+                    if self.tailscale_status.phase == mihomo::TailscaleConnectionPhase::Connected
+                        && self.tailscale_status.tailscale_ip.is_none()
+                    {
+                        probe_tailscale = true;
+                    }
                 }
             }
             if self.kernel_logs.len() == 500 {
@@ -141,7 +156,13 @@ impl ManisApp {
             }
             self.kernel_logs.push_back(entry);
         }
-        if probe_tailscale {
+        let should_wake_after_reload = wake_after_reload
+            && !matches!(
+                self.tailscale_status.phase,
+                mihomo::TailscaleConnectionPhase::NeedsAuth
+                    | mihomo::TailscaleConnectionPhase::Error
+            );
+        if probe_tailscale || should_wake_after_reload {
             self.schedule_tailscale_status_probe(cx);
         }
         changed
@@ -169,8 +190,14 @@ impl ManisApp {
             return;
         };
         let update = session.drain();
+        let logs_recovered = log_stream_recovered(&self.live_status.logs, &update.status.logs);
         let mut changed = self.live_status != update.status;
         self.live_status = update.status;
+        if logs_recovered && self.tailscale_config.enabled {
+            self.tailscale_status.reset_for_config(true);
+            self.schedule_tailscale_status_probe(cx);
+            changed = true;
+        }
         if !update.logs.is_empty() && self.ingest_live_kernel_logs(update.logs, cx) {
             changed = true;
         }
@@ -507,5 +534,61 @@ impl ManisApp {
                     .clone_into(&mut self.status);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::AppContext as _;
+
+    use crate::app::ManisApp;
+    use crate::mihomo::{KernelLogEntry, TailscaleConnectionPhase};
+
+    #[gpui::test]
+    fn outbound_closed_log_and_manual_reprobe_clear_stale_tailscale_state(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let app = cx.new(|_| {
+            let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
+            app.tailscale_config.enabled = true;
+            app.tailscale_status.phase = TailscaleConnectionPhase::Connected;
+            app.tailscale_status.tailscale_ip = Some("100.88.1.2".to_owned());
+            app
+        });
+
+        let changed = app.update(cx, |app, cx| {
+            app.ingest_live_kernel_logs(
+                vec![KernelLogEntry {
+                    sequence: 1,
+                    level: "info".to_owned(),
+                    payload: "[Tailscale](Tailscale) tailscale outbound closed".to_owned(),
+                    timestamp_ms: 1,
+                }],
+                cx,
+            )
+        });
+        assert!(changed);
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.tailscale_status.phase,
+                TailscaleConnectionPhase::Connecting
+            );
+            assert!(app.tailscale_status.tailscale_ip.is_none());
+            assert!(app.tailscale_status.detail.is_none());
+        });
+
+        app.update(cx, |app, cx| {
+            app.tailscale_status.phase = TailscaleConnectionPhase::NeedsAuth;
+            app.tailscale_status.detail = Some("stale auth prompt".to_owned());
+            app.maybe_probe_tailscale_status(cx);
+        });
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.tailscale_status.phase,
+                TailscaleConnectionPhase::Connecting
+            );
+            assert!(app.tailscale_status.detail.is_none());
+        });
     }
 }

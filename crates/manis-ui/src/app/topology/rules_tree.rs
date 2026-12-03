@@ -249,6 +249,7 @@ impl ManisApp {
                                 theme,
                             )),
                     )
+                    .scrollbar(false)
                     .flex_1()
                     .min_h_0()
                     .w_full(),

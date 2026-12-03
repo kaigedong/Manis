@@ -131,6 +131,7 @@ impl ManisApp {
                             .child(self.empty_policy_content(language, theme))
                             .child(Self::node_empty_state(compact, language, theme, cx)),
                     )
+                    .scrollbar(false)
                     .flex_1()
                     .min_h_0()
                     .w_full(),
@@ -392,6 +393,7 @@ impl ManisApp {
                 virtual_list,
             )
             .bounce(false)
+            .scrollbar(false)
             .size_full()
             .into_any_element();
             scrollable_virtual_tree_column(

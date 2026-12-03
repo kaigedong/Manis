@@ -165,6 +165,7 @@ impl ManisApp {
                         .child(self.policy_section(theme, compact, cx))
                         .child(self.node_workspace_body(&groups, loading, unavailable, view, cx)),
                 )
+                .scrollbar(false)
                 .flex_1()
                 .min_h_0()
                 .w_full(),

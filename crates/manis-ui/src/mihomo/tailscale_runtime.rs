@@ -48,8 +48,8 @@ impl TailscaleRuntimeStatus {
             self.phase = TailscaleConnectionPhase::Connected;
             self.detail = None;
         } else if payload.contains("To start this tsnet server")
-            || payload.contains("NeedsLogin")
             || payload.contains("NeedsMachineAuth")
+            || payload.contains("AuthLoop: state is NeedsLogin")
         {
             self.phase = TailscaleConnectionPhase::NeedsAuth;
             self.tailscale_ip = None;
@@ -77,6 +77,7 @@ impl TailscaleRuntimeStatus {
         {
             self.phase = TailscaleConnectionPhase::Connecting;
             self.tailscale_ip = None;
+            self.detail = None;
         }
         *self != previous
     }
@@ -94,6 +95,11 @@ impl TailscaleRuntimeStatus {
         self.detail = None;
         changed
     }
+}
+
+#[must_use]
+pub(crate) fn is_tailscale_outbound_closed_log(payload: &str) -> bool {
+    payload.contains("[Tailscale]") && payload.contains("tailscale outbound closed")
 }
 
 #[must_use]
@@ -177,7 +183,10 @@ fn remove_tailscale_state_dir(path: &Path) -> Result<(), String> {
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-    use super::{TailscaleConnectionPhase, TailscaleRuntimeStatus, select_tailscale_ip};
+    use super::{
+        TailscaleConnectionPhase, TailscaleRuntimeStatus, is_tailscale_outbound_closed_log,
+        select_tailscale_ip,
+    };
 
     #[test]
     fn selects_cgnat_tailscale_ipv4_ahead_of_ipv6_and_ignores_fake_ip() {
@@ -221,5 +230,38 @@ mod tests {
             status.detail.as_deref(),
             Some("Exit node failed: peer not found")
         );
+    }
+
+    #[test]
+    fn ignores_transient_boot_needs_login_and_clears_stale_detail_on_outbound_close() {
+        let mut status = TailscaleRuntimeStatus::default();
+        status.reset_for_config(true);
+
+        // Normal tsnet boot transitions through NoState -> NeedsLogin before loading persisted
+        // tailscaled.state; this must not falsely latch NeedsAuth.
+        assert!(!status.observe_kernel_log(
+            "[Tailscale](Tailscale) Switching ipn state NoState -> NeedsLogin (WantRunning=true, nm=false)"
+        ));
+        assert_eq!(status.phase, TailscaleConnectionPhase::Connecting);
+        assert!(status.detail.is_none());
+
+        // Control-plane AuthLoop NeedsLogin and NeedsMachineAuth still surface NeedsAuth.
+        assert!(
+            status.observe_kernel_log("[Tailscale](Tailscale) AuthLoop: state is NeedsLogin; done")
+        );
+        assert_eq!(status.phase, TailscaleConnectionPhase::NeedsAuth);
+        assert!(status.detail.is_some());
+
+        // Reloading config closes the lazy outbound, clearing stale IP and detail so wake probes
+        // can re-establish the connection cleanly.
+        let closed_log = "[Tailscale](Tailscale) tailscale outbound closed";
+        assert!(is_tailscale_outbound_closed_log(closed_log));
+        assert!(!is_tailscale_outbound_closed_log(
+            "[TCP] tailscale outbound closed"
+        ));
+        assert!(status.observe_kernel_log(closed_log));
+        assert_eq!(status.phase, TailscaleConnectionPhase::Connecting);
+        assert!(status.tailscale_ip.is_none());
+        assert!(status.detail.is_none());
     }
 }

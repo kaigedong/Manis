@@ -178,6 +178,7 @@ impl ManisApp {
                     "proxy.mode.succeeded",
                     format!("active={requested:?}"),
                 );
+                let switched_tun = requested == ProxyMode::Tun || self.proxy_mode == ProxyMode::Tun;
                 self.proxy_mode = requested;
                 match requested {
                     ProxyMode::Off => trace_ui(UiEvent::SystemProxyDisabled),
@@ -196,6 +197,10 @@ impl ManisApp {
                     self.sync_saved_node_selections(cx);
                     self.sync_live_policy_targets(cx);
                 }
+                if switched_tun && self.tailscale_config.enabled {
+                    self.tailscale_status.reset_for_config(true);
+                    self.schedule_tailscale_status_probe(cx);
+                }
             }
             Err(message) => {
                 record_operation(
@@ -212,5 +217,39 @@ impl ManisApp {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::AppContext as _;
+    use manis_core::ProxyMode;
+
+    use crate::app::ManisApp;
+    use crate::mihomo::TailscaleConnectionPhase;
+
+    #[gpui::test]
+    fn tun_transition_resets_stale_tailscale_needs_auth(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let app = cx.new(|_| {
+            let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
+            app.tailscale_config.enabled = true;
+            app.tailscale_status.phase = TailscaleConnectionPhase::NeedsAuth;
+            app.tailscale_status.detail = Some("stale pre-tun auth error".to_owned());
+            app
+        });
+
+        app.update(cx, |app, cx| {
+            app.finish_proxy_mode_change(ProxyMode::Tun, 1, Ok(()), cx);
+        });
+
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.proxy_mode, ProxyMode::Tun);
+            assert_eq!(
+                app.tailscale_status.phase,
+                TailscaleConnectionPhase::Connecting
+            );
+            assert!(app.tailscale_status.detail.is_none());
+        });
     }
 }

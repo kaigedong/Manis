@@ -1736,6 +1736,9 @@ impl ManisApp {
             && self.tailscale_status.tailscale_ip.is_none()
             && !self.tailscale_editor.probing
         {
+            if self.tailscale_status.phase == TailscaleConnectionPhase::NeedsAuth {
+                self.tailscale_status.reset_for_config(true);
+            }
             self.schedule_tailscale_status_probe(cx);
         }
     }

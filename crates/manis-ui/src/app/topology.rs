@@ -725,6 +725,7 @@ pub(super) fn scrollable_tree_column(
                             ),
                     )
                     .bounce(false)
+                    .scrollbar(false)
                     .size_full(),
                 ),
         )

@@ -398,6 +398,12 @@ impl SmoothScrollViewport {
         self
     }
 
+    /// Enables or disables the overlay vertical scrollbar.
+    pub(crate) const fn scrollbar(mut self, enabled: bool) -> Self {
+        self.scrollbar = enabled;
+        self
+    }
+
     /// Invoked on each 120Hz frame where smooth wheel interpolation advances the scroll offset.
     pub(crate) fn on_animate(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_animate = Some(Rc::new(callback));
@@ -507,6 +513,12 @@ impl SmoothUniformListViewport {
         self.bounce = enabled;
         self
     }
+
+    /// Enables or disables the overlay vertical scrollbar.
+    pub(crate) const fn scrollbar(mut self, enabled: bool) -> Self {
+        self.scrollbar = enabled;
+        self
+    }
 }
 
 impl Styled for SmoothUniformListViewport {
@@ -587,6 +599,12 @@ impl SmoothVerticalScroll {
             scrollbar: true,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// Enables or disables the overlay vertical scrollbar.
+    pub(crate) const fn scrollbar(mut self, enabled: bool) -> Self {
+        self.scrollbar = enabled;
+        self
     }
 }
 
@@ -673,12 +691,15 @@ pub(crate) fn smooth_vertical_scroll(
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render,
+        Context, Div, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render,
         ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
-        Window, div, point, px,
+        UniformListScrollHandle, Window, div, point, px,
     };
 
-    use super::{SmoothScrollState, WHEEL_PIXELS_PER_LINE, smooth_scroll_viewport};
+    use super::{
+        SmoothScrollState, WHEEL_PIXELS_PER_LINE, smooth_scroll_viewport,
+        smooth_uniform_list_viewport, smooth_vertical_scroll,
+    };
 
     struct SmoothScrollHarness {
         handle: ScrollHandle,
@@ -806,5 +827,29 @@ mod tests {
             "external scroll jump must cancel smooth wheel animation"
         );
         assert_eq!(handle.offset().y, px(-500.0));
+    }
+
+    #[test]
+    fn smooth_viewports_allow_disabling_overlay_scrollbar() {
+        let scroll = smooth_scroll_viewport(
+            "no-scrollbar-viewport",
+            &ScrollHandle::new(),
+            div().id("no-scrollbar-inner"),
+        )
+        .scrollbar(false);
+        assert!(!scroll.scrollbar);
+
+        let vertical =
+            smooth_vertical_scroll("no-scrollbar-vertical", div().id("no-scrollbar-v-inner"))
+                .scrollbar(false);
+        assert!(!vertical.scrollbar);
+
+        let list = smooth_uniform_list_viewport(
+            "no-scrollbar-list",
+            &UniformListScrollHandle::new(),
+            gpui::uniform_list("no-scrollbar-list-inner", 0, |_, _, _| Vec::<Div>::new()),
+        )
+        .scrollbar(false);
+        assert!(!list.scrollbar);
     }
 }
