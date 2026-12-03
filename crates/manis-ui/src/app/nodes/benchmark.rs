@@ -182,4 +182,237 @@ impl ManisApp {
         self.start_exit_ip_probe(successful_exit_ip_targets, true, cx);
         cx.notify();
     }
+
+    pub(in crate::app) fn resolve_node_delay_target(
+        &self,
+        node_name: &str,
+    ) -> Option<ProxyDelayTarget> {
+        if node_name.eq_ignore_ascii_case("DIRECT") || node_name.eq_ignore_ascii_case("REJECT") {
+            return None;
+        }
+        for group in self.policy_groups() {
+            if let Some(node) = group.nodes.iter().find(|node| node.name == node_name) {
+                return Some(ProxyDelayTarget::from_policy_node(node));
+            }
+        }
+        let has_local_sources = self
+            .imported_subscriptions
+            .iter()
+            .any(|subscription| subscription.enabled)
+            || !self.saved_single_nodes.is_empty();
+        for source in self.node_source_groups(has_local_sources, self.language()) {
+            if let Some(target) = source
+                .delay_targets()
+                .into_iter()
+                .find(|target| target.name() == node_name)
+            {
+                return Some(target);
+            }
+        }
+        Some(ProxyDelayTarget::direct(node_name.to_owned()))
+    }
+
+    pub(in crate::app) fn tree_node_exit_ip(&self, node_name: &str) -> Option<String> {
+        if node_name == manis_profile::TAILSCALE_PROXY_NAME {
+            return self
+                .tailscale_status
+                .tailscale_ip
+                .clone()
+                .or_else(|| self.exit_ip_label(node_name).map(str::to_owned));
+        }
+        self.exit_ip_label(node_name).map(str::to_owned)
+    }
+
+    pub(in crate::app) fn is_tree_policy_benchmarking(
+        &self,
+        group_id: &manis_core::PolicyGroupId,
+    ) -> bool {
+        self.managed_policies
+            .benchmarks
+            .get(&Self::policy_group_benchmark_key(group_id))
+            .is_some_and(GroupBenchmarkState::is_running)
+    }
+
+    pub(in crate::app) fn is_tree_policy_name_benchmarking(&self, policy_name: &str) -> bool {
+        if policy_name == manis_profile::TAILSCALE_PROXY_NAME {
+            return self.tailscale_editor.is_probing();
+        }
+        let Some(group) = self.find_policy_group_for_tree_target(policy_name) else {
+            return self.is_tree_node_benchmarking(policy_name);
+        };
+        if group.name == manis_profile::MANIS_GLOBAL_GROUP_NAME
+            && let Some(selected) = self.selected_node_for_policy(group)
+            && self.is_tree_node_benchmarking(&selected.name)
+        {
+            return true;
+        }
+        self.is_tree_policy_benchmarking(&group.id)
+    }
+
+    pub(in crate::app) fn is_tree_node_benchmarking(&self, node_name: &str) -> bool {
+        if node_name == manis_profile::TAILSCALE_PROXY_NAME {
+            return self.tailscale_editor.is_probing();
+        }
+        let single_key = Self::source_group_benchmark_key(&format!("node:{node_name}"));
+        if self
+            .managed_policies
+            .benchmarks
+            .get(&single_key)
+            .is_some_and(GroupBenchmarkState::is_running)
+        {
+            return true;
+        }
+        self.policy_groups().any(|group| {
+            group.nodes.iter().any(|node| node.name == node_name)
+                && self
+                    .managed_policies
+                    .benchmarks
+                    .get(&Self::policy_group_benchmark_key(&group.id))
+                    .is_some_and(|state| match state {
+                        GroupBenchmarkState::Running { results, .. } => {
+                            !results.contains_key(node_name)
+                        }
+                        _ => false,
+                    })
+        })
+    }
+
+    fn find_policy_group_for_tree_target(
+        &self,
+        target_name: &str,
+    ) -> Option<&manis_core::PolicyGroup> {
+        let is_global_alias = target_name == manis_profile::MANIS_GLOBAL_GROUP_NAME
+            || target_name
+                == crate::localization::Language::English
+                    .localized(copy::configuration::GLOBAL_EXIT)
+            || target_name
+                == crate::localization::Language::SimplifiedChinese
+                    .localized(copy::configuration::GLOBAL_EXIT);
+        if is_global_alias {
+            return self
+                .policy_groups()
+                .find(|group| group.name == manis_profile::MANIS_GLOBAL_GROUP_NAME);
+        }
+        self.policy_groups().find(|group| group.name == target_name)
+    }
+
+    pub(in crate::app) fn start_single_node_benchmark(
+        &mut self,
+        node_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if node_name.eq_ignore_ascii_case("DIRECT") || node_name.eq_ignore_ascii_case("REJECT") {
+            return;
+        }
+        if node_name == manis_profile::TAILSCALE_PROXY_NAME {
+            self.schedule_tailscale_status_probe(cx);
+            return;
+        }
+        if !matches!(self.controller, mihomo::ControllerState::Connected { .. }) {
+            self.language()
+                .localized(copy::app::START_MIHOMO_BEFORE_TESTING_THIS_POLICY_GROUP)
+                .clone_into(&mut self.status);
+            cx.notify();
+            return;
+        }
+        let Some(target) = self.resolve_node_delay_target(node_name) else {
+            return;
+        };
+        let display_name = Self::policy_candidate_display_name(node_name).to_owned();
+        self.start_source_group_benchmark(
+            &format!("node:{node_name}"),
+            &display_name,
+            vec![target],
+            cx,
+        );
+    }
+
+    pub(in crate::app) fn benchmark_tree_policy_or_target(
+        &mut self,
+        target_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if target_name.eq_ignore_ascii_case("DIRECT") || target_name.eq_ignore_ascii_case("REJECT")
+        {
+            return;
+        }
+        if target_name == manis_profile::TAILSCALE_PROXY_NAME {
+            self.schedule_tailscale_status_probe(cx);
+            return;
+        }
+        if let Some(group) = self.find_policy_group_for_tree_target(target_name) {
+            if group.name == manis_profile::MANIS_GLOBAL_GROUP_NAME
+                && let Some(selected) = self.selected_node_for_policy(group)
+            {
+                let selected_name = selected.name.clone();
+                self.start_single_node_benchmark(&selected_name, cx);
+                return;
+            }
+            let group_id = group.id.clone();
+            self.start_policy_group_benchmark(&group_id, cx);
+            return;
+        }
+        self.start_single_node_benchmark(target_name, cx);
+    }
+
+    pub(in crate::app) fn benchmark_tree_targets(
+        &mut self,
+        target_names: &[String],
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let mut unique_targets = Vec::new();
+        for name in target_names {
+            if name.eq_ignore_ascii_case("DIRECT") || name.eq_ignore_ascii_case("REJECT") {
+                continue;
+            }
+            if !unique_targets.contains(name) {
+                unique_targets.push(name.clone());
+            }
+        }
+        if unique_targets.is_empty() {
+            return;
+        }
+        if unique_targets.len() == 1 {
+            self.benchmark_tree_policy_or_target(&unique_targets[0], cx);
+            return;
+        }
+        if !matches!(self.controller, mihomo::ControllerState::Connected { .. }) {
+            self.language()
+                .localized(copy::app::START_MIHOMO_BEFORE_TESTING_THIS_POLICY_GROUP)
+                .clone_into(&mut self.status);
+            cx.notify();
+            return;
+        }
+        let mut delay_targets = std::collections::BTreeSet::new();
+        for target_name in &unique_targets {
+            if target_name == manis_profile::TAILSCALE_PROXY_NAME {
+                self.schedule_tailscale_status_probe(cx);
+                continue;
+            }
+            if let Some(group) = self.find_policy_group_for_tree_target(target_name) {
+                if let Some(selected) = self.selected_node_for_policy(group) {
+                    if let Some(target) = self.resolve_node_delay_target(&selected.name) {
+                        delay_targets.insert(target);
+                    }
+                } else {
+                    for node in &group.nodes {
+                        if node.kind == manis_core::PolicyCandidateKind::Node {
+                            delay_targets.insert(ProxyDelayTarget::from_policy_node(node));
+                        }
+                    }
+                }
+            } else if let Some(target) = self.resolve_node_delay_target(target_name) {
+                delay_targets.insert(target);
+            }
+        }
+        if !delay_targets.is_empty() {
+            self.start_source_group_benchmark(
+                &format!("tree-multi:{label}"),
+                label,
+                delay_targets.into_iter().collect(),
+                cx,
+            );
+        }
+    }
 }

@@ -1982,4 +1982,118 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[gpui::test]
+    fn tree_double_click_titles_trigger_benchmark_and_nodes_expose_exit_ip(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent};
+
+        cx.update(crate::init);
+        let mut app = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let entity = cx.new(|_| {
+                let mut app = tree_fixture();
+                app.exit_ips.insert(
+                    "HK 01".to_owned(),
+                    (
+                        Some("203.0.113.10".to_owned()),
+                        crate::app::nodes::benchmark_timestamp(),
+                    ),
+                );
+                app.primary_workspace = PrimaryWorkspace::Nodes;
+                app.topology.nodes_view = WorkspaceViewMode::Tree;
+                app
+            });
+            app = Some(entity.clone());
+            crate::root(entity, window, cx)
+        });
+        let app = app.expect("fixture app");
+
+        window.update(|window, cx| window.draw(cx).clear(cx));
+
+        // 1. Cached exit IP is surfaced via tree_node_exit_ip for node cards.
+        assert_eq!(
+            app.read_with(window, |app, _| app.tree_node_exit_ip("HK 01")),
+            Some("203.0.113.10".to_owned())
+        );
+
+        // 2. Double-clicking a node title in Nodes tree view triggers benchmark (without toggling pin).
+        let node_title = window
+            .debug_bounds("tree-node-title-0")
+            .expect("node card title bounds");
+        app.update(window, |app, _| app.status.clear());
+        window.simulate_event(MouseDownEvent {
+            position: node_title.center(),
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        window.run_until_parked();
+        assert!(
+            app.read_with(window, |app, _| !app.status.is_empty()),
+            "double-clicking node title should invoke node benchmark"
+        );
+
+        // 3. Double-clicking a policy title in Nodes tree view triggers policy group benchmark.
+        let policy_title = window
+            .debug_bounds("tree-policy-title-0")
+            .expect("policy card title bounds");
+        app.update(window, |app, _| app.status.clear());
+        window.simulate_event(MouseDownEvent {
+            position: policy_title.center(),
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        window.run_until_parked();
+        assert!(
+            app.read_with(window, |app, _| !app.status.is_empty()),
+            "double-clicking policy title should invoke policy benchmark"
+        );
+
+        // 4. Switch to Routing Rules tree view and double-click policy & exit titles.
+        app.update(window, |app, cx| {
+            app.primary_workspace = PrimaryWorkspace::RoutingRules;
+            app.topology.rules_view = WorkspaceViewMode::Tree;
+            app.status.clear();
+            cx.notify();
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+
+        let rule_policy_title = window
+            .debug_bounds("tree-rule-policy-title-0")
+            .expect("rules tree policy title bounds");
+        window.simulate_event(MouseDownEvent {
+            position: rule_policy_title.center(),
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        window.run_until_parked();
+        assert!(
+            app.read_with(window, |app, _| !app.status.is_empty()),
+            "double-clicking rules tree policy title should invoke benchmark"
+        );
+
+        let rule_exit_title = window
+            .debug_bounds("tree-rule-exit-title-0")
+            .expect("rules tree exit title bounds");
+        app.update(window, |app, _| app.status.clear());
+        window.simulate_event(MouseDownEvent {
+            position: rule_exit_title.center(),
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        window.run_until_parked();
+        assert!(
+            app.read_with(window, |app, _| !app.status.is_empty()),
+            "double-clicking rules tree exit title should invoke single-node benchmark"
+        );
+    }
 }

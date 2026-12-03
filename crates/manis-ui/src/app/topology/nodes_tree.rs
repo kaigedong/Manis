@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, Div, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, div, ease_out_quint,
-    prelude::FluentBuilder as _, px,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Stateful, StatefulInteractiveElement,
+    Styled, div, ease_out_quint, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{Icon, IconName};
+use gpui_component::{Icon, IconName, tooltip::Tooltip};
 use manis_core::{ManagedPolicyStrategy, NodeIdentity, PolicyGroupId, ProxyId, WindowSizeClass};
 
 use super::{
@@ -43,6 +43,7 @@ struct TreePolicyData {
     current_exit: Option<String>,
     current_latency_ms: Option<u64>,
     current_latency_measured_at: Option<u64>,
+    is_testing: bool,
     members: Vec<(ProxyId, String)>,
 }
 
@@ -52,6 +53,8 @@ struct TreeNodeData {
     protocol: String,
     latency_ms: Option<u64>,
     latency_measured_at: Option<u64>,
+    exit_ip: Option<String>,
+    is_testing: bool,
     source_id: String,
     source_index: usize,
     identity: Option<NodeIdentity>,
@@ -616,6 +619,7 @@ impl ManisApp {
                     current_exit: selected.map(|node| node.name.clone()),
                     current_latency_ms,
                     current_latency_measured_at,
+                    is_testing: self.is_tree_policy_benchmarking(&group.id),
                     members: group
                         .nodes
                         .iter()
@@ -643,16 +647,19 @@ impl ManisApp {
                     selected_name.as_deref().map_or((None, None), |name| {
                         self.resolved_policy_exit_latency(name, fallback_latency_ms)
                     });
+                let group_id = PolicyGroupId::new(group.id.clone());
+                let is_testing = self.is_tree_policy_benchmarking(&group_id);
                 policies.push(TreePolicyData {
                     id: group.id.clone(),
                     managed_id: Some(group.id.clone()),
-                    group_id: PolicyGroupId::new(group.id.clone()),
+                    group_id,
                     name: group.name.clone(),
                     strategy: Self::offline_policy_strategy(language, group.strategy),
                     allows_manual_selection: group.strategy == ManagedPolicyStrategy::Manual,
                     current_exit: selected_name,
                     current_latency_ms,
                     current_latency_measured_at,
+                    is_testing,
                     members: candidates
                         .into_iter()
                         .map(|node| (node.id, node.name))
@@ -694,6 +701,8 @@ impl ManisApp {
                         protocol: compact_protocol_label(&node.protocol),
                         latency_ms,
                         latency_measured_at,
+                        exit_ip: self.tree_node_exit_ip(&node.name),
+                        is_testing: self.is_tree_node_benchmarking(&node.name),
                         source_id: source.id.clone(),
                         source_index,
                         identity: NodeIdentity::new(&runtime_provider, &node.name).ok(),
@@ -714,6 +723,8 @@ impl ManisApp {
                     protocol: compact_protocol_label(saved.protocol),
                     latency_ms,
                     latency_measured_at,
+                    exit_ip: self.tree_node_exit_ip(&saved.name),
+                    is_testing: self.is_tree_node_benchmarking(&saved.name),
                     source_id: source.id.clone(),
                     source_index,
                     identity: NodeIdentity::new(&source.id, &saved.name).ok(),
@@ -772,6 +783,8 @@ impl ManisApp {
                         protocol: compact_protocol_label(proto),
                         latency_ms,
                         latency_measured_at,
+                        exit_ip: self.tree_node_exit_ip(member_name),
+                        is_testing: self.is_tree_node_benchmarking(member_name),
                         source_id: "runtime".to_owned(),
                         source_index: source_chips.len(),
                         identity: NodeIdentity::new("runtime", member_name).ok(),
@@ -1314,7 +1327,12 @@ impl ManisApp {
                 ))
             })
             // Title + optional pinned / role badge
-            .child(
+            .child({
+                let benchmark_group_id = policy.group_id.clone();
+                let dblclick_hint = match language {
+                    Language::English => "Double-click name to test latency",
+                    Language::SimplifiedChinese => "双击名称测速",
+                };
                 div()
                     .flex()
                     .items_center()
@@ -1322,6 +1340,8 @@ impl ManisApp {
                     .gap(px(6.0))
                     .child(
                         div()
+                            .id(format!("tree-policy-title-{index}"))
+                            .debug_selector(move || format!("tree-policy-title-{index}"))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -1331,6 +1351,18 @@ impl ManisApp {
                             .line_height(px(18.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_primary)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(dblclick_hint).build(window, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    if event.click_count >= 2 {
+                                        cx.stop_propagation();
+                                        this.start_policy_group_benchmark(&benchmark_group_id, cx);
+                                    }
+                                }),
+                            )
                             .child(policy.name.clone()),
                     )
                     .when(is_pinned, |row| {
@@ -1375,8 +1407,8 @@ impl ManisApp {
                                 .text_color(fg)
                                 .child(label),
                         )
-                    }),
-            )
+                    })
+            })
             // Strategy + member count
             .child(
                 div()
@@ -1437,15 +1469,24 @@ impl ManisApp {
                                     .child(exit_display),
                             ),
                     )
-                    .child(compact_latency_badge(
-                        format!("tree-policy-latency-{index}"),
-                        policy.current_latency_ms,
-                        policy.current_latency_measured_at,
-                        latency_label,
-                        latency_color,
-                        px(11.0),
-                        language,
-                    )),
+                    .child(if policy.is_testing {
+                        Self::benchmark_latency_spinner(
+                            format!("tree-policy-spinner-{index}"),
+                            theme,
+                        )
+                        .into_any_element()
+                    } else {
+                        compact_latency_badge(
+                            format!("tree-policy-latency-{index}"),
+                            policy.current_latency_ms,
+                            policy.current_latency_measured_at,
+                            latency_label,
+                            latency_color,
+                            px(11.0),
+                            language,
+                        )
+                        .into_any_element()
+                    }),
             )
             // Right anchor port connecting to child policies or physical nodes
             .when(show_right_port, |el| {
@@ -1695,6 +1736,28 @@ impl ManisApp {
             .map_or_else(|| "—".to_owned(), |ms| format!("{ms}ms"));
 
         let hover_name = node.name.clone();
+        let benchmark_node_name = node.name.clone();
+        let is_builtin_node =
+            node.name.eq_ignore_ascii_case("DIRECT") || node.name.eq_ignore_ascii_case("REJECT");
+        let ip_label = if node.name.eq_ignore_ascii_case("DIRECT") {
+            match language {
+                Language::English => "Direct".to_owned(),
+                Language::SimplifiedChinese => "本地直连".to_owned(),
+            }
+        } else if node.name.eq_ignore_ascii_case("REJECT") {
+            match language {
+                Language::English => "Reject".to_owned(),
+                Language::SimplifiedChinese => "拒绝连接".to_owned(),
+            }
+        } else {
+            node.exit_ip
+                .as_deref()
+                .map_or_else(|| "IP —".to_owned(), |ip| format!("IP {ip}"))
+        };
+        let dblclick_node_hint = match language {
+            Language::English => "Double-click name to test latency & IP",
+            Language::SimplifiedChinese => "双击名称测速并检测 IP",
+        };
         let hover_target_key = target_key.clone();
         let fallback_identity = node.identity.clone();
         let selector = format!("tree-node-{index}");
@@ -1751,7 +1814,7 @@ impl ManisApp {
                     is_active_hl || is_member_hl,
                 ))
             })
-            // Row 1: region badge + node name + optional role pill + active dot
+            // Row 1: region badge + node name (double-click to benchmark) + optional role pill + active dot
             .child(
                 div()
                     .flex()
@@ -1761,6 +1824,8 @@ impl ManisApp {
                     .child(region_code_badge(node.region.clone(), theme))
                     .child(
                         div()
+                            .id(format!("tree-node-title-{index}"))
+                            .debug_selector(move || format!("tree-node-title-{index}"))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -1770,6 +1835,23 @@ impl ManisApp {
                             .line_height(px(16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_primary)
+                            .when(!is_builtin_node, |el| {
+                                el.tooltip(move |window, cx| {
+                                    Tooltip::new(dblclick_node_hint).build(window, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                        if event.click_count >= 2 {
+                                            cx.stop_propagation();
+                                            this.start_single_node_benchmark(
+                                                &benchmark_node_name,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                                )
+                            })
                             .child(display_name),
                     )
                     .when_some(role_label, |row, label| {
@@ -1807,7 +1889,7 @@ impl ManisApp {
                         },
                     )),
             )
-            // Row 2: source dot + protocol on left, latency on right
+            // Row 2: source dot + protocol on left, latency (or spinner) on right
             .child(
                 div()
                     .flex()
@@ -1835,15 +1917,38 @@ impl ManisApp {
                                     .child(node.protocol.clone()),
                             ),
                     )
-                    .child(compact_latency_badge(
-                        format!("tree-node-latency-{index}"),
-                        node.latency_ms,
-                        node.latency_measured_at,
-                        latency_label,
-                        latency_color,
-                        px(11.0),
-                        language,
-                    )),
+                    .child(if node.is_testing {
+                        Self::benchmark_latency_spinner(format!("tree-node-spinner-{index}"), theme)
+                            .into_any_element()
+                    } else {
+                        compact_latency_badge(
+                            format!("tree-node-latency-{index}"),
+                            node.latency_ms,
+                            node.latency_measured_at,
+                            latency_label,
+                            latency_color,
+                            px(11.0),
+                            language,
+                        )
+                        .into_any_element()
+                    }),
+            )
+            // Row 3: exit IP (uniform single line so virtualized uniform_list heights match)
+            .child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .font_family(MONO_FAMILY)
+                    .text_size(px(10.5))
+                    .line_height(px(14.0))
+                    .text_color(if node.exit_ip.is_some() {
+                        theme.text_secondary
+                    } else {
+                        theme.text_tertiary
+                    })
+                    .child(ip_label),
             )
             // Left-edge hover `+` / `-` button or animated two-step confirm pill
             .when_some(member_control, ParentElement::child);

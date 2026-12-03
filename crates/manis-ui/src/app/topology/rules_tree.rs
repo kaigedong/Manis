@@ -2,10 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _,
-    px,
+    MouseDownEvent, ParentElement, Stateful, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
-use gpui_component::{Disableable as _, Icon, IconName, Sizable as _, switch::Switch};
+use gpui_component::{
+    Disableable as _, Icon, IconName, Sizable as _, switch::Switch, tooltip::Tooltip,
+};
 use manis_core::WindowSizeClass;
 
 use super::{
@@ -110,6 +112,7 @@ struct PolicySlot {
     exit_name: String,
     latency_ms: Option<u64>,
     latency_measured_at: Option<u64>,
+    is_testing: bool,
     is_direct: bool,
     is_reject: bool,
 }
@@ -120,6 +123,8 @@ struct ActiveExitSlot {
     protocol: String,
     latency_ms: Option<u64>,
     latency_measured_at: Option<u64>,
+    exit_ip: Option<String>,
+    is_testing: bool,
     serving_count: usize,
     is_direct: bool,
     is_reject: bool,
@@ -811,6 +816,7 @@ impl ManisApp {
                     .entry(entry.exit_name.clone())
                     .or_insert((entry.latency_ms, entry.latency_measured_at));
                 policy_slots.push(PolicySlot {
+                    is_testing: self.is_tree_policy_name_benchmarking(name),
                     name: name.clone(),
                     strategy: entry.strategy.clone(),
                     exit_name: entry.exit_name.clone(),
@@ -902,12 +908,18 @@ impl ManisApp {
                 } else {
                     self.resolved_policy_exit_latency(&exit_name, None)
                 };
+                let is_testing = if is_direct || is_reject {
+                    false
+                } else {
+                    self.is_tree_policy_name_benchmarking(&target_name)
+                };
                 policy_slots.push(PolicySlot {
                     name: target_name,
                     strategy,
                     exit_name,
                     latency_ms,
                     latency_measured_at,
+                    is_testing,
                     is_direct,
                     is_reject,
                 });
@@ -951,12 +963,24 @@ impl ManisApp {
                     let fallback = exit_latencies.get(&exit_name).and_then(|(ms, _)| *ms);
                     self.resolved_policy_exit_latency(&exit_name, fallback)
                 };
+                let exit_ip = if is_direct || is_reject {
+                    None
+                } else {
+                    self.tree_node_exit_ip(&exit_name)
+                };
+                let is_testing = if is_direct || is_reject {
+                    false
+                } else {
+                    self.is_tree_node_benchmarking(&exit_name)
+                };
                 ActiveExitSlot {
                     name: exit_name,
                     region,
                     protocol,
                     latency_ms,
                     latency_measured_at,
+                    exit_ip,
+                    is_testing,
                     serving_count,
                     is_direct,
                     is_reject,
@@ -1369,8 +1393,23 @@ impl ManisApp {
                             .child(order.to_owned()),
                     )
                     .when_some(drag_handle, ParentElement::child)
-                    .child(
+                    .child({
+                        let manual_targets: Vec<String> = children
+                            .iter()
+                            .filter(|child| child.enabled)
+                            .map(|child| child.target_policy.clone())
+                            .collect();
+                        let has_testable = manual_targets.iter().any(|target| {
+                            !target.eq_ignore_ascii_case(DIRECT_TARGET)
+                                && !target.eq_ignore_ascii_case(REJECT_TARGET)
+                        });
+                        let manual_label = group_name.to_owned();
+                        let dblclick_hint = match language {
+                            Language::English => "Double-click name to test target nodes",
+                            Language::SimplifiedChinese => "双击名称测速对应节点",
+                        };
                         div()
+                            .id(format!("tree-rule-manual-group-title-{index}"))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -1379,8 +1418,26 @@ impl ManisApp {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_primary)
-                            .child(group_name),
-                    )
+                            .when(has_testable, |el| {
+                                el.tooltip(move |window, cx| {
+                                    Tooltip::new(dblclick_hint).build(window, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                        if event.click_count >= 2 {
+                                            cx.stop_propagation();
+                                            this.benchmark_tree_targets(
+                                                &manual_targets,
+                                                &manual_label,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                                )
+                            })
+                            .child(group_name)
+                    })
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1631,8 +1688,16 @@ impl ManisApp {
                             .text_color(theme.text_tertiary)
                             .child(item.order.clone()),
                     )
-                    .child(
+                    .child({
+                        let benchmark_target = item.target_policy.clone();
+                        let is_testable = !benchmark_target.eq_ignore_ascii_case(DIRECT_TARGET)
+                            && !benchmark_target.eq_ignore_ascii_case(REJECT_TARGET);
+                        let dblclick_hint = match language {
+                            Language::English => "Double-click name to test target latency",
+                            Language::SimplifiedChinese => "双击名称测速对应节点",
+                        };
                         div()
+                            .id(format!("tree-manual-child-title-{child_index}"))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -1642,8 +1707,25 @@ impl ManisApp {
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
-                            .child(item.title.clone()),
-                    )
+                            .when(is_testable, |el| {
+                                el.tooltip(move |window, cx| {
+                                    Tooltip::new(dblclick_hint).build(window, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                        if event.click_count >= 2 {
+                                            cx.stop_propagation();
+                                            this.benchmark_tree_policy_or_target(
+                                                &benchmark_target,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                                )
+                            })
+                            .child(item.title.clone())
+                    })
                     .when(is_pinned, |row| {
                         row.child(
                             div()
@@ -1890,8 +1972,17 @@ impl ManisApp {
                             .child(item.order.clone()),
                     )
                     .when_some(drag_handle, ParentElement::child)
-                    .child(
+                    .child({
+                        let benchmark_target = item.target_policy.clone();
+                        let is_testable = !benchmark_target.eq_ignore_ascii_case(DIRECT_TARGET)
+                            && !benchmark_target.eq_ignore_ascii_case(REJECT_TARGET);
+                        let dblclick_hint = match language {
+                            Language::English => "Double-click name to test target latency",
+                            Language::SimplifiedChinese => "双击名称测速对应节点",
+                        };
                         div()
+                            .id(format!("tree-rule-title-{index}"))
+                            .debug_selector(move || format!("tree-rule-title-{index}"))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -1900,8 +1991,25 @@ impl ManisApp {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_primary)
-                            .child(item.title.clone()),
-                    )
+                            .when(is_testable, |el| {
+                                el.tooltip(move |window, cx| {
+                                    Tooltip::new(dblclick_hint).build(window, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                        if event.click_count >= 2 {
+                                            cx.stop_propagation();
+                                            this.benchmark_tree_policy_or_target(
+                                                &benchmark_target,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                                )
+                            })
+                            .child(item.title.clone())
+                    })
                     .when(is_pinned && !suppressed_by_manual, |row| {
                         row.child(
                             div()
@@ -2166,7 +2274,13 @@ impl ManisApp {
                 },
                 highlighted || is_hovered_switch,
             ))
-            .child(
+            .child({
+                let benchmark_policy_name = slot.name.clone();
+                let is_testable = !slot.is_direct && !slot.is_reject;
+                let dblclick_hint = match language {
+                    Language::English => "Double-click name to test latency",
+                    Language::SimplifiedChinese => "双击名称测速",
+                };
                 div()
                     .flex()
                     .items_center()
@@ -2174,6 +2288,8 @@ impl ManisApp {
                     .gap(px(6.0))
                     .child(
                         div()
+                            .id(format!("tree-rule-policy-title-{index}"))
+                            .debug_selector(move || format!("tree-rule-policy-title-{index}"))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -2182,10 +2298,27 @@ impl ManisApp {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_primary)
+                            .when(is_testable, |el| {
+                                el.tooltip(move |window, cx| {
+                                    Tooltip::new(dblclick_hint).build(window, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                        if event.click_count >= 2 {
+                                            cx.stop_propagation();
+                                            this.benchmark_tree_policy_or_target(
+                                                &benchmark_policy_name,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                                )
+                            })
                             .child(slot.name.clone()),
                     )
-                    .child(right_badge),
-            )
+                    .child(right_badge)
+            })
             .child(
                 div()
                     .flex()
@@ -2212,6 +2345,12 @@ impl ManisApp {
                             .text_color(theme.text_tertiary)
                             .child(latency_label)
                             .into_any_element()
+                    } else if slot.is_testing {
+                        Self::benchmark_latency_spinner(
+                            format!("tree-rule-policy-spinner-{index}"),
+                            theme,
+                        )
+                        .into_any_element()
                     } else {
                         compact_latency_badge(
                             format!("tree-rule-policy-latency-{index}"),
@@ -2297,6 +2436,9 @@ impl ManisApp {
         let latency_color = theme.latency_color(exit.latency_ms);
         let right_pill: AnyElement = if exit.is_direct || exit.is_reject {
             status_badge(exit.protocol.clone(), StatusTone::Neutral, theme).into_any_element()
+        } else if exit.is_testing {
+            Self::benchmark_latency_spinner(format!("tree-rule-exit-spinner-{index}"), theme)
+                .into_any_element()
         } else {
             compact_latency_badge(
                 format!("tree-rule-exit-latency-{index}"),
@@ -2309,6 +2451,21 @@ impl ManisApp {
                 language,
             )
             .into_any_element()
+        };
+        let benchmark_exit_name = exit.name.clone();
+        let exit_is_testable = !exit.is_direct && !exit.is_reject;
+        let exit_ip_label = if exit.is_direct || exit.is_reject {
+            None
+        } else {
+            Some(
+                exit.exit_ip
+                    .as_deref()
+                    .map_or_else(|| "IP —".to_owned(), |ip| format!("IP {ip}")),
+            )
+        };
+        let exit_dblclick_hint = match language {
+            Language::English => "Double-click name to test latency & IP",
+            Language::SimplifiedChinese => "双击名称测速并检测 IP",
         };
 
         div()
@@ -2396,6 +2553,8 @@ impl ManisApp {
                             .child(region_code_badge(exit.region.clone(), theme))
                             .child(
                                 div()
+                                    .id(format!("tree-rule-exit-title-{index}"))
+                                    .debug_selector(move || format!("tree-rule-exit-title-{index}"))
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
@@ -2404,6 +2563,25 @@ impl ManisApp {
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_primary)
+                                    .when(exit_is_testable, |el| {
+                                        el.tooltip(move |window, cx| {
+                                            Tooltip::new(exit_dblclick_hint).build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                move |this, event: &MouseDownEvent, _, cx| {
+                                                    if event.click_count >= 2 {
+                                                        cx.stop_propagation();
+                                                        this.start_single_node_benchmark(
+                                                            &benchmark_exit_name,
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                    })
                                     .child(title),
                             ),
                     )
@@ -2424,6 +2602,24 @@ impl ManisApp {
                         }
                     }),
             )
+            .when_some(exit_ip_label, |card, ip_text| {
+                card.child(
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .font_family(MONO_FAMILY)
+                        .text_size(px(10.5))
+                        .line_height(px(14.0))
+                        .text_color(if exit.exit_ip.is_some() {
+                            theme.text_secondary
+                        } else {
+                            theme.text_tertiary
+                        })
+                        .child(ip_text),
+                )
+            })
             .into_any_element()
     }
 }

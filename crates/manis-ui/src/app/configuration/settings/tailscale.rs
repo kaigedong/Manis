@@ -109,6 +109,10 @@ impl TailscaleEditorState {
     pub(super) const fn is_confirming_reset(&self) -> bool {
         matches!(self.phase, TailscaleEditorPhase::ConfirmingReset)
     }
+
+    pub(in crate::app) const fn is_probing(&self) -> bool {
+        self.probing
+    }
 }
 
 const fn tailscale_probe_retry_delay(attempt_index: u8) -> Duration {
