@@ -29,7 +29,7 @@ impl ManisApp {
         let language = self.language();
         if !self.begin_configuration_transfer(
             language.localized(copy::backup::LOADING_CURRENT),
-            TransferPresentation::StatusBar,
+            TransferPresentation::Dialog,
             window,
             cx,
         ) {
@@ -44,35 +44,39 @@ impl ManisApp {
             let result = executor
                 .spawn(async move { crate::config_backup::read_configuration_for_editing(&store) })
                 .await;
-            this.update_in(cx, |this, window, cx| match result {
-                Ok(text) => {
-                    let editor = cx.new(|cx| {
-                        gpui_component::input::EditorState::new(window, cx)
-                            .language("jsonc")
-                            .soft_wrap(true)
-                            .default_value(text)
-                    });
-                    this.configuration_transfer.editor = Some(editor.clone());
-                    this.configuration_transfer.progress = TransferProgress::Idle;
-                    this.configuration_transfer.message.clear();
-                    language
-                        .localized(copy::backup::EDIT)
-                        .clone_into(&mut this.status);
-                    this.open_configuration_transfer_dialog(window, cx);
-                    editor.update(cx, |editor, cx| editor.focus(window, cx));
-                    cx.notify();
+            this.update_in(cx, |this, window, cx| {
+                if !this.configuration_transfer.active {
+                    return;
                 }
-                Err(error) => {
-                    record_event(
-                        LogLevel::Error,
-                        "configuration.edit.load_failed",
-                        error.to_string(),
-                    );
-                    this.finish_configuration_transfer(
-                        language.localized(copy::backup::EDIT_FAILED),
-                        true,
-                        cx,
-                    );
+                match result {
+                    Ok(text) => {
+                        let editor = cx.new(|cx| {
+                            gpui_component::input::EditorState::new(window, cx)
+                                .language("jsonc")
+                                .soft_wrap(true)
+                                .default_value(text)
+                        });
+                        this.configuration_transfer.editor = Some(editor.clone());
+                        this.configuration_transfer.progress = TransferProgress::Idle;
+                        this.configuration_transfer.message.clear();
+                        language
+                            .localized(copy::backup::EDIT)
+                            .clone_into(&mut this.status);
+                        editor.update(cx, |editor, cx| editor.focus(window, cx));
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        record_event(
+                            LogLevel::Error,
+                            "configuration.edit.load_failed",
+                            error.to_string(),
+                        );
+                        this.finish_configuration_transfer(
+                            language.localized(copy::backup::EDIT_FAILED),
+                            true,
+                            cx,
+                        );
+                    }
                 }
             })
             .ok();

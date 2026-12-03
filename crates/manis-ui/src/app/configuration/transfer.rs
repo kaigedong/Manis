@@ -322,6 +322,18 @@ impl ManisApp {
             || matches!(self.controller, mihomo::ControllerState::Connecting { .. })
     }
 
+    /// Checks whether a write or restart is in progress that should block opening the
+    /// configuration editor. Background benchmarks and read-only refreshes do not mutate
+    /// `config.toml` and must never make "Open configuration" feel unresponsive.
+    pub(super) fn configuration_editor_open_busy(&self) -> bool {
+        matches!(
+            self.proxy_source_editor.feedback,
+            SubscriptionFeedback::Importing(_)
+        ) || self.managed_policies.mutation_state.is_busy()
+            || self.routing_apply_state.is_busy()
+            || self.mihomo_core_update_state.is_busy()
+    }
+
     pub(super) fn begin_configuration_transfer(
         &mut self,
         message: &'static str,
@@ -334,7 +346,7 @@ impl ManisApp {
         }
         let error = if self.subscription_store_dir.is_none() {
             Some(copy::backup::NO_STORE)
-        } else if self.configuration_mutation_busy()
+        } else if self.configuration_editor_open_busy()
             || crate::app::windows::has_editors(cx.entity().entity_id(), cx)
         {
             Some(copy::backup::BUSY)

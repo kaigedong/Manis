@@ -113,7 +113,7 @@ impl fmt::Display for BackupError {
             Self::Unavailable => "configuration is unavailable",
             Self::UnsafePath => "configuration path is not safe",
             Self::Oversized => "configuration is too large",
-            Self::InvalidFormat => "configuration TOML is invalid or unsupported",
+            Self::InvalidFormat => "configuration format is invalid or unsupported",
             Self::InvalidConfiguration => "configuration contains invalid values or references",
             Self::RemoteSourceUnavailable => "remote rule source could not be downloaded",
         })
@@ -151,7 +151,8 @@ pub(crate) fn read_configuration_for_editing(directory: &Path) -> Result<String,
 
 /// Accepts the JSONC editor format and the older readable formats, so pasted text keeps working.
 fn storage_source_for_import(text: &str) -> Result<String, BackupError> {
-    if text.trim_start().starts_with('{') {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if crate::config_jsonc::looks_like_jsonc(text) {
         crate::config_jsonc::from_jsonc(text)
     } else {
         readable::to_storage_source(text)

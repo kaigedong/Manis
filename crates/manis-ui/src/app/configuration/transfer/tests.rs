@@ -412,3 +412,44 @@ fn configuration_editor_jsonc_produces_syntax_highlight_colors() {
         );
     }
 }
+
+#[gpui::test]
+fn open_configuration_editor_responds_immediately_during_background_benchmark(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::init);
+    let store = unique_temp_store("manis-editor-during-benchmark");
+    crate::mihomo::save_routing_mode_in(&store, manis_core::RoutingMode::Rule)
+        .expect("fixture routing");
+    let mut app = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let entity = cx.new(|_| {
+            let mut app = ManisApp::with_fixture_controller_and_subscription_store(
+                "http://127.0.0.1:1",
+                store.clone(),
+            );
+            app.managed_policies.active_benchmark_generation = Some(7);
+            app
+        });
+        app = Some(entity.clone());
+        crate::root(entity, window, cx)
+    });
+    let app = app.unwrap();
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.edit_configuration(window, cx));
+        assert!(
+            window.has_active_dialog(cx),
+            "dialog should open immediately when clicking Open configuration"
+        );
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.configuration_transfer.editor.is_some(),
+            "editor should load even while a background benchmark is running"
+        );
+        assert!(!app.configuration_transfer.failed);
+    });
+    std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
+}

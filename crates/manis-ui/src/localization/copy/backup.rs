@@ -63,8 +63,8 @@ pub(crate) const NO_STORE: LocalizedText = LocalizedText::new(
     "本地配置目录不可用。",
 );
 pub(crate) const INVALID: LocalizedText = LocalizedText::new(
-    "The TOML configuration is invalid or its format is unsupported. No configuration was changed.",
-    "TOML 配置无效或格式版本不支持。当前配置未改动。",
+    "The configuration format is invalid or unsupported. No configuration was changed.",
+    "配置格式无效或版本不支持。当前配置未改动。",
 );
 pub(crate) const INVALID_VALUES: LocalizedText = LocalizedText::new(
     "The configuration contains invalid values or references. No configuration was changed.",

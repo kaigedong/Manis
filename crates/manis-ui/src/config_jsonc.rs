@@ -191,7 +191,7 @@ pub(super) fn to_jsonc(source: &str) -> Result<String, BackupError> {
                 &render_group(entry, &subscription_names, &group_names),
             ),
             Kind::RuleSource => push(&mut rule_sources, &render_rule_source(entry)),
-            Kind::Node => push(&mut nodes, &render_record(entry, 4)),
+            Kind::Node => push(&mut nodes, &render_node(entry)),
             Kind::State => {
                 let _ = write!(
                     others,
@@ -389,15 +389,61 @@ fn render_rule_source(entry: &Entry) -> String {
     out
 }
 
+fn render_node(entry: &Entry) -> String {
+    let stem_id = entry.name.strip_suffix(".vless").unwrap_or(&entry.name);
+    if !entry.format.starts_with("manis-") && entry.fields.is_empty() {
+        let mut out = String::from("\n    {\n");
+        item_line(&mut out, 6, "id", &quoted(stem_id));
+        item_line(&mut out, 6, "url", &quoted(&entry.format));
+        out.push_str("    }");
+        return out;
+    }
+    if entry.field("id").is_some() {
+        return format!("\n    {}", render_record(entry, 4));
+    }
+    let mut with_id = Entry {
+        name: entry.name.clone(),
+        format: entry.format.clone(),
+        fields: Vec::with_capacity(entry.fields.len() + 1),
+    };
+    with_id
+        .fields
+        .push(("id".to_owned(), vec![stem_id.to_owned()]));
+    with_id.fields.extend(entry.fields.clone());
+    format!("\n    {}", render_record(&with_id, 4))
+}
+
 /// Renders an entry without a dedicated shape: `format` plus every field as stored.
 ///
 /// Rule stores repeat a field key once per line. JSON keeps one value per key, so repeated
-/// lines are written as an array of arrays; a single line keeps its flat shape.
+/// lines are written as an array of arrays; a single line keeps its flat shape. When keys
+/// interleave (for example multiple `group` + `rule` blocks in `local-routing-rule-groups.state`),
+/// lines are emitted in exact order under `lines` so round-tripping never scrambles ownership.
 fn render_record(entry: &Entry, indent: usize) -> String {
     let pad = " ".repeat(indent);
     let inner = " ".repeat(indent + 2);
     let mut out = String::from("{\n");
     let _ = writeln!(out, "{inner}\"format\": {},", quoted(&entry.format));
+    if has_interleaved_keys(&entry.fields) {
+        let rows: Vec<String> = entry
+            .fields
+            .iter()
+            .map(|(key, values)| {
+                let mut cells = Vec::with_capacity(values.len() + 1);
+                cells.push(quoted(key));
+                cells.extend(
+                    values
+                        .iter()
+                        .map(|value| quoted(&decode_field_if(key, value))),
+                );
+                format!("[{}]", cells.join(", "))
+            })
+            .collect();
+        let _ = writeln!(out, "{inner}\"lines\": [{}],", rows.join(", "));
+        out.push_str(&pad);
+        out.push('}');
+        return out;
+    }
     let mut order: Vec<&str> = Vec::new();
     let mut lines_by_key: BTreeMap<&str, Vec<&Vec<String>>> = BTreeMap::new();
     for (key, values) in &entry.fields {
@@ -515,12 +561,66 @@ fn number_or_string(value: &str) -> String {
     }
 }
 
+/// Returns `true` when `text` starts with a JSONC object (`{`), ignoring any leading UTF-8 BOM,
+/// whitespace, or `//` / `/* */` comments.
+pub(super) fn looks_like_jsonc(text: &str) -> bool {
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
+    strip_jsonc(trimmed).is_ok_and(|stripped| stripped.trim_start().starts_with('{'))
+}
+
 /// Turns JSONC back into the stored configuration document.
 pub(super) fn from_jsonc(text: &str) -> Result<String, BackupError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let prefetched = prefetch_rule_source_urls(text);
     from_jsonc_with_download(text, |url| {
+        if let Some(result) = prefetched.get(url) {
+            return result.clone();
+        }
         crate::rule_source::download_qx_rule_document(url)
             .map_err(|_| BackupError::RemoteSourceUnavailable)
     })
+}
+
+fn prefetch_rule_source_urls(text: &str) -> BTreeMap<String, Result<String, BackupError>> {
+    let Ok(stripped) = strip_jsonc(text) else {
+        return BTreeMap::new();
+    };
+    let Ok(serde_json::Value::Object(root)) = serde_json::from_str::<serde_json::Value>(&stripped)
+    else {
+        return BTreeMap::new();
+    };
+    let urls: Vec<String> = array(&root, "ruleSources")
+        .into_iter()
+        .filter_map(|source| string_field(&source, "url"))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if urls.len() <= 1 {
+        return BTreeMap::new();
+    }
+    let mut results = BTreeMap::new();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = urls
+            .iter()
+            .map(|url| {
+                let url_ref = url.as_str();
+                (
+                    url.clone(),
+                    scope.spawn(move || {
+                        crate::rule_source::download_qx_rule_document(url_ref)
+                            .map_err(|_| BackupError::RemoteSourceUnavailable)
+                    }),
+                )
+            })
+            .collect();
+        for (url, handle) in handles {
+            let outcome = handle
+                .join()
+                .unwrap_or(Err(BackupError::RemoteSourceUnavailable));
+            results.insert(url, outcome);
+        }
+    });
+    results
 }
 
 fn from_jsonc_with_download(
@@ -572,9 +672,8 @@ fn from_jsonc_with_download(
     for source in array(root, "ruleSources") {
         entries.push(rule_source_entry(&source, &download)?);
     }
-    for node in array(root, "nodes") {
-        let id = string_field(&node, "id").ok_or(BackupError::InvalidFormat)?;
-        entries.push(record_entry(format!("{id}.vless"), &node)?);
+    for (index, node) in array(root, "nodes").into_iter().enumerate() {
+        entries.push(node_entry(&node, index)?);
     }
     if let Some(state) = root.get("state").and_then(|value| value.as_object()) {
         for (name, value) in state {
@@ -583,22 +682,25 @@ fn from_jsonc_with_download(
         }
     }
 
-    let mut out = String::from("schema_version = 1\n\n[configuration]\n");
+    let mut document = DocumentMut::new();
+    document["schema_version"] = toml_edit::value(1_i64);
+    let mut table = toml_edit::Table::new();
     for entry in &entries {
-        let _ = writeln!(out, "{} = \"\"\"", quoted(&entry.name));
-        out.push_str(&entry.format);
-        out.push('\n');
+        let mut body = String::new();
+        body.push_str(&entry.format);
+        body.push('\n');
         for (key, values) in &entry.fields {
-            out.push_str(key);
+            body.push_str(key);
             for value in values {
-                out.push('\t');
-                out.push_str(value);
+                body.push('\t');
+                body.push_str(value);
             }
-            out.push('\n');
+            body.push('\n');
         }
-        out.push_str("\"\"\"\n");
+        table.insert(&entry.name, toml_edit::value(body));
     }
-    Ok(out)
+    document.insert("configuration", Item::Table(table));
+    Ok(document.to_string())
 }
 
 fn array(
@@ -775,11 +877,87 @@ fn rule_source_entry(
     })
 }
 
+fn node_entry(
+    object: &serde_json::Map<String, serde_json::Value>,
+    index: usize,
+) -> Result<Entry, BackupError> {
+    let format = string_field(object, "format");
+    let raw_uri = match format.as_deref() {
+        None => string_field(object, "url"),
+        Some(value) if !value.starts_with("manis-") && object.len() <= 2 => Some(value.to_owned()),
+        Some(_) => None,
+    };
+    if let Some(uri) = raw_uri {
+        let id = string_field(object, "id").unwrap_or_else(|| synthesized_node_id(&uri, index));
+        return Ok(Entry {
+            name: format!("{id}.vless"),
+            format: uri,
+            fields: Vec::new(),
+        });
+    }
+    let id = string_field(object, "id").ok_or(BackupError::InvalidFormat)?;
+    record_entry(format!("{id}.vless"), object)
+}
+
+fn synthesized_node_id(uri: &str, index: usize) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in uri.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("saved-{hash:016x}-{index}")
+}
+
+fn has_interleaved_keys(fields: &[(String, Vec<String>)]) -> bool {
+    let mut closed = std::collections::BTreeSet::new();
+    let mut current: Option<&str> = None;
+    for (key, _) in fields {
+        if current != Some(key.as_str()) {
+            if let Some(previous) = current {
+                closed.insert(previous);
+            }
+            if closed.contains(key.as_str()) {
+                return true;
+            }
+            current = Some(key.as_str());
+        }
+    }
+    false
+}
+
 fn record_entry(
     name: String,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Entry, BackupError> {
     let format = string_field(object, "format").unwrap_or_default();
+    if let Some(lines) = object.get("lines").and_then(serde_json::Value::as_array) {
+        let mut fields = Vec::with_capacity(lines.len());
+        for line in lines {
+            let cells = line.as_array().ok_or(BackupError::InvalidFormat)?;
+            let mut iter = cells.iter();
+            let key = iter
+                .next()
+                .and_then(serde_json::Value::as_str)
+                .ok_or(BackupError::InvalidFormat)?
+                .to_owned();
+            let values = iter
+                .map(|cell| {
+                    let text = cell.as_str().ok_or(BackupError::InvalidFormat)?;
+                    Ok(if is_hex_field(&key) {
+                        encode_field(text)
+                    } else {
+                        text.to_owned()
+                    })
+                })
+                .collect::<Result<Vec<_>, BackupError>>()?;
+            fields.push((key, values));
+        }
+        return Ok(Entry {
+            name,
+            format,
+            fields,
+        });
+    }
     let mut fields = Vec::new();
     for (key, value) in object {
         if key == "format" {
@@ -1090,5 +1268,108 @@ mod tests {
             from_jsonc_with_download("{\"format\": \"other\"}", |_url| Ok(String::new())),
             Err(BackupError::InvalidFormat)
         ));
+    }
+
+    #[test]
+    fn round_trips_legacy_single_line_vless_nodes_and_recovers_missing_node_id() {
+        let uri = "vless://00000000-0000-4000-8000-000000000000@edge.example.invalid:443?encryption=none&security=tls&type=tcp#233boy-tcp";
+        let mut source = String::from("schema_version = 1\n\n[configuration]\n");
+        source.push_str(&block("saved-18cf1076233e3140-0.vless", uri, &[]));
+
+        let jsonc = to_jsonc(&source).expect("to_jsonc");
+        assert!(
+            jsonc.contains("\"id\": \"saved-18cf1076233e3140-0\""),
+            "{jsonc}"
+        );
+        assert!(
+            jsonc.contains(&format!("\"url\": {}", quoted(uri))),
+            "{jsonc}"
+        );
+
+        let back = from_jsonc_with_download(&jsonc, |_url| Ok(String::new())).expect("from_jsonc");
+        assert_eq!(canonical(&source), canonical(&back), "{back}");
+
+        // Legacy clipboard JSONC exported before this fix omitted `"id"` on 1-line `.vless` nodes.
+        let legacy_clipboard = format!(
+            "{{\n  \"format\": \"{JSONC_FORMAT}\",\n  \"nodes\": [\n    {{\n      \"format\": {}\n    }}\n  ],\n  \"state\": {{}}\n}}\n",
+            quoted(uri)
+        );
+        let recovered = from_jsonc_with_download(&legacy_clipboard, |_url| Ok(String::new()))
+            .expect("legacy clipboard without node id must import");
+        let entries = parse_entries(&recovered).expect("recovered TOML parses");
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].name.starts_with("saved-"));
+        assert!(
+            std::path::Path::new(&entries[0].name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("vless"))
+        );
+        assert_eq!(entries[0].format, uri);
+        assert!(entries[0].fields.is_empty());
+    }
+
+    #[test]
+    fn escapes_backslashes_and_quotes_in_serialized_toml_and_detects_commented_jsonc() {
+        let jsonc = "\u{feff}// copied from mac\n/* block comment */\n{\n  \"format\": \"manis-config-v1\",\n  \"state\": {\n    \"manual-routing-rules.state\": {\n      \"format\": \"manis.manual-routing-rules.v4\",\n      \"rule\": [\"1\", \"DIRECT\", \"process-path\", \"C:\\\\Apps\\\\tool\\\"\\\"\\\".exe\"]\n    }\n  }\n}\n";
+        assert!(looks_like_jsonc(jsonc));
+        let back = from_jsonc_with_download(jsonc.strip_prefix('\u{feff}').unwrap(), |_url| {
+            Ok(String::new())
+        })
+        .expect("from_jsonc with backslashes and triple quotes");
+        let entries = crate::config_toml::entries_from_source(&back).expect("valid TOML");
+        assert!(
+            entries["manual-routing-rules.state"].contains(r#"C:\Apps\tool""".exe"#),
+            "{}",
+            entries["manual-routing-rules.state"]
+        );
+    }
+
+    #[test]
+    fn preserves_interleaved_local_routing_rule_group_order() {
+        let mut source = String::from("schema_version = 1\n\n[configuration]\n");
+        source.push_str(&block(
+            "local-routing-rule-groups.state",
+            "manis.local-routing-rule-groups.v1",
+            &[
+                (
+                    "group",
+                    &[
+                        "local-rule-1".to_owned(),
+                        "1".to_owned(),
+                        "DIRECT".to_owned(),
+                        "Group A".to_owned(),
+                    ],
+                ),
+                (
+                    "rule",
+                    &[
+                        "1".to_owned(),
+                        "domain-suffix".to_owned(),
+                        "a.example".to_owned(),
+                    ],
+                ),
+                (
+                    "group",
+                    &[
+                        "local-rule-2".to_owned(),
+                        "1".to_owned(),
+                        "Proxy".to_owned(),
+                        "Group B".to_owned(),
+                    ],
+                ),
+                (
+                    "rule",
+                    &[
+                        "1".to_owned(),
+                        "domain-suffix".to_owned(),
+                        "b.example".to_owned(),
+                    ],
+                ),
+            ],
+        ));
+
+        let jsonc = to_jsonc(&source).expect("to_jsonc");
+        let back = from_jsonc_with_download(&jsonc, |_url| Ok(String::new())).expect("from_jsonc");
+        assert_eq!(canonical(&source), canonical(&back), "{back}");
     }
 }
