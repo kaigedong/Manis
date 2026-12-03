@@ -5,7 +5,6 @@
 //! 2D cross-breakdown (`Node <-> App`).
 
 use gpui::{Div, FontWeight, ParentElement, Stateful, Styled, div, prelude::*, px};
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
 use manis_core::{
     OTHER_DOMAIN_KEY, TrafficDimension, TrafficQuery, TrafficRankingRow, TrafficReport,
@@ -107,12 +106,9 @@ impl ManisApp {
                 cx,
             ))
             .child(
-                div()
-                    .id("traffic-stats-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(
+                crate::smooth_scroll::smooth_vertical_scroll(
+                    "traffic-stats-scroll-viewport",
+                    div().id("traffic-stats-scroll").size_full().child(
                         div()
                             .w_full()
                             .px(pad_x)
@@ -148,6 +144,10 @@ impl ManisApp {
                                 cx,
                             )),
                     ),
+                )
+                .flex_1()
+                .min_h_0()
+                .w_full(),
             )
     }
 

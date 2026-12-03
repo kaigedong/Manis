@@ -261,9 +261,7 @@ impl ManisApp {
         };
         let body = div()
             .id("qx-rule-source-modal-body")
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
+            .size_full()
             .px_5()
             .py_4()
             .child(field_label(
@@ -299,6 +297,13 @@ impl ManisApp {
                 self.qx_rule_import_feedback(theme, language),
                 ParentElement::child,
             );
+        let body = crate::smooth_scroll::smooth_vertical_scroll(
+            "qx-rule-source-modal-body-viewport",
+            body,
+        )
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full();
         crate::app::windows::EditorSections::new(
             Self::qx_rule_editor_title(view.editing, language, theme),
             body,

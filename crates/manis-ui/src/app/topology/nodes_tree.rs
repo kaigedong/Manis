@@ -111,18 +111,30 @@ impl ManisApp {
 
         if policies.is_empty() && all_nodes.is_empty() {
             return div()
-                .id("nodes-tree-empty")
+                .id("nodes-tree-empty-shell")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .px(if compact { px(12.0) } else { px(24.0) })
-                .py(Space::Lg.px())
                 .flex()
                 .flex_col()
-                .gap(Space::Lg.px())
-                .child(inspector)
-                .child(self.empty_policy_content(language, theme))
-                .child(Self::node_empty_state(compact, language, theme, cx));
+                .child(
+                    crate::smooth_scroll::smooth_vertical_scroll(
+                        "nodes-tree-empty-viewport",
+                        div()
+                            .id("nodes-tree-empty")
+                            .size_full()
+                            .px(if compact { px(12.0) } else { px(24.0) })
+                            .py(Space::Lg.px())
+                            .flex()
+                            .flex_col()
+                            .gap(Space::Lg.px())
+                            .child(inspector)
+                            .child(self.empty_policy_content(language, theme))
+                            .child(Self::node_empty_state(compact, language, theme, cx)),
+                    )
+                    .flex_1()
+                    .min_h_0()
+                    .w_full(),
+                );
         }
 
         let active_filter = self
@@ -342,7 +354,7 @@ impl ManisApp {
             };
             let nodes_col_key_for_list = nodes_col_key.clone();
             let registry_for_list = registry.clone();
-            let virtual_body = gpui::uniform_list(
+            let virtual_list = gpui::uniform_list(
                 "nodes-tree-col-nodes-scroll",
                 owned_visible_nodes.len(),
                 cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
@@ -373,7 +385,13 @@ impl ManisApp {
                     items
                 }),
             )
-            .debug_selector(|| "nodes-tree-col-nodes-scroll".to_owned())
+            .debug_selector(|| "nodes-tree-col-nodes-scroll".to_owned());
+            let virtual_body = crate::smooth_scroll::smooth_uniform_list_viewport(
+                "nodes-tree-col-nodes-viewport",
+                &self.topology.nodes_leaf_uniform_scroll,
+                virtual_list,
+            )
+            .bounce(false)
             .size_full()
             .into_any_element();
             scrollable_virtual_tree_column(

@@ -2,10 +2,13 @@ mod detail;
 mod parser;
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui::{ClipboardItem, Div, FontWeight, ParentElement, Rgba, Styled, div, prelude::*, px};
+use gpui::{
+    ClipboardItem, Div, FontWeight, ParentElement, Rgba, Styled, UniformListScrollHandle, div,
+    point, prelude::*, px,
+};
 use gpui_component::{
     IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariant, ButtonVariants},
@@ -19,17 +22,20 @@ use super::{
 };
 use crate::{
     components::{ActionRole, action_button, card_surface, empty_state, style_action_button},
-    diagnostics::{UiLogEntry, recent_ui_logs},
+    diagnostics::{UiLogEntry, recent_ui_logs, ui_log_count_since, ui_log_generation},
     localization::{Language, Message, copy},
     mihomo::KernelLogEntry,
+    smooth_scroll::{SmoothScrollState, smooth_uniform_list_viewport},
     theme::{ControlSize, MONO_FAMILY, Radius, Space, TextRole, Theme},
 };
 use detail::log_detail_drawer;
 #[cfg_attr(windows, allow(unused_imports))]
 pub(crate) use parser::{ParsedTrafficLog, parse_mihomo_traffic_log};
 
+const LOG_ROW_HEIGHT: f32 = 38.0;
+
 /// Persistent UI state for the Logs workspace: source filter, pause snapshot, clear watermarks,
-/// and the currently inspected entry.
+/// scroll anchoring, view-model cache, and the currently inspected entry.
 #[derive(Default)]
 pub(super) struct LogsWorkspaceState {
     source_filter: LogSourceFilter,
@@ -37,6 +43,43 @@ pub(super) struct LogsWorkspaceState {
     cleared_kernel_seq: u64,
     cleared_ui_seq: u64,
     pub(super) selected: Option<LogEntryId>,
+    scroll_handle: UniformListScrollHandle,
+    smooth_scroll: SmoothScrollState,
+    cached_view: RefCell<Option<CachedLogsView>>,
+    anchor_top_entry: Cell<Option<LogEntryId>>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct LogsViewCacheKey {
+    kernel_latest_seq: u64,
+    kernel_len: usize,
+    ui_generation: u64,
+    cleared_kernel_seq: u64,
+    cleared_ui_seq: u64,
+    paused_len: Option<usize>,
+    paused_kernel_seq: Option<u64>,
+    paused_ui_seq: Option<u64>,
+    source_filter: LogSourceFilter,
+    level_filter: LogLevelFilter,
+    language: Language,
+    normalized_query: String,
+}
+
+impl LogsViewCacheKey {
+    fn same_live_filter(&self, other: &Self) -> bool {
+        self.source_filter == other.source_filter
+            && self.level_filter == other.level_filter
+            && self.normalized_query == other.normalized_query
+            && self.cleared_kernel_seq == other.cleared_kernel_seq
+            && self.cleared_ui_seq == other.cleared_ui_seq
+            && self.paused_len.is_none()
+            && other.paused_len.is_none()
+    }
+}
+
+struct CachedLogsView {
+    key: LogsViewCacheKey,
+    view: LogsViewModel,
 }
 
 /// Identifies a single kernel or application log entry across live updates.
@@ -163,8 +206,9 @@ struct LogSeverityCounts {
     warnings: usize,
 }
 
+#[derive(Clone)]
 struct LogsViewModel {
-    rows: Vec<LogRowRef>,
+    rows: Rc<Vec<LogRowRef>>,
     ui_logs: Rc<Vec<UiLogEntry>>,
     counts: LogSeverityCounts,
     pending_while_paused: u64,
@@ -193,10 +237,7 @@ impl ManisApp {
             .iter()
             .filter(|entry| entry.sequence > self.logs_state.cleared_kernel_seq)
             .count();
-        let ui = recent_ui_logs()
-            .into_iter()
-            .filter(|entry| entry.sequence > self.logs_state.cleared_ui_seq)
-            .count();
+        let ui = ui_log_count_since(self.logs_state.cleared_ui_seq);
         kernel + ui
     }
 
@@ -386,8 +427,15 @@ impl ManisApp {
                     })
                     .collect()
             }),
+        );
+        let viewport = smooth_uniform_list_viewport(
+            "logs-scroll-viewport",
+            &self.logs_state.scroll_handle,
+            list,
         )
+        .smooth_state(&self.logs_state.smooth_scroll)
         .flex_1()
+        .min_h_0()
         .w_full();
 
         let card = card_surface(row_ctx.theme)
@@ -399,7 +447,7 @@ impl ManisApp {
             .when(!row_ctx.compact, |card| {
                 card.child(logs_table_header(row_ctx.language, row_ctx.theme))
             })
-            .child(list)
+            .child(viewport)
             .when_some(selected_detail, |card, detail| {
                 card.child(log_detail_drawer(
                     &detail,
@@ -472,6 +520,98 @@ impl ManisApp {
         }
     }
 
+    fn log_row_entry_id(&self, row_ref: LogRowRef, ui_logs: &[UiLogEntry]) -> Option<LogEntryId> {
+        match row_ref {
+            LogRowRef::LiveKernel(idx) => self
+                .kernel_logs
+                .get(idx)
+                .map(|entry| LogEntryId::Kernel(entry.sequence)),
+            LogRowRef::LiveUi(idx) => ui_logs.get(idx).map(|entry| LogEntryId::Ui(entry.sequence)),
+            LogRowRef::Paused(idx) => self
+                .logs_state
+                .paused
+                .as_ref()
+                .and_then(|snap| snap.entries.get(idx))
+                .map(LogEntryDetail::id),
+        }
+    }
+
+    fn anchor_logs_scroll_for_prepended_rows(&self, view: &LogsViewModel) {
+        let new_top = view
+            .rows
+            .first()
+            .and_then(|&row| self.log_row_entry_id(row, &view.ui_logs));
+        let prev_top = self.logs_state.anchor_top_entry.replace(new_top);
+        if self.logs_state.paused.is_some() {
+            return;
+        }
+        let Some(prev_top_id) = prev_top else {
+            return;
+        };
+        if new_top == Some(prev_top_id) {
+            return;
+        }
+        let base_handle = self.logs_state.scroll_handle.0.borrow().base_handle.clone();
+        let offset = base_handle.offset();
+        let current_y = f32::from(offset.y);
+        // Only anchor when the user has scrolled away from the live top edge.
+        if current_y >= -1.0 {
+            return;
+        }
+        let Some(prepended) = view
+            .rows
+            .iter()
+            .take(128)
+            .position(|&row| self.log_row_entry_id(row, &view.ui_logs) == Some(prev_top_id))
+        else {
+            return;
+        };
+        if prepended == 0 {
+            return;
+        }
+        let delta_rows = f32::from(u16::try_from(prepended).unwrap_or(u16::MAX));
+        let shift_y = -(delta_rows * LOG_ROW_HEIGHT);
+        let max_y = f32::from(base_handle.max_offset().y) + delta_rows * LOG_ROW_HEIGHT;
+        let next_y = (current_y + shift_y).clamp(-max_y, 0.0);
+        base_handle.set_offset(point(offset.x, px(next_y)));
+        self.logs_state.smooth_scroll.shift_by(next_y - current_y);
+    }
+
+    fn logs_view_cache_key(
+        &self,
+        normalized_query: &str,
+        level_filter: LogLevelFilter,
+        source_filter: LogSourceFilter,
+        language: Language,
+    ) -> LogsViewCacheKey {
+        LogsViewCacheKey {
+            kernel_latest_seq: self.kernel_logs.back().map_or(0, |entry| entry.sequence),
+            kernel_len: self.kernel_logs.len(),
+            ui_generation: ui_log_generation(),
+            cleared_kernel_seq: self.logs_state.cleared_kernel_seq,
+            cleared_ui_seq: self.logs_state.cleared_ui_seq,
+            paused_len: self
+                .logs_state
+                .paused
+                .as_ref()
+                .map(|snap| snap.entries.len()),
+            paused_kernel_seq: self
+                .logs_state
+                .paused
+                .as_ref()
+                .map(|snap| snap.latest_kernel_seq),
+            paused_ui_seq: self
+                .logs_state
+                .paused
+                .as_ref()
+                .map(|snap| snap.latest_ui_seq),
+            source_filter,
+            level_filter,
+            language,
+            normalized_query: normalized_query.to_owned(),
+        }
+    }
+
     fn build_logs_view(
         &self,
         normalized_query: &str,
@@ -479,8 +619,16 @@ impl ManisApp {
         source_filter: LogSourceFilter,
         language: Language,
     ) -> LogsViewModel {
+        let cache_key =
+            self.logs_view_cache_key(normalized_query, level_filter, source_filter, language);
+        if let Some(cached) = self.logs_state.cached_view.borrow().as_ref()
+            && cached.key == cache_key
+        {
+            return cached.view.clone();
+        }
+
         let ui_logs = Rc::new(recent_ui_logs());
-        if let Some(snapshot) = self.logs_state.paused.as_ref() {
+        let view = if let Some(snapshot) = self.logs_state.paused.as_ref() {
             let live_kernel_seq = self
                 .kernel_logs
                 .back()
@@ -498,32 +646,53 @@ impl ManisApp {
                 source_filter,
                 language,
             );
-            return LogsViewModel {
-                rows,
+            LogsViewModel {
+                rows: Rc::new(rows),
                 ui_logs,
                 counts,
                 pending_while_paused,
                 has_any_entries: !snapshot.entries.is_empty(),
-            };
-        }
+            }
+        } else {
+            let (rows, counts, has_any_entries) = merge_and_filter_live_logs(
+                self.kernel_logs.iter(),
+                &ui_logs,
+                self.logs_state.cleared_kernel_seq,
+                self.logs_state.cleared_ui_seq,
+                normalized_query,
+                level_filter,
+                source_filter,
+                language,
+            );
+            LogsViewModel {
+                rows: Rc::new(rows),
+                ui_logs,
+                counts,
+                pending_while_paused: 0,
+                has_any_entries,
+            }
+        };
 
-        let (rows, counts, has_any_entries) = merge_and_filter_live_logs(
-            self.kernel_logs.iter(),
-            &ui_logs,
-            self.logs_state.cleared_kernel_seq,
-            self.logs_state.cleared_ui_seq,
-            normalized_query,
-            level_filter,
-            source_filter,
-            language,
-        );
-        LogsViewModel {
-            rows,
-            ui_logs,
-            counts,
-            pending_while_paused: 0,
-            has_any_entries,
+        let same_filters = self
+            .logs_state
+            .cached_view
+            .borrow()
+            .as_ref()
+            .is_some_and(|prev| prev.key.same_live_filter(&cache_key));
+        if same_filters {
+            self.anchor_logs_scroll_for_prepended_rows(&view);
+        } else {
+            let new_top = view
+                .rows
+                .first()
+                .and_then(|&row| self.log_row_entry_id(row, &view.ui_logs));
+            self.logs_state.anchor_top_entry.set(new_top);
         }
+        *self.logs_state.cached_view.borrow_mut() = Some(CachedLogsView {
+            key: cache_key,
+            view: view.clone(),
+        });
+        view
     }
 
     fn resolve_log_detail(&self, id: LogEntryId, ui_logs: &[UiLogEntry]) -> Option<LogEntryDetail> {
@@ -610,6 +779,8 @@ impl ManisApp {
         self.kernel_logs.clear();
         self.logs_state.paused = None;
         self.logs_state.selected = None;
+        self.logs_state.anchor_top_entry.set(None);
+        *self.logs_state.cached_view.borrow_mut() = None;
         cx.notify();
     }
 
@@ -631,7 +802,7 @@ impl ManisApp {
         let offset_seconds = local_utc_offset_seconds();
         let view = self.build_logs_view(&normalized_query, level_filter, source_filter, language);
         let mut lines = Vec::with_capacity(view.rows.len());
-        for row_ref in view.rows {
+        for &row_ref in view.rows.iter() {
             match row_ref {
                 LogRowRef::LiveKernel(idx) => {
                     if let Some(entry) = self.kernel_logs.get(idx) {
@@ -1261,7 +1432,7 @@ fn log_row_shell(
             format!("log-row-{visible_idx}").into(),
         ))
         .w_full()
-        .h(px(38.0))
+        .h(px(LOG_ROW_HEIGHT))
         .flex_shrink_0()
         .px(Space::Lg.px())
         .flex()
@@ -2198,6 +2369,103 @@ mod tests {
         assert_eq!(
             rows,
             vec![super::LogRowRef::LiveUi(1), super::LogRowRef::LiveKernel(1),]
+        );
+    }
+
+    #[gpui::test]
+    fn logs_scroll_anchors_viewport_when_new_entries_arrive_while_scrolled_down(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, point, px};
+        use manis_core::PrimaryWorkspace;
+
+        cx.update(crate::init);
+        let mut app = None;
+        let (_, window_cx) = cx.add_window_view(|window, cx| {
+            let entity = cx.new(|_| {
+                let mut app =
+                    crate::app::ManisApp::with_fixture_controller("http://127.0.0.1:9090");
+                app.primary_workspace = PrimaryWorkspace::Logs;
+                app.logs_state.source_filter = super::LogSourceFilter::Kernel;
+                for seq in 1..=60_u64 {
+                    app.kernel_logs.push_back(KernelLogEntry {
+                        sequence: seq,
+                        level: "info".to_owned(),
+                        payload: format!("log entry {seq}"),
+                        timestamp_ms: u128::from(seq) * 1_000,
+                    });
+                }
+                app
+            });
+            app = Some(entity.clone());
+            crate::root(entity, window, cx)
+        });
+        let app = app.expect("fixture app");
+
+        // Initial render at top: prepending new logs stays pinned at y == 0.
+        window_cx.update(|window, cx| window.draw(cx).clear(cx));
+        window_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.kernel_logs.push_back(KernelLogEntry {
+                    sequence: 61,
+                    level: "info".to_owned(),
+                    payload: "new top log 61".to_owned(),
+                    timestamp_ms: 61_000,
+                });
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let offset_at_top = window_cx.update(|_, cx| {
+            app.read_with(cx, |app, _| {
+                app.logs_state
+                    .scroll_handle
+                    .0
+                    .borrow()
+                    .base_handle
+                    .offset()
+                    .y
+            })
+        });
+        assert_eq!(offset_at_top, px(0.0));
+
+        // Scroll down 200px into older logs, then prepend 3 newer entries.
+        window_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let base = app.logs_state.scroll_handle.0.borrow().base_handle.clone();
+                base.set_offset(point(px(0.0), px(-200.0)));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        window_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                for seq in 62..=64_u64 {
+                    app.kernel_logs.push_back(KernelLogEntry {
+                        sequence: seq,
+                        level: "info".to_owned(),
+                        payload: format!("new log {seq}"),
+                        timestamp_ms: u128::from(seq) * 1_000,
+                    });
+                }
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let anchored_y = window_cx.update(|_, cx| {
+            app.read_with(cx, |app, _| {
+                app.logs_state
+                    .scroll_handle
+                    .0
+                    .borrow()
+                    .base_handle
+                    .offset()
+                    .y
+            })
+        });
+        assert!(
+            (f32::from(anchored_y) - (-200.0 - 3.0 * super::LOG_ROW_HEIGHT)).abs() < 1.0,
+            "expected scroll offset to shift by 3 rows (-314px), got {anchored_y:?}"
         );
     }
 }

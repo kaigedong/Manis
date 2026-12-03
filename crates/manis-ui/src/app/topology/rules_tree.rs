@@ -223,24 +223,36 @@ impl ManisApp {
 
         if data.entries.is_empty() {
             return div()
-                .id("rules-tree-empty")
+                .id("rules-tree-empty-shell")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .px(if compact { Space::Md.px() } else { Space::Xl.px() })
-                .py(Space::Lg.px())
                 .flex()
                 .flex_col()
-                .gap(Space::Md.px())
-                .child(inspector)
-                .child(empty_state(
-                    language.localized(copy::configuration::NO_ROUTING_RULES_YET),
-                    language.localized(
-                        copy::configuration::ADD_RULES_TO_SEND_MATCHING_CONNECTIONS_THROUGH_A_POLICY_GROUP,
-                    ),
-                    None,
-                    theme,
-                ));
+                .child(
+                    crate::smooth_scroll::smooth_vertical_scroll(
+                        "rules-tree-empty-viewport",
+                        div()
+                            .id("rules-tree-empty")
+                            .size_full()
+                            .px(if compact { Space::Md.px() } else { Space::Xl.px() })
+                            .py(Space::Lg.px())
+                            .flex()
+                            .flex_col()
+                            .gap(Space::Md.px())
+                            .child(inspector)
+                            .child(empty_state(
+                                language.localized(copy::configuration::NO_ROUTING_RULES_YET),
+                                language.localized(
+                                    copy::configuration::ADD_RULES_TO_SEND_MATCHING_CONNECTIONS_THROUGH_A_POLICY_GROUP,
+                                ),
+                                None,
+                                theme,
+                            )),
+                    )
+                    .flex_1()
+                    .min_h_0()
+                    .w_full(),
+                );
         }
 
         let global_label = language.localized(copy::configuration::GLOBAL_EXIT);

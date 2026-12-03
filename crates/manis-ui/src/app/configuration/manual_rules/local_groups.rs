@@ -4,9 +4,9 @@ use gpui_component::{WindowExt as _, checkbox::Checkbox};
 use super::{
     ActionRole, AnyElement, Button, Context, ControlSize, Dialog, Disableable, FluentBuilder,
     Focusable, InteractiveElement, IntoElement, Language, LocalRuleGroupEditorState, LogLevel,
-    ManisApp, Message, ParentElement, Space, StatefulInteractiveElement, Styled,
-    SubscriptionTextInput, TextInputSpec, TextRole, Theme, Window, copy, dialog_footer_surface,
-    dialog_header_surface, div, field_label, px, record_event, style_action_button, surface_dialog,
+    ManisApp, Message, ParentElement, Space, Styled, SubscriptionTextInput, TextInputSpec,
+    TextRole, Theme, Window, copy, dialog_footer_surface, dialog_header_surface, div, field_label,
+    px, record_event, style_action_button, surface_dialog,
 };
 
 /// The local rule group editor: a name, one target policy and the group's enabled state.
@@ -452,11 +452,9 @@ impl ManisApp {
             .expect("local rule group name input is initialized before rendering")
             .clone();
         let draft = &self.local_rule_group_draft;
-        div()
+        let body = div()
             .id("local-rule-group-modal-body")
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
+            .size_full()
             .px_5()
             .py_4()
             .child(field_label(
@@ -499,7 +497,11 @@ impl ManisApp {
                         .text_color(theme.status_error)
                         .child(language.localized(error)),
                 )
-            })
+            });
+        crate::smooth_scroll::smooth_vertical_scroll("local-rule-group-modal-body-viewport", body)
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
             .into_any_element()
     }
 

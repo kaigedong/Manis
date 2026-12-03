@@ -1,5 +1,5 @@
 use gpui::{Context, Div, ParentElement, Styled, Window, div, prelude::*, px};
-use gpui_component::{IconName, WindowExt as _, button::Button, scroll::ScrollableElement as _};
+use gpui_component::{IconName, WindowExt as _, button::Button};
 
 use super::ManisApp;
 use crate::{
@@ -59,13 +59,18 @@ impl ManisApp {
                         .child(language.localized(copy::tray::ABOUT_MANIS)),
                 )
                 .child(
-                    div()
-                        .debug_selector(|| "manis-about-content".to_owned())
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scrollbar()
-                        .p(Space::Lg.px())
-                        .child(Self::version_information(language, theme)),
+                    crate::smooth_scroll::smooth_vertical_scroll(
+                        "manis-about-content-viewport",
+                        div()
+                            .id("manis-about-content")
+                            .debug_selector(|| "manis-about-content".to_owned())
+                            .size_full()
+                            .p(Space::Lg.px())
+                            .child(Self::version_information(language, theme)),
+                    )
+                    .flex_1()
+                    .min_h_0()
+                    .w_full(),
                 )
                 .footer(
                     dialog_footer_surface(theme)

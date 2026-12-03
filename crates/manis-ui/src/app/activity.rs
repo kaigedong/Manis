@@ -1,11 +1,17 @@
+use std::cell::RefCell;
 use std::net::IpAddr;
+use std::rc::Rc;
 
-use gpui::{AnyElement, Div, FontWeight, ParentElement, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, Div, FontWeight, ParentElement, Styled, UniformListScrollHandle, div, prelude::*,
+    px,
+};
 use gpui_component::tooltip::Tooltip;
 use manis_core::WindowSizeClass;
 use manis_mihomo::Connection;
 
 use crate::manual_rule::ManualRuleKind;
+use crate::smooth_scroll::smooth_uniform_list_viewport;
 
 mod matching;
 mod search;
@@ -14,6 +20,47 @@ mod traffic;
 use matching::ActivityRuleMatcher;
 use search::{ConnectionSearchText, user_route_stages};
 pub(in crate::app) use traffic::TrafficViewState;
+
+/// Persistent scroll handle and per-snapshot view cache for the Live Activity table.
+#[derive(Default)]
+pub(super) struct ActivityLiveState {
+    scroll_handle: UniformListScrollHandle,
+    cached_view: RefCell<Option<CachedActivityLiveView>>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct ActivityLiveCacheKey {
+    connections_generation: u64,
+    connections_ptr: usize,
+    connections_len: usize,
+    first_conn_len: Option<usize>,
+    last_conn_len: Option<usize>,
+    active_filter: ActivityRouteFilter,
+    normalized_query: String,
+    language: Language,
+    manual_rules_ptr: usize,
+    manual_rules_len: usize,
+    local_groups_ptr: usize,
+    local_groups_len: usize,
+    rule_sources_ptr: usize,
+    rule_sources_len: usize,
+    group_order_len: usize,
+}
+
+type ActivityVisibleIndices = Rc<Vec<(usize, Option<String>)>>;
+
+#[derive(Clone)]
+struct ActivityLiveViewData {
+    route_counts: ActivityRouteCounts,
+    visible_indices: Option<ActivityVisibleIndices>,
+    total_upload: u64,
+    total_download: u64,
+}
+
+struct CachedActivityLiveView {
+    key: ActivityLiveCacheKey,
+    data: ActivityLiveViewData,
+}
 
 /// Top-level sub-view switch inside the Activity workspace (`Live` connections vs `Traffic` stats).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -107,25 +154,43 @@ impl ManisApp {
         }
     }
 
-    fn activity_live_workspace(
+    fn build_activity_live_view(
         &self,
-        theme: Theme,
-        size_class: WindowSizeClass,
-        cx: &mut gpui::Context<Self>,
-    ) -> Div {
-        let compact = size_class == WindowSizeClass::Compact;
-        let query = self
-            .inputs
-            .activity_search
-            .as_ref()
-            .map(|input| input.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
-        let normalized_query = query.to_lowercase();
-        let language = self.language();
-        let route_counts = ActivityRouteCounts::from_connections(&self.active_connections);
-        let active_filter = self.activity_filter;
-        let unfiltered = normalized_query.is_empty() && active_filter == ActivityRouteFilter::All;
+        normalized_query: &str,
+        active_filter: ActivityRouteFilter,
+        language: Language,
+    ) -> ActivityLiveViewData {
+        let cache_key = ActivityLiveCacheKey {
+            connections_generation: self.active_connections_generation,
+            connections_ptr: self.active_connections.as_ptr() as usize,
+            connections_len: self.active_connections.len(),
+            first_conn_len: self
+                .active_connections
+                .first()
+                .and_then(|conn| conn.id.as_ref().map(String::len)),
+            last_conn_len: self
+                .active_connections
+                .last()
+                .and_then(|conn| conn.id.as_ref().map(String::len)),
+            active_filter,
+            normalized_query: normalized_query.to_owned(),
+            language,
+            manual_rules_ptr: self.manual_rules.as_ptr() as usize,
+            manual_rules_len: self.manual_rules.len(),
+            local_groups_ptr: self.local_rule_groups.as_ptr() as usize,
+            local_groups_len: self.local_rule_groups.len(),
+            rule_sources_ptr: self.rule_sources.sources.as_ptr() as usize,
+            rule_sources_len: self.rule_sources.sources.len(),
+            group_order_len: self.rule_sources.group_order.len(),
+        };
+        if let Some(cached) = self.activity_live.cached_view.borrow().as_ref()
+            && cached.key == cache_key
+        {
+            return cached.data.clone();
+        }
 
+        let route_counts = ActivityRouteCounts::from_connections(&self.active_connections);
+        let unfiltered = normalized_query.is_empty() && active_filter == ActivityRouteFilter::All;
         let (visible_indices, total_upload, total_download) = if unfiltered {
             let mut upload = 0_u64;
             let mut download = 0_u64;
@@ -161,17 +226,51 @@ impl ManisApp {
                     .as_ref()
                     .and_then(|matcher| matcher.matching_group(connection));
                 if normalized_query.is_empty()
-                    || ConnectionSearchText::new(connection, rule_group).matches(&normalized_query)
+                    || ConnectionSearchText::new(connection, rule_group).matches(normalized_query)
                 {
                     upload = upload.saturating_add(connection.upload);
                     download = download.saturating_add(connection.download);
                     indices.push((index, rule_group.map(str::to_owned)));
                 }
             }
-            (Some(indices), upload, download)
+            (Some(Rc::new(indices)), upload, download)
         };
+        let data = ActivityLiveViewData {
+            route_counts,
+            visible_indices,
+            total_upload,
+            total_download,
+        };
+        *self.activity_live.cached_view.borrow_mut() = Some(CachedActivityLiveView {
+            key: cache_key,
+            data: data.clone(),
+        });
+        data
+    }
+
+    fn activity_live_workspace(
+        &self,
+        theme: Theme,
+        size_class: WindowSizeClass,
+        cx: &mut gpui::Context<Self>,
+    ) -> Div {
+        let compact = size_class == WindowSizeClass::Compact;
+        let query = self
+            .inputs
+            .activity_search
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        let normalized_query = query.to_lowercase();
+        let language = self.language();
+        let active_filter = self.activity_filter;
+        let unfiltered = normalized_query.is_empty() && active_filter == ActivityRouteFilter::All;
+        let view = self.build_activity_live_view(&normalized_query, active_filter, language);
         let total_count = self.active_connections.len();
-        let visible_count = visible_indices.as_ref().map_or(total_count, Vec::len);
+        let visible_count = view
+            .visible_indices
+            .as_ref()
+            .map_or(total_count, |v| v.len());
         let reconnect: AnyElement = action_button(
             "refresh-activity",
             language.message(Message::RefreshData),
@@ -183,8 +282,8 @@ impl ManisApp {
         )
         .on_click(cx.listener(|this, _, _, cx| this.connect_mihomo(cx)))
         .into_any_element();
-        let rows = Self::activity_rows(
-            visible_indices,
+        let rows = self.activity_rows(
+            view.visible_indices,
             visible_count,
             unfiltered,
             compact,
@@ -202,12 +301,12 @@ impl ManisApp {
             .bg(theme.surface_base)
             .child(self.activity_toolbar(
                 compact,
-                route_counts,
+                view.route_counts,
                 visible_count,
                 total_count,
                 unfiltered,
-                total_download,
-                total_upload,
+                view.total_download,
+                view.total_upload,
                 reconnect,
                 language,
                 theme,
@@ -471,7 +570,8 @@ impl ManisApp {
 
     #[allow(clippy::too_many_arguments)]
     fn activity_rows(
-        visible_indices: Option<Vec<(usize, Option<String>)>>,
+        &self,
+        visible_indices: Option<ActivityVisibleIndices>,
         visible_count: usize,
         no_query: bool,
         compact: bool,
@@ -544,8 +644,14 @@ impl ManisApp {
                 }
                 rows
             }),
+        );
+        let viewport = smooth_uniform_list_viewport(
+            "activity-scroll-viewport",
+            &self.activity_live.scroll_handle,
+            list,
         )
         .flex_1()
+        .min_h_0()
         .w_full();
 
         let card = card_surface(theme)
@@ -557,7 +663,7 @@ impl ManisApp {
             .when(!compact, |card| {
                 card.child(activity_table_header(language, theme))
             })
-            .child(list);
+            .child(viewport);
         div()
             .flex_1()
             .min_h_0()

@@ -406,9 +406,7 @@ impl ManisApp {
         let state = &self.configuration_transfer;
         let mut body = div()
             .id("configuration-transfer-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+            .size_full()
             .p(Space::Lg.px())
             .flex()
             .flex_col()
@@ -475,7 +473,21 @@ impl ManisApp {
                     .child(state.message.clone()),
             );
         }
-        body
+        div()
+            .id("configuration-transfer-body-shell")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                crate::smooth_scroll::smooth_vertical_scroll(
+                    "configuration-transfer-body-viewport",
+                    body,
+                )
+                .flex_1()
+                .min_h_0()
+                .w_full(),
+            )
     }
 
     fn configuration_transfer_footer(

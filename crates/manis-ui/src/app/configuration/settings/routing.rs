@@ -89,20 +89,26 @@ impl ManisApp {
                     )),
             )
             .child(
-                self.rule_group_scroll_target(
-                    div()
-                        .id("routing-rules-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p(if compact {
-                            Space::Md.px()
-                        } else {
-                            Space::Lg.px()
-                        })
-                        .child(self.active_rules_panel(theme, language, compact, cx)),
-                    cx,
-                ),
+                crate::smooth_scroll::smooth_scroll_viewport(
+                    "routing-rules-scroll-viewport",
+                    &self.routing_rules_scroll,
+                    self.rule_group_scroll_target(
+                        div()
+                            .id("routing-rules-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .p(if compact {
+                                Space::Md.px()
+                            } else {
+                                Space::Lg.px()
+                            })
+                            .child(self.active_rules_panel(theme, language, compact, cx)),
+                        cx,
+                    ),
+                )
+                .flex_1()
+                .min_h_0()
+                .w_full(),
             )
     }
 }

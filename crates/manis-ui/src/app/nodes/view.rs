@@ -152,16 +152,22 @@ impl ManisApp {
             .flex_col()
             .bg(theme.surface_base)
             .child(
-                div()
-                    .id("nodes-scroll")
-                    .debug_selector(|| "nodes-scroll".to_owned())
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .child(self.policy_section(theme, compact, cx))
-                    .child(self.node_workspace_body(&groups, loading, unavailable, view, cx)),
+                crate::smooth_scroll::smooth_scroll_viewport(
+                    "nodes-scroll-viewport",
+                    &self.nodes_scroll,
+                    div()
+                        .id("nodes-scroll")
+                        .debug_selector(|| "nodes-scroll".to_owned())
+                        .size_full()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .child(self.policy_section(theme, compact, cx))
+                        .child(self.node_workspace_body(&groups, loading, unavailable, view, cx)),
+                )
+                .flex_1()
+                .min_h_0()
+                .w_full(),
             )
     }
 

@@ -1,9 +1,8 @@
 use super::{
     ActionRole, AnyElement, Button, Context, ControlSize, Dialog, Disableable, Div, FluentBuilder,
     InteractiveElement, Language, ManisApp, ManualRulePopover, Message, ParentElement, Space,
-    Stateful, StatefulInteractiveElement, Styled, TextRole, Theme, Window, copy,
-    dialog_footer_surface, dialog_header_surface, div, field_label, manual_rule_error_label, px,
-    style_action_button, surface_dialog,
+    Stateful, Styled, TextRole, Theme, Window, copy, dialog_footer_surface, dialog_header_surface,
+    div, field_label, manual_rule_error_label, px, style_action_button, surface_dialog,
 };
 
 impl ManisApp {
@@ -127,11 +126,9 @@ impl ManisApp {
         theme: Theme,
         language: Language,
     ) -> Stateful<Div> {
-        div()
+        let body = div()
             .id("manual-rule-modal-body")
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
+            .size_full()
             .px_5()
             .py_4()
             .child(conditions)
@@ -177,7 +174,22 @@ impl ManisApp {
                         .text_color(theme.status_error)
                         .child(manual_rule_error_label(error, language)),
                 )
-            })
+            });
+        div()
+            .id("manual-rule-modal-body-shell")
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .child(
+                crate::smooth_scroll::smooth_vertical_scroll(
+                    "manual-rule-modal-body-viewport",
+                    body,
+                )
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full(),
+            )
     }
 
     pub(in crate::app) fn manual_rule_editor_footer(

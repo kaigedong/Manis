@@ -20,11 +20,9 @@ impl ManisApp {
         let basics = self.policy_editor_basics(draft, language, theme, popover_width, cx);
         let nodes = self.policy_editor_candidates(draft, language, theme, popover_width, cx);
 
-        div()
+        let content = div()
             .id("policy-editor-scroll")
-            .when(!embedded, |form| {
-                form.flex_1().min_h_0().overflow_y_scroll()
-            })
+            .when(!embedded, Styled::size_full)
             .px(if embedded {
                 px(0.0)
             } else if compact {
@@ -51,7 +49,26 @@ impl ManisApp {
                         .mt_6(),
                     )
                     .child(nodes),
-            )
+            );
+        if embedded {
+            content
+        } else {
+            div()
+                .id("policy-editor-scroll-shell")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    crate::smooth_scroll::smooth_vertical_scroll(
+                        "policy-editor-scroll-viewport",
+                        content,
+                    )
+                    .flex_1()
+                    .min_h_0()
+                    .w_full(),
+                )
+        }
     }
 
     pub(in crate::app) fn policy_editor_basics(

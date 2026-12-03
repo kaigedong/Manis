@@ -606,12 +606,16 @@ pub(crate) fn anchored_popover(
         .shadow_md()
         .overflow_hidden()
         .child(
-            gpui::div()
-                .id("component-popover-scroll")
-                .w_full()
-                .max_h(px(max_height))
-                .overflow_y_scroll()
-                .child(content),
+            crate::smooth_scroll::smooth_vertical_scroll(
+                "component-popover-scroll-viewport",
+                gpui::div()
+                    .id("component-popover-scroll")
+                    .w_full()
+                    .max_h(px(max_height))
+                    .child(content),
+            )
+            .w_full()
+            .max_h(px(max_height)),
         )
 }
 
@@ -853,6 +857,7 @@ const NESTED_SCROLL_GESTURE_GAP: Duration = Duration::from_millis(350);
 pub(crate) struct NestedUniformListScroll {
     handle: UniformListScrollHandle,
     gesture: Rc<Cell<NestedScrollGesture>>,
+    smooth: crate::smooth_scroll::SmoothScrollState,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -873,10 +878,10 @@ impl NestedUniformListScroll {
     }
 }
 
-/// Wraps a nested `gpui::UniformList` in a fixed-height viewport with a themed vertical scrollbar
-/// and scroll-event containment that stops propagation while the list can scroll (or during an
-/// active continuous gesture's momentum tail) and cleanly chains to the outer page once a new
-/// scroll starts at the top or bottom boundary.
+/// Wraps a nested `gpui::UniformList` in a fixed-height viewport with a themed vertical scrollbar,
+/// 120Hz smooth mouse-wheel interpolation, and scroll-event containment that stops propagation
+/// while the list can scroll (or during an active continuous gesture's momentum tail) and cleanly
+/// chains to the outer page once a new scroll starts at the top or bottom boundary.
 pub(crate) fn nested_uniform_list_viewport(
     wrapper_id: impl Into<ElementId>,
     scrollbar_id: impl Into<ElementId>,
@@ -886,12 +891,15 @@ pub(crate) fn nested_uniform_list_viewport(
 ) -> Stateful<Div> {
     let base_handle = scroll.base_handle();
     let scrollbar_handle = base_handle.clone();
+    let driver_handle = base_handle.clone();
     let gesture = scroll.gesture.clone();
+    let smooth = scroll.smooth.clone();
+    let driver_smooth = smooth.clone();
     let list = list
         .track_scroll(&scroll.handle)
         .size_full()
         .on_scroll(move |event, window, cx| {
-            handle_nested_vertical_scroll(&base_handle, &gesture, event, window, cx);
+            handle_nested_vertical_scroll(&base_handle, &gesture, &smooth, event, window, cx);
         });
 
     div()
@@ -900,7 +908,12 @@ pub(crate) fn nested_uniform_list_viewport(
         .w_full()
         .h(height)
         .flex_shrink_0()
-        .child(list)
+        .child(crate::smooth_scroll::SmoothScrollDriver::new(
+            driver_handle,
+            driver_smooth,
+            None,
+            list,
+        ))
         .child(
             div().absolute().inset_0().child(
                 Scrollbar::vertical(&scrollbar_handle)
@@ -913,13 +926,15 @@ pub(crate) fn nested_uniform_list_viewport(
 fn handle_nested_vertical_scroll(
     handle: &gpui::ScrollHandle,
     gesture: &Cell<NestedScrollGesture>,
+    smooth: &crate::smooth_scroll::SmoothScrollState,
     event: &gpui::ScrollEvent,
-    window: &Window,
+    window: &mut Window,
     cx: &mut gpui::App,
 ) {
     let max_y = handle.max_offset().y;
     let offset = handle.offset();
     if max_y <= px(0.0) {
+        smooth.cancel();
         gesture.set(NestedScrollGesture::default());
         handle.set_offset(point(offset.x, px(0.0)));
         return;
@@ -927,12 +942,29 @@ fn handle_nested_vertical_scroll(
 
     let delta = event.delta.pixel_delta(window.line_height());
     let applied_dy = if delta.y == px(0.0) { delta.x } else { delta.y };
-
     let now = Instant::now();
+
+    if let gpui::ScrollDelta::Lines(lines) = event.delta {
+        gesture.set(NestedScrollGesture {
+            locked_dir: 0,
+            last_event_at: Some(now),
+        });
+        let lines_y = if lines.y == 0.0 { lines.x } else { lines.y };
+        let reduce_motion = cx.reduce_motion();
+        if let crate::smooth_scroll::WheelOutcome::Consumed { animate } =
+            smooth.apply_wheel_lines(handle, lines_y, applied_dy, reduce_motion)
+        {
+            cx.stop_propagation();
+            if animate {
+                window.refresh();
+            }
+        }
+        return;
+    }
+
+    smooth.cancel();
     let mut state = gesture.get();
-    let precise = event.delta.precise();
-    if !precise
-        || event.touch_phase == TouchPhase::Started
+    if event.touch_phase == TouchPhase::Started
         || state
             .last_event_at
             .is_some_and(|prev| now.duration_since(prev) > NESTED_SCROLL_GESTURE_GAP)
@@ -965,13 +997,11 @@ fn handle_nested_vertical_scroll(
     };
 
     if had_room {
-        if precise {
-            state.locked_dir = dir;
-        }
+        state.locked_dir = dir;
         state.last_event_at = Some(now);
         gesture.set(state);
         cx.stop_propagation();
-    } else if precise && state.locked_dir == dir {
+    } else if state.locked_dir == dir {
         // Keep absorbing the momentum tail of a continuous gesture that began scrolling this list
         // so hitting the top or bottom edge does not abruptly yank the outer page away.
         state.last_event_at = Some(now);
@@ -1583,13 +1613,19 @@ mod tests {
         assert!(inner_scroll.base_handle().offset().y < px(0.0));
         assert_eq!(outer_scroll.offset().y, outer_scrolled_y);
 
-        // Mouse wheel up scrolls inner list back to top while outer page stays put.
+        // Mouse wheel up smoothly glides inner list back to top while outer page stays put.
         cx.simulate_event(gpui::ScrollEvent {
             position: inside_list,
             delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 10.0)),
             ..Default::default()
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for _ in 0..80 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            if !inner_scroll.smooth.is_active() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
         assert_eq!(inner_scroll.base_handle().offset().y, px(0.0));
         assert_eq!(outer_scroll.offset().y, outer_scrolled_y);
 

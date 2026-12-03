@@ -198,6 +198,7 @@ impl ManisApp {
                 changed = true;
             }
             self.active_connections = connections.connections;
+            self.active_connections_generation = self.active_connections_generation.wrapping_add(1);
             if let ControllerState::Connected {
                 active_connections,
                 download_total,

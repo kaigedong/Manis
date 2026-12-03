@@ -91,6 +91,7 @@ pub(in crate::app) struct TopologyState {
     pub(in crate::app) rules_manual_group_expanded: bool,
     pub(in crate::app) nodes_policy_col_scrolls: RefCell<Vec<gpui::ScrollHandle>>,
     pub(in crate::app) nodes_leaf_col_scroll: gpui::ScrollHandle,
+    pub(in crate::app) nodes_leaf_uniform_scroll: gpui::UniformListScrollHandle,
     pub(in crate::app) nodes_horizontal_scroll: gpui::ScrollHandle,
     pub(in crate::app) rules_col_scrolls: [gpui::ScrollHandle; 3],
     nodes_layout: RefCell<LayoutRegistry>,
@@ -664,6 +665,7 @@ pub(super) fn scrollable_tree_column(
     card_horizontal_padding: bool,
     theme: Theme,
 ) -> Div {
+    let scroll_id: ElementId = scroll_id.into();
     let left_pad = px(TREE_COL_LEFT_PAD);
     let right_pad = px(TREE_COL_RIGHT_PAD);
     div()
@@ -694,31 +696,36 @@ pub(super) fn scrollable_tree_column(
                 .w_full()
                 .child(column_viewport_tracker(registry, column_key))
                 .child(
-                    div()
-                        .id(scroll_id)
-                        .debug_selector(move || debug_selector)
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(scroll_handle)
-                        .child(
-                            div()
-                                .w_full()
-                                .pl(if card_horizontal_padding {
-                                    left_pad
-                                } else {
-                                    px(0.0)
-                                })
-                                .pr(if card_horizontal_padding {
-                                    right_pad
-                                } else {
-                                    px(0.0)
-                                })
-                                .py(px(6.0))
-                                .flex()
-                                .flex_col()
-                                .gap(card_gap)
-                                .children(cards),
-                        ),
+                    crate::smooth_scroll::smooth_scroll_viewport(
+                        (scroll_id.clone(), "viewport"),
+                        scroll_handle,
+                        div()
+                            .id(scroll_id)
+                            .debug_selector(move || debug_selector)
+                            .size_full()
+                            .overflow_y_scroll()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .pl(if card_horizontal_padding {
+                                        left_pad
+                                    } else {
+                                        px(0.0)
+                                    })
+                                    .pr(if card_horizontal_padding {
+                                        right_pad
+                                    } else {
+                                        px(0.0)
+                                    })
+                                    .py(px(6.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(card_gap)
+                                    .children(cards),
+                            ),
+                    )
+                    .bounce(false)
+                    .size_full(),
                 ),
         )
 }

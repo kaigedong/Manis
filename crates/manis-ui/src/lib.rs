@@ -29,6 +29,7 @@ mod memory;
 mod mihomo;
 mod rule_source;
 mod single_instance;
+mod smooth_scroll;
 mod subscription;
 mod subscription_input;
 mod system_proxy;

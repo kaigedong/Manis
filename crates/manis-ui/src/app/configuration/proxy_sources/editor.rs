@@ -5,10 +5,9 @@ use super::{
     Entity, FluentBuilder, Focusable, InteractiveElement, IntoElement, Language, ManisApp, Message,
     ParentElement, ProxySourceEditorActivity, ProxySourceEditorInputs, ProxySourceEditorKind,
     ProxySourceEditorTarget, ProxySourceEditorView, Radius, RemoteSourceRefreshInterval,
-    Selectable, Stateful, StatefulInteractiveElement, Styled, SubscriptionFeedback,
-    SubscriptionTextInput, TextRole, Theme, Window, action_button, copy, dialog_footer_surface,
-    dialog_header_surface, div, field_label, footer_feedback, px, refresh_interval_label,
-    style_action_button, surface_dialog,
+    Selectable, Stateful, Styled, SubscriptionFeedback, SubscriptionTextInput, TextRole, Theme,
+    Window, action_button, copy, dialog_footer_surface, dialog_header_surface, div, field_label,
+    footer_feedback, px, refresh_interval_label, style_action_button, surface_dialog,
 };
 
 impl ManisApp {
@@ -303,11 +302,9 @@ impl ManisApp {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        div()
+        let body = div()
             .id("proxy-source-modal-body")
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
+            .size_full()
             .px_5()
             .py_4()
             .when(!view.editing, |body| {
@@ -362,7 +359,22 @@ impl ManisApp {
                         .text_color(theme.status_error)
                         .child(error),
                 )
-            })
+            });
+        div()
+            .id("proxy-source-modal-body-shell")
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .child(
+                crate::smooth_scroll::smooth_vertical_scroll(
+                    "proxy-source-modal-body-viewport",
+                    body,
+                )
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full(),
+            )
     }
 
     fn proxy_source_kind_picker(

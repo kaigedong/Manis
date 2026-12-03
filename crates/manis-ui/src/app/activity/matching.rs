@@ -124,6 +124,19 @@ fn normalized_rule_kind(value: &str) -> String {
         .collect()
 }
 
+fn normalized_rule_kind_eq(normalized_kind: &str, raw_label: &str) -> bool {
+    let mut expected = normalized_kind.bytes();
+    for byte in raw_label.bytes() {
+        if !byte.is_ascii_alphanumeric() {
+            continue;
+        }
+        if expected.next() != Some(byte.to_ascii_lowercase()) {
+            return false;
+        }
+    }
+    expected.next().is_none()
+}
+
 fn manual_rule_matches_parts(
     rule: &ManualRule,
     normalized_kind: Option<&str>,
@@ -138,8 +151,8 @@ fn manual_rule_matches_parts(
     let [condition] = rule.conditions() else {
         return false;
     };
-    kind == normalized_rule_kind(condition.kind().display_label())
-        && payload == Some(condition.parameter())
+    payload == Some(condition.parameter())
+        && normalized_rule_kind_eq(kind, condition.kind().display_label())
 }
 
 #[cfg(test)]

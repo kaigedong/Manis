@@ -579,13 +579,11 @@ impl ManisApp {
             self.app_update_panel(theme, compact, cx).into_any_element(),
         ];
         let navigation = self.configuration_navigation(theme, compact, cx);
-        let content = div()
+        let scroll_entity = cx.entity().downgrade();
+        let content_scroll = div()
             .id("configuration-detail-scroll")
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
+            .size_full()
             .overflow_y_scroll()
-            .track_scroll(&self.configuration_scroll)
             .px(if compact { px(12.0) } else { px(32.0) })
             .pb(px(64.0))
             .children(ConfigurationSection::ALL.into_iter().zip(sections).map(
@@ -605,6 +603,24 @@ impl ManisApp {
                     this.sync_configuration_directory(cx);
                 });
             }));
+        let content = crate::smooth_scroll::smooth_scroll_viewport(
+            "configuration-detail-scroll-viewport",
+            &self.configuration_scroll,
+            content_scroll,
+        )
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .on_animate(move |window, cx| {
+            let scroll_entity = scroll_entity.clone();
+            window.defer(cx, move |_, cx| {
+                if let Some(entity) = scroll_entity.upgrade() {
+                    entity.update(cx, |this, cx| {
+                        this.sync_configuration_directory(cx);
+                    });
+                }
+            });
+        });
         // The command bar already names this page, so the workspace opens straight on the
         // directory card and the section document.
         div()

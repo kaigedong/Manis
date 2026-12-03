@@ -18,6 +18,7 @@ const LOG_FILE: &str = "manis-events.log";
 const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DETAIL_CHARS: usize = 800;
 static NEXT_LOG_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static UI_LOG_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_OPERATION_ID: AtomicU64 = AtomicU64::new(1);
 static DIAGNOSTICS: OnceLock<Arc<Mutex<Diagnostics>>> = OnceLock::new();
 static EVENT_DISPATCH: OnceLock<tracing::Dispatch> = OnceLock::new();
@@ -289,12 +290,26 @@ impl Visit for EventFields {
     }
 }
 
+pub(crate) fn ui_log_generation() -> u64 {
+    UI_LOG_GENERATION.load(Ordering::Relaxed)
+}
+
 pub(crate) fn ui_log_count() -> usize {
     diagnostics_state()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .logs
         .len()
+}
+
+pub(crate) fn ui_log_count_since(cleared_seq: u64) -> usize {
+    diagnostics_state()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .logs
+        .iter()
+        .filter(|entry| entry.sequence > cleared_seq)
+        .count()
 }
 
 pub(crate) fn recent_ui_logs() -> Vec<UiLogEntry> {
@@ -312,6 +327,7 @@ fn push_bounded(logs: &mut VecDeque<UiLogEntry>, entry: UiLogEntry) {
         logs.pop_front();
     }
     logs.push_back(entry);
+    UI_LOG_GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
 fn append_line(path: &Path, entry: &UiLogEntry) -> std::io::Result<()> {
