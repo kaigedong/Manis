@@ -6,7 +6,7 @@ use super::{
     validate_subscription_source_name,
 };
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 pub(crate) fn save_single_node_source_in(
     directory: &Path,
     input: &str,

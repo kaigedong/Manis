@@ -58,6 +58,7 @@ pub(crate) const COULD_NOT_RESTORE_WINDOWS_SYSTEM_PROXY_SETTINGS: LocalizedText 
         "Could not restore Windows system proxy settings",
         "无法恢复 Windows 系统代理设置",
     );
+#[cfg_attr(all(windows, test), allow(dead_code))]
 pub(crate) const COULD_NOT_SAFELY_READ_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT: LocalizedText =
     LocalizedText::new(
         "Could not safely read Manis system proxy recovery snapshot",

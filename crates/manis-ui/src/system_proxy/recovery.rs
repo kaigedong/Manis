@@ -19,6 +19,7 @@ pub(super) const LEGACY_RELAY_RECOVERY_VERSION: &str = "relay-system-proxy-v1";
 const TUN_DNS_RECOVERY_FILE: &str = "tun-dns.recovery";
 #[cfg_attr(windows, allow(dead_code))]
 pub(super) const TUN_DNS_RECOVERY_VERSION: &str = "manis-tun-dns-v1";
+#[cfg_attr(all(windows, test), allow(dead_code))]
 const MAX_RECOVERY_BYTES: u64 = 1024 * 1024;
 
 pub(super) fn recovery_version_supported(version: &str) -> bool {
@@ -85,6 +86,7 @@ pub(super) fn read_recovery_snapshot(
     read_recovery_snapshot_at(&path, language)
 }
 
+#[cfg_attr(all(windows, test), allow(dead_code))]
 pub(super) fn read_recovery_snapshot_at(
     path: &Path,
     language: Language,
@@ -115,6 +117,7 @@ pub(super) fn read_recovery_snapshot_at(
     Ok(Some(contents))
 }
 
+#[cfg_attr(all(windows, test), allow(dead_code))]
 fn recovery_read_error(language: Language) -> SystemProxyError {
     SystemProxyError::CommandFailed(
         language
@@ -201,6 +204,7 @@ pub(super) fn encode_string(value: &str) -> String {
     hex::encode(value.as_bytes())
 }
 
+#[cfg_attr(all(windows, test), allow(dead_code))]
 pub(super) fn decode_string(value: &str) -> Option<String> {
     let bytes = hex::decode(value).ok()?;
     String::from_utf8(bytes).ok()

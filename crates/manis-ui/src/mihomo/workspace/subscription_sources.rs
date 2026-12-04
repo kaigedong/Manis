@@ -11,7 +11,7 @@ pub(crate) fn imported_subscription_store_dir() -> Result<PathBuf, SubscriptionS
     brand::config_dir().ok_or(SubscriptionStoreError::DataDirectoryUnavailable)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 pub(crate) fn save_subscription_source_in(
     directory: &Path,
     input: &str,
@@ -134,7 +134,7 @@ pub(crate) fn update_subscription_source_enabled_in(
     upsert_subscription_record(directory, record)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 pub(crate) fn update_subscription_source_refresh_interval_in(
     directory: &Path,
     id: &str,

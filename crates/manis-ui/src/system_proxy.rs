@@ -7,19 +7,23 @@ mod session;
 
 pub(crate) use session::{SystemProxySession, TunDnsSession};
 
+#[cfg(test)]
+use recovery::LEGACY_RELAY_RECOVERY_VERSION;
+#[cfg(any(not(windows), not(test)))]
+use recovery::decode_string;
 #[cfg(any(
     all(target_os = "linux", not(test)),
     all(target_os = "windows", not(test)),
     all(target_os = "macos", not(test)),
 ))]
 use recovery::read_recovery_snapshot;
+#[cfg(all(test, unix))]
+use recovery::read_recovery_snapshot_at;
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
 use recovery::read_tun_dns_recovery_snapshot;
-#[cfg(test)]
-use recovery::{LEGACY_RELAY_RECOVERY_VERSION, read_recovery_snapshot_at};
 use recovery::{
-    RECOVERY_VERSION, decode_string, delete_recovery_snapshot, encode_string,
-    recovery_version_supported, rollback_failed_message, write_recovery_snapshot,
+    RECOVERY_VERSION, delete_recovery_snapshot, encode_string, recovery_version_supported,
+    rollback_failed_message, write_recovery_snapshot,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use recovery::{
@@ -77,7 +81,9 @@ mod windows;
 mod tests {
     use crate::localization::Language;
 
-    use super::{ProxyPorts, SystemProxyError, read_recovery_snapshot_at};
+    #[cfg(unix)]
+    use super::read_recovery_snapshot_at;
+    use super::{ProxyPorts, SystemProxyError};
 
     #[test]
     fn legacy_relay_recovery_version_remains_readable() {

@@ -297,7 +297,7 @@ impl ManisApp {
         );
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     pub(in crate::app) fn reorder_routing_rule_group(
         &mut self,
         group_id: &str,

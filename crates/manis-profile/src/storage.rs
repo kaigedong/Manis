@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, Write as _},
     path::{Component, Path, PathBuf},
 };
@@ -174,7 +174,7 @@ fn harden_file(path: &Path) -> Result<(), WriteError> {
 
 #[cfg(unix)]
 fn sync_runtime_dir(path: &Path) -> Result<(), WriteError> {
-    File::open(path)
+    fs::File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(WriteError::Io)
 }

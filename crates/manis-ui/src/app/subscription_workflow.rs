@@ -17,6 +17,6 @@ pub(in crate::app) use model::{
     SubscriptionFeedback, SubscriptionImportRequest, SubscriptionImportResult,
     SubscriptionRefreshResult, managed_subscription_provider_index,
 };
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 pub(in crate::app) use scheduler::next_due_remote_source;
 pub(in crate::app) use scheduler::{DueRemoteSource, SourceRefreshSchedulerState, source_kind};

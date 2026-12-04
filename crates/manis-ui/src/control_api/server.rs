@@ -1,4 +1,5 @@
 #[derive(Debug, thiserror::Error)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum TransportError {
     #[error("Manis daemon is not running: {0}")]
     DaemonNotRunning(String),

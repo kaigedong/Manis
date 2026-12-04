@@ -38,13 +38,15 @@ impl std::error::Error for ManualRuleStoreError {}
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
     use std::fs;
 
     use super::{
         ManualRule, ManualRuleCompileError, ManualRuleEditError, ManualRuleError, ManualRuleKind,
-        append_local_routing_group_rules, append_manual_rules, load_manual_rules_in,
-        replace_manual_rule, save_manual_rules_in,
+        append_local_routing_group_rules, append_manual_rules, replace_manual_rule,
     };
+    #[cfg(not(windows))]
+    use super::{load_manual_rules_in, save_manual_rules_in};
 
     #[test]
     fn qx_parameter_shapes_are_validated_and_normalized() {

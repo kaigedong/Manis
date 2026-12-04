@@ -140,7 +140,7 @@ pub(crate) fn load_custom_proxy_dns_entries_in(
     Ok(entries)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 pub(crate) fn save_custom_proxy_dns_servers_in(
     directory: &Path,
     servers: &[ProxyDnsServer],

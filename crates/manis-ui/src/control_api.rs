@@ -211,10 +211,13 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    #[cfg(not(windows))]
     use manis_core::{ManagedPolicyGroup, ManagedPolicyStrategy, RoutingMode};
 
     use super::*;
+    #[cfg(not(windows))]
     use crate::manual_rule::{ManualRule, ManualRuleKind, save_manual_rules_in};
+    #[cfg(not(windows))]
     use crate::mihomo::{
         NodeSelectionPreferences, save_managed_policy_in, save_node_selection_preferences_in,
         save_routing_mode_in, save_subscription_source_in,

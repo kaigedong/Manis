@@ -9,7 +9,7 @@ use super::{
     STORED_SUBSCRIPTION_PREFIX, SecretUrl, SingleNodeSource, SystemTime, UNIX_EPOCH, brand, fmt,
     has_only_clean_components,
 };
-#[cfg(any(windows, test))]
+#[cfg(all(test, not(windows)))]
 mod imported_subscription;
 mod local_routing_groups;
 mod qx_rule_sources;
@@ -30,7 +30,7 @@ pub(crate) use qx_rule_sources::{
     update_qx_rule_source_refresh_interval_in, update_qx_rule_source_target_in,
     write_qx_rule_cache,
 };
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 pub(crate) use single_node_sources::save_single_node_source_in;
 pub(crate) use single_node_sources::{
     load_single_node_sources_in, remove_single_node_source_in,
@@ -46,14 +46,14 @@ pub(crate) use subscription_sources::{
 pub(super) use subscription_sources::{
     normalize_qx_rule_source_name, validate_subscription_source_name,
 };
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 pub(crate) use subscription_sources::{
     save_subscription_source_in, update_subscription_source_refresh_interval_in,
 };
 pub(crate) use tailscale::{
     StoredTailscaleConfig, load_tailscale_config_in, save_tailscale_config_in,
 };
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 pub(crate) use workspace_preferences::save_custom_proxy_dns_servers_in;
 pub(crate) use workspace_preferences::{
     StoredProxyDnsEntry, load_collapsed_groups_in, load_custom_proxy_dns_entries_in,
@@ -61,11 +61,9 @@ pub(crate) use workspace_preferences::{
     save_custom_proxy_dns_entries_in, save_routing_mode_in,
 };
 
-#[cfg(any(windows, test))]
-pub(crate) use imported_subscription::load_imported_subscription_in;
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 pub(crate) use imported_subscription::{
-    remove_imported_subscription_in, save_imported_subscription_in,
+    load_imported_subscription_in, remove_imported_subscription_in, save_imported_subscription_in,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

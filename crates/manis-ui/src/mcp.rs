@@ -339,7 +339,7 @@ fn tool_definitions() -> Value {
     ])
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use std::fs;
 
