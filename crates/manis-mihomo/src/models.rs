@@ -51,7 +51,7 @@ pub struct RuntimeConfig {
     pub mixed_port: Option<u16>,
     #[serde(default, deserialize_with = "deserialize_routing_mode")]
     pub mode: RoutingMode,
-    #[serde(default, deserialize_with = "deserialize_nullable_tun")]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tun: RuntimeTunConfig,
 }
 
@@ -74,13 +74,12 @@ where
     })
 }
 
-fn deserialize_nullable_tun<'de, Deserializer>(
-    deserializer: Deserializer,
-) -> Result<RuntimeTunConfig, Deserializer::Error>
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
-    Deserializer: serde::Deserializer<'de>,
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
 {
-    Ok(Option::<RuntimeTunConfig>::deserialize(deserializer)?.unwrap_or_default())
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl MihomoSnapshot {
@@ -250,15 +249,8 @@ pub struct ConnectionsState {
     pub download_total: u64,
     #[serde(rename = "uploadTotal", default)]
     pub upload_total: u64,
-    #[serde(default, deserialize_with = "deserialize_connections")]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub connections: Vec<Connection>,
-}
-
-fn deserialize_connections<'de, D>(deserializer: D) -> Result<Vec<Connection>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Option::<Vec<Connection>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -289,7 +281,7 @@ pub struct Connection {
     pub download: u64,
     #[serde(default)]
     pub start: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_string_vec")]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub chains: Vec<String>,
     #[serde(
         rename = "providerChains",
@@ -397,10 +389,13 @@ pub(crate) struct ProxiesResponse {
 
 impl ProxiesResponse {
     pub(crate) fn into_proxies(self) -> Vec<Proxy> {
-        self.proxies
+        let mut proxies: Vec<_> = self
+            .proxies
             .into_iter()
             .map(|(map_name, proxy)| proxy.into_proxy(map_name))
-            .collect()
+            .collect();
+        proxies.sort_by(|left, right| left.name.cmp(&right.name));
+        proxies
     }
 }
 
@@ -457,11 +452,11 @@ struct RawProxy {
     proxy_type: String,
     #[serde(rename = "now", default)]
     current: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_string_vec")]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     all: Vec<String>,
     #[serde(default)]
     alive: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_history_vec")]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     history: Vec<DelayHistory>,
     #[serde(
         rename = "providerName",
@@ -526,26 +521,6 @@ impl DnsQueryResponse {
 pub(crate) struct RulesResponse {
     #[serde(default)]
     pub(crate) rules: Vec<Rule>,
-}
-
-fn deserialize_string_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    match Option::<Vec<String>>::deserialize(deserializer)? {
-        Some(values) => Ok(values),
-        None => Ok(Vec::new()),
-    }
-}
-
-fn deserialize_history_vec<'de, D>(deserializer: D) -> Result<Vec<DelayHistory>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    match Option::<Vec<DelayHistory>>::deserialize(deserializer)? {
-        Some(values) => Ok(values),
-        None => Ok(Vec::new()),
-    }
 }
 
 fn deserialize_provider_chains<'de, D>(deserializer: D) -> Result<Vec<Vec<String>>, D::Error>

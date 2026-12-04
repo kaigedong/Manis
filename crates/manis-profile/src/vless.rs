@@ -1,9 +1,9 @@
 use std::fmt;
 
 use crate::{
-    MAX_SECRET_URL_BYTES, Name, ProfileError, TailscaleProxy, decode_query_value, is_plain_value,
-    is_uuid, is_vless_host, optional_vless_value, parse_vless_query, parse_vless_security,
-    parse_vless_server, parse_vless_transport, require_vless_encryption,
+    MAX_SECRET_URL_BYTES, Name, ProfileError, TailscaleProxy, decode_percent_strict,
+    is_plain_value, is_uuid, is_vless_host, optional_vless_value, parse_vless_query,
+    parse_vless_security, parse_vless_server, parse_vless_transport, require_vless_encryption,
 };
 
 pub(crate) const MAX_VLESS_FIELD_BYTES: usize = 1024;
@@ -135,7 +135,7 @@ impl VlessProxy {
         require_vless_encryption(fields.get("encryption").map(String::as_str))?;
 
         let name = match fragment {
-            Some(value) => decode_query_value(value)
+            Some(value) => decode_percent_strict(value)
                 .ok_or(ProfileError::InvalidVless)?
                 .trim()
                 .to_owned(),
@@ -186,6 +186,37 @@ impl VlessProxy {
     #[must_use]
     pub fn name(&self) -> &Name {
         &self.name
+    }
+
+    #[must_use]
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    #[must_use]
+    pub const fn port(&self) -> u16 {
+        self.port
+    }
+
+    #[must_use]
+    pub const fn security_label(&self) -> &'static str {
+        match self.security {
+            VlessSecurity::None => "none",
+            VlessSecurity::Tls => "tls",
+            VlessSecurity::Reality => "reality",
+        }
+    }
+
+    #[must_use]
+    pub const fn transport_label(&self) -> &'static str {
+        match self.transport {
+            VlessTransport::Tcp => "tcp",
+            VlessTransport::Ws { .. } => "ws",
+            VlessTransport::Http { .. } => "http",
+            VlessTransport::H2 { .. } => "h2",
+            VlessTransport::Grpc { .. } => "grpc",
+            VlessTransport::Xhttp { .. } => "xhttp",
+        }
     }
 
     pub(crate) fn validate(&self) -> Result<(), ProfileError> {

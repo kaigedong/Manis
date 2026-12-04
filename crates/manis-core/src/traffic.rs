@@ -29,9 +29,13 @@ const SECS_PER_DAY: u64 = 86_400;
 
 /// Upload/download byte totals and observed connection count for a single aggregation key.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TrafficCounters {
+    #[cfg_attr(feature = "serde", serde(rename = "up"))]
     pub upload: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "down"))]
     pub download: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "conns", default))]
     pub connections: u64,
 }
 
@@ -110,27 +114,129 @@ pub struct TrafficRateSample {
     pub download_bps: u64,
 }
 
+#[cfg(feature = "serde")]
+mod serde_node_app {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::TrafficCounters;
+
+    #[derive(Serialize, Deserialize)]
+    struct NodeAppEntry<'a> {
+        node: &'a str,
+        app: &'a str,
+        up: u64,
+        down: u64,
+        #[serde(default)]
+        conns: u64,
+    }
+
+    #[derive(Deserialize)]
+    struct OwnedNodeAppEntry {
+        node: String,
+        app: String,
+        up: u64,
+        down: u64,
+        #[serde(default)]
+        conns: u64,
+    }
+
+    pub(super) fn serialize<S>(
+        map: &BTreeMap<(String, String), TrafficCounters>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let entries: Vec<NodeAppEntry<'_>> = map
+            .iter()
+            .map(|((node, app), counters)| NodeAppEntry {
+                node,
+                app,
+                up: counters.upload,
+                down: counters.download,
+                conns: counters.connections,
+            })
+            .collect();
+        entries.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D>(
+        deserializer: D,
+    ) -> Result<BTreeMap<(String, String), TrafficCounters>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let entries = Vec::<OwnedNodeAppEntry>::deserialize(deserializer)?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| {
+                (
+                    (entry.node, entry.app),
+                    TrafficCounters {
+                        upload: entry.up,
+                        download: entry.down,
+                        connections: entry.conns,
+                    },
+                )
+            })
+            .collect())
+    }
+}
+
 /// Aggregated traffic metrics for a single UTC hour (`timestamp_secs / 3600`).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HourlyTrafficBucket {
+    #[cfg_attr(feature = "serde", serde(rename = "hour"))]
     pub hour_epoch: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "total_up"))]
     pub total_upload: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "total_down"))]
     pub total_download: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "proxy_up"))]
     pub proxy_upload: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "proxy_down"))]
     pub proxy_download: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "direct_up"))]
     pub direct_upload: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "direct_down"))]
     pub direct_download: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "unattr_up"))]
     pub unattributed_upload: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "unattr_down"))]
     pub unattributed_download: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "conns", default))]
     pub connections: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "rejected", default))]
     pub rejected_connections: u64,
     /// Core 2D cross-table keyed by `(exit_node, app_name)`.
+    #[cfg_attr(feature = "serde", serde(default, with = "serde_node_app"))]
     pub node_app: BTreeMap<(String, String), TrafficCounters>,
+    #[cfg_attr(feature = "serde", serde(rename = "rules", default))]
     pub by_rule: BTreeMap<String, TrafficCounters>,
+    #[cfg_attr(feature = "serde", serde(rename = "domains", default))]
     pub by_domain: BTreeMap<String, TrafficCounters>,
     /// Non-direct (`Proxy` / `Reject`) subset of `by_rule` for direct-hidden views.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "proxy_rules",
+            default,
+            skip_serializing_if = "BTreeMap::is_empty"
+        )
+    )]
     pub proxy_by_rule: BTreeMap<String, TrafficCounters>,
     /// Non-direct (`Proxy` / `Reject`) subset of `by_domain` for direct-hidden views.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "proxy_domains",
+            default,
+            skip_serializing_if = "BTreeMap::is_empty"
+        )
+    )]
     pub proxy_by_domain: BTreeMap<String, TrafficCounters>,
 }
 
@@ -230,21 +336,43 @@ fn prune_domain_map(domains: &mut BTreeMap<String, TrafficCounters>) {
 
 /// Compact daily rollup archived once hourly data ages past [`HOURLY_RETENTION_DAYS`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DailyTrafficSummary {
+    #[cfg_attr(feature = "serde", serde(rename = "day"))]
     pub day_epoch: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "total_up"))]
     pub total_upload: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "total_down"))]
     pub total_download: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "proxy_up"))]
     pub proxy_upload: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "proxy_down"))]
     pub proxy_download: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "direct_up"))]
     pub direct_upload: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "direct_down"))]
     pub direct_download: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "unattr_up"))]
     pub unattributed_upload: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "unattr_down"))]
     pub unattributed_download: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "conns", default))]
     pub connections: u64,
+    #[cfg_attr(feature = "serde", serde(rename = "rejected", default))]
     pub rejected_connections: u64,
+    #[cfg_attr(feature = "serde", serde(default, with = "serde_node_app"))]
     pub node_app: BTreeMap<(String, String), TrafficCounters>,
+    #[cfg_attr(feature = "serde", serde(rename = "rules", default))]
     pub by_rule: BTreeMap<String, TrafficCounters>,
     /// Non-direct (`Proxy` / `Reject`) subset of `by_rule`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "proxy_rules",
+            default,
+            skip_serializing_if = "BTreeMap::is_empty"
+        )
+    )]
     pub proxy_by_rule: BTreeMap<String, TrafficCounters>,
 }
 
@@ -1362,7 +1490,9 @@ fn is_two_part_public_suffix(tail: &[&str]) -> bool {
     )
 }
 
-const fn is_fake_ip(ip: IpAddr) -> bool {
+/// Returns whether an IP address lies in Mihomo's RFC 2544 Fake-IP range (`198.18.0.0/15`).
+#[must_use]
+pub const fn is_fake_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();

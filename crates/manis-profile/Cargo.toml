@@ -11,9 +11,16 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ipnet = "2.12.2"
+manis-core = { path = "../manis-core" }
+percent-encoding = "2.3.2"
 serde = "1.0.229"
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 serde-saphyr = "2.2.0"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+url = "2.5.9"
+uuid = "1.29.3"
 
 [lints]
 workspace = true

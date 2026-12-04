@@ -1,5 +1,7 @@
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use ipnet::IpNet;
+use url::Url;
 
 use crate::{Name, ProfileError, is_plain_value, is_safe_relative_path};
 
@@ -235,43 +237,16 @@ pub fn normalize_tailscale_control_url(
 /// range.
 pub fn normalize_ip_cidr(input: &str) -> Result<String, ProfileError> {
     let trimmed = input.trim();
-    let Some((address, prefix)) = trimmed.split_once('/') else {
-        return Err(ProfileError::InvalidValue("Tailscale subnet CIDR"));
-    };
-    if trimmed.matches('/').count() != 1 || prefix.is_empty() || prefix.starts_with('+') {
+    if trimmed
+        .split_once('/')
+        .is_none_or(|(_, prefix)| prefix.starts_with('+'))
+    {
         return Err(ProfileError::InvalidValue("Tailscale subnet CIDR"));
     }
-    let ip = address
-        .parse::<IpAddr>()
+    let net = trimmed
+        .parse::<IpNet>()
         .map_err(|_| ProfileError::InvalidValue("Tailscale subnet CIDR"))?;
-    let prefix = prefix
-        .parse::<u8>()
-        .map_err(|_| ProfileError::InvalidValue("Tailscale subnet CIDR"))?;
-    let normalized = match ip {
-        IpAddr::V4(v4) => {
-            if prefix > 32 {
-                return Err(ProfileError::InvalidValue("Tailscale subnet CIDR"));
-            }
-            let mask = if prefix == 0 {
-                0_u32
-            } else {
-                !0_u32 << (32 - prefix)
-            };
-            IpAddr::V4(Ipv4Addr::from(u32::from(v4) & mask))
-        }
-        IpAddr::V6(v6) => {
-            if prefix > 128 {
-                return Err(ProfileError::InvalidValue("Tailscale subnet CIDR"));
-            }
-            let mask = if prefix == 0 {
-                0_u128
-            } else {
-                !0_u128 << (128 - prefix)
-            };
-            IpAddr::V6(Ipv6Addr::from(u128::from(v6) & mask))
-        }
-    };
-    Ok(format!("{normalized}/{prefix}"))
+    Ok(net.trunc().to_string())
 }
 
 fn is_valid_tailscale_hostname(value: &str) -> bool {
@@ -299,18 +274,15 @@ fn is_valid_tailscale_control_url(value: &str) -> bool {
     {
         return false;
     }
-    let Some(rest) = value
-        .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"))
-    else {
+    let Ok(parsed) = Url::parse(value) else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or_default();
-    !authority.is_empty()
-        && !authority.starts_with(':')
-        && !authority.contains('@')
-        && !authority.contains('?')
-        && !authority.contains('#')
+    matches!(parsed.scheme(), "https" | "http")
+        && parsed.has_host()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
 }
 
 #[cfg(test)]

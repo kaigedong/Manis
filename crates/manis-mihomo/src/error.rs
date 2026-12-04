@@ -1,69 +1,27 @@
-use std::error::Error;
-use std::fmt;
+use thiserror::Error;
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum MihomoError {
+    #[error("invalid controller config: {0}")]
     InvalidConfig(String),
+    #[error("invalid request path: {0}")]
     InvalidRequestPath(String),
+    #[error("invalid HTTP response: {0}")]
     InvalidResponse(String),
-    BodyTooLarge {
-        limit: usize,
-    },
+    #[error("HTTP response body exceeded {limit} bytes")]
+    BodyTooLarge { limit: usize },
+    #[error("controller returned HTTP {status_code} {reason}")]
     HttpStatus {
         status_code: u16,
         reason: String,
         body_preview: String,
     },
-    Io(std::io::Error),
+    #[error("controller I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("failed to parse Mihomo JSON from {endpoint}: {source}")]
     Json {
         endpoint: String,
+        #[source]
         source: serde_json::Error,
     },
-}
-
-impl fmt::Display for MihomoError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidConfig(message) => {
-                write!(formatter, "invalid controller config: {message}")
-            }
-            Self::InvalidRequestPath(path) => write!(formatter, "invalid request path: {path}"),
-            Self::InvalidResponse(message) => write!(formatter, "invalid HTTP response: {message}"),
-            Self::BodyTooLarge { limit } => {
-                write!(formatter, "HTTP response body exceeded {limit} bytes")
-            }
-            Self::HttpStatus {
-                status_code,
-                reason,
-                body_preview: _,
-            } => write!(formatter, "controller returned HTTP {status_code} {reason}"),
-            Self::Io(source) => write!(formatter, "controller I/O failed: {source}"),
-            Self::Json { endpoint, source } => {
-                write!(
-                    formatter,
-                    "failed to parse Mihomo JSON from {endpoint}: {source}"
-                )
-            }
-        }
-    }
-}
-
-impl Error for MihomoError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Io(source) => Some(source),
-            Self::Json { source, .. } => Some(source),
-            Self::InvalidConfig(_)
-            | Self::InvalidRequestPath(_)
-            | Self::InvalidResponse(_)
-            | Self::BodyTooLarge { .. }
-            | Self::HttpStatus { .. } => None,
-        }
-    }
-}
-
-impl From<std::io::Error> for MihomoError {
-    fn from(source: std::io::Error) -> Self {
-        Self::Io(source)
-    }
 }

@@ -357,47 +357,57 @@ pub(crate) fn is_vless_host(value: &str) -> bool {
 
 pub(crate) fn is_uuid(value: &str) -> bool {
     value.len() == 36
-        && value.bytes().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
+        && value.as_bytes()[8] == b'-'
+        && value.as_bytes()[13] == b'-'
+        && value.as_bytes()[18] == b'-'
+        && value.as_bytes()[23] == b'-'
+        && uuid::Uuid::try_parse(value).is_ok()
+}
+
+fn has_valid_percent_escapes(bytes: &[u8]) -> bool {
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let Some(&high) = bytes.get(index + 1) else {
+                return false;
+            };
+            let Some(&low) = bytes.get(index + 2) else {
+                return false;
+            };
+            if !high.is_ascii_hexdigit() || !low.is_ascii_hexdigit() {
+                return false;
             }
-        })
+            index += 3;
+        } else {
+            index += 1;
+        }
+    }
+    true
+}
+
+/// Strictly percent-decodes a URI component (such as a `#fragment`), preserving literal `+`.
+pub(crate) fn decode_percent_strict(value: &str) -> Option<String> {
+    if !has_valid_percent_escapes(value.as_bytes()) {
+        return None;
+    }
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .ok()
+        .map(std::borrow::Cow::into_owned)
 }
 
 pub(crate) fn decode_query_value(value: &str) -> Option<String> {
-    let input = value.as_bytes();
-    let mut output = Vec::with_capacity(input.len());
-    let mut index = 0;
-    while index < input.len() {
-        match input[index] {
-            b'%' => {
-                let high = hex_value(*input.get(index + 1)?)?;
-                let low = hex_value(*input.get(index + 2)?)?;
-                output.push((high << 4) | low);
-                index += 3;
-            }
-            b'+' => {
-                output.push(b' ');
-                index += 1;
-            }
-            byte => {
-                output.push(byte);
-                index += 1;
-            }
-        }
+    if !has_valid_percent_escapes(value.as_bytes()) {
+        return None;
     }
-    String::from_utf8(output).ok()
-}
-
-fn hex_value(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
+    let replaced: Vec<u8> = value
+        .bytes()
+        .map(|byte| if byte == b'+' { b' ' } else { byte })
+        .collect();
+    percent_encoding::percent_decode(&replaced)
+        .decode_utf8()
+        .ok()
+        .map(std::borrow::Cow::into_owned)
 }
 
 fn is_url_with_scheme(input: &str, scheme: &str) -> bool {
@@ -408,9 +418,10 @@ fn is_url_with_scheme(input: &str, scheme: &str) -> bool {
     {
         return false;
     }
-    let remainder = &input[scheme.len()..];
-    let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
-    !authority.is_empty() && !authority.contains('@') && !authority.starts_with(':')
+    let Ok(parsed) = url::Url::parse(input) else {
+        return false;
+    };
+    parsed.has_host() && parsed.username().is_empty() && parsed.password().is_none()
 }
 
 pub(crate) fn is_plain_value(value: &str, max_bytes: usize) -> bool {

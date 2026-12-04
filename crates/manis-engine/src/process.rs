@@ -1,10 +1,11 @@
 use std::{
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     io,
     process::{Child, Command, ExitStatus, Stdio},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use wait_timeout::ChildExt as _;
 
 use crate::CommandSpec;
 
@@ -146,23 +147,15 @@ pub struct StdProcessSpawner;
 impl ProcessSpawner for StdProcessSpawner {
     fn validate(&mut self, spec: &CommandSpec, timeout: Duration) -> io::Result<ProcessExit> {
         let mut child = resolved_command(spec).spawn()?;
-        let started = Instant::now();
-        loop {
-            if let Some(exit) = child.try_wait()? {
-                return Ok(exit.into());
-            }
-            let elapsed = started.elapsed();
-            if elapsed >= timeout {
-                child.kill()?;
-                child.wait()?;
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "kernel config validation timed out",
-                ));
-            }
-            let remaining = timeout.saturating_sub(elapsed);
-            thread::sleep(Duration::from_millis(10).min(remaining));
+        if let Some(exit) = child.wait_timeout(timeout)? {
+            return Ok(exit.into());
         }
+        child.kill()?;
+        child.wait()?;
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "kernel config validation timed out",
+        ))
     }
 
     fn spawn(&mut self, spec: &CommandSpec) -> io::Result<Box<dyn ManagedChild>> {
@@ -174,12 +167,23 @@ impl ProcessSpawner for StdProcessSpawner {
 
 fn resolved_launch_command(spec: &CommandSpec) -> io::Result<Command> {
     let log_path = spec.current_dir().join(MANAGED_CORE_LOG_FILE);
+    match fs::symlink_metadata(&log_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "managed core log path must be a regular file, not a symlink",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let log = options.open(log_path)?;
     let stdout = log.try_clone()?;

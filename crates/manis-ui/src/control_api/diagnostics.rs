@@ -2,12 +2,10 @@
 //! audit across live connections and recent Mihomo kernel logs.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::net::IpAddr;
 
-use manis_core::{extract_root_domain, normalize_app_name};
-use manis_mihomo::{Connection, DnsQueryResponse};
+use manis_core::{extract_root_domain, is_fake_ip, normalize_app_name};
+use manis_mihomo::{Connection, DnsQueryResponse, parse_mihomo_traffic_log};
 
-use crate::app::logs::parse_mihomo_traffic_log;
 use crate::diagnostics::UiLogEntry;
 use crate::mihomo::KernelLogEntry;
 
@@ -308,16 +306,6 @@ fn normalize_needle(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_ascii_lowercase)
-}
-
-const fn is_fake_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
-        }
-        IpAddr::V6(_) => false,
-    }
 }
 
 struct RouteObservation {

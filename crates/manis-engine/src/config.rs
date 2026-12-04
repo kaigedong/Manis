@@ -73,9 +73,20 @@ impl ControllerEndpoint {
                         "Windows controller pipes are not supported on this platform".to_owned(),
                     ));
                 }
-                if !name.starts_with(r"\\.\pipe\") || name.chars().any(char::is_control) {
+                let Some(pipe_leaf) = name.strip_prefix(r"\\.\pipe\") else {
                     return Err(EngineError::InvalidConfig(
                         "managed controller pipe must use the \\\\.\\pipe\\ namespace".to_owned(),
+                    ));
+                };
+                if pipe_leaf.is_empty()
+                    || pipe_leaf.contains(['\\', '/'])
+                    || pipe_leaf == "."
+                    || pipe_leaf == ".."
+                    || name.chars().any(char::is_control)
+                {
+                    return Err(EngineError::InvalidConfig(
+                        "managed controller pipe must use a single leaf name under \\\\.\\pipe\\"
+                            .to_owned(),
                     ));
                 }
             }

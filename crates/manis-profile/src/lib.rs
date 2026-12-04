@@ -47,9 +47,9 @@ pub use validation::default_proxy_dns_servers;
 pub use vless::{OutboundProxy, VlessProxy};
 
 pub(crate) use parsing::{
-    decode_query_value, is_https_url, is_plain_value, is_subscription_url, is_uuid, is_vless_host,
-    optional_vless_value, parse_vless_query, parse_vless_security, parse_vless_server,
-    parse_vless_transport, require_vless_encryption,
+    decode_percent_strict, decode_query_value, is_https_url, is_plain_value, is_subscription_url,
+    is_uuid, is_vless_host, optional_vless_value, parse_vless_query, parse_vless_security,
+    parse_vless_server, parse_vless_transport, require_vless_encryption,
 };
 pub(crate) use render_support::{policy_name, render_rule};
 pub(crate) use source::MAX_SECRET_URL_BYTES;

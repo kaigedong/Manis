@@ -1,16 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use manis_core::{
-    EmptyPolicyCatalog, PolicyCandidateKind, PolicyCatalog, PolicyGroup, PolicyGroupId,
+    EmptyPolicyCatalog, MANIS_EXIT_IP_PROBE_GROUP_NAME, MANIS_GLOBAL_GROUP_NAME,
+    PolicyCandidateKind, PolicyCatalog, PolicyGroup, PolicyGroupId,
     PolicyGroupKind as CorePolicyGroupKind, PolicyNode, PolicyRule, ProxyId, RoutingRule,
 };
 
 use crate::{GroupKind, MihomoSnapshot, Proxy};
-
-// Keep these wire names aligned with `manis_profile` without creating a reverse dependency from
-// the Mihomo adapter to the profile renderer.
-const MANIS_GLOBAL_GROUP_NAME: &str = "__MANIS_GLOBAL__";
-const MANIS_EXIT_IP_PROBE_GROUP_NAME: &str = "__MANIS_EXIT_IP_PROBE__";
 
 /// Converts one read-only Mihomo snapshot into the UI's owned policy catalog.
 ///
@@ -142,9 +138,16 @@ fn policy_node(
 }
 
 fn rounded_latency(latency: Option<f64>) -> Option<u16> {
-    use num_traits::ToPrimitive as _;
-
-    latency.and_then(|latency| latency.round().clamp(0.0, f64::from(u16::MAX)).to_u16())
+    latency.filter(|value| value.is_finite()).map(|value| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "value is finite and clamped to 0.0..=f64::from(u16::MAX)"
+        )]
+        {
+            value.round().clamp(0.0, f64::from(u16::MAX)) as u16
+        }
+    })
 }
 
 fn policy_group_kind(kind: GroupKind) -> CorePolicyGroupKind {

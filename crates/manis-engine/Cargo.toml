@@ -12,6 +12,11 @@ rust-version.workspace = true
 
 [dependencies]
 manis-core = { path = "../manis-core" }
+thiserror = "2.0.21"
+wait-timeout = "0.2.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
 
 [lints]
 workspace = true

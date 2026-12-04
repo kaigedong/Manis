@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Write as _},
     path::{Component, Path, PathBuf},
 };
@@ -109,20 +109,21 @@ fn write_private_atomic_inner(
     bytes: &[u8],
 ) -> Result<PathBuf, WriteError> {
     let final_path = private_write_path(runtime_dir, file_name)?;
-    let (temp_path, mut temp_file) = create_private_temp(runtime_dir, file_name)?;
-    let write_result = (|| -> Result<(), WriteError> {
-        temp_file.write_all(bytes).map_err(WriteError::Io)?;
-        temp_file.sync_all().map_err(WriteError::Io)?;
-        drop(temp_file);
-        replace_file(&temp_path, &final_path)?;
-        harden_file(&final_path)?;
-        sync_runtime_dir(runtime_dir)?;
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    write_result?;
+    let mut temp_file = tempfile::Builder::new()
+        .prefix(&format!(".{file_name}."))
+        .suffix(".tmp")
+        .tempfile_in(runtime_dir)
+        .map_err(WriteError::Io)?;
+    temp_file
+        .as_file_mut()
+        .write_all(bytes)
+        .map_err(WriteError::Io)?;
+    temp_file.as_file().sync_all().map_err(WriteError::Io)?;
+    temp_file
+        .persist(&final_path)
+        .map_err(|error| WriteError::Io(error.error))?;
+    harden_file(&final_path)?;
+    sync_runtime_dir(runtime_dir)?;
     Ok(final_path)
 }
 
@@ -153,32 +154,6 @@ fn prepare_runtime_dir(path: &Path) -> Result<(), WriteError> {
     Ok(())
 }
 
-fn create_private_temp(runtime_dir: &Path, file_name: &str) -> Result<(PathBuf, File), WriteError> {
-    for sequence in 0..64_u8 {
-        let temp_path = runtime_dir.join(format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            sequence
-        ));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&temp_path) {
-            Ok(file) => return Ok((temp_path, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(WriteError::Io(error)),
-        }
-    }
-    Err(WriteError::Io(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "no private temporary profile name was available",
-    )))
-}
-
 #[cfg_attr(
     not(unix),
     expect(
@@ -195,23 +170,6 @@ fn harden_file(path: &Path) -> Result<(), WriteError> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn replace_file(source: &Path, destination: &Path) -> Result<(), WriteError> {
-    fs::rename(source, destination).map_err(WriteError::Io)
-}
-
-#[cfg(windows)]
-fn replace_file(source: &Path, destination: &Path) -> Result<(), WriteError> {
-    match fs::rename(source, destination) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            fs::remove_file(destination).map_err(WriteError::Io)?;
-            fs::rename(source, destination).map_err(WriteError::Io)
-        }
-        Err(error) => Err(WriteError::Io(error)),
-    }
 }
 
 #[cfg(unix)]

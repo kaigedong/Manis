@@ -347,22 +347,10 @@ fn validate_rule_condition(condition: &RuleCondition) -> Result<(), ProfileError
 }
 
 fn is_ip_cidr(value: &str) -> bool {
-    let Some((address, prefix)) = value.split_once('/') else {
-        return false;
-    };
-    if value.matches('/').count() != 1 {
-        return false;
-    }
-    let Ok(address) = address.parse::<std::net::IpAddr>() else {
-        return false;
-    };
-    let Ok(prefix) = prefix.parse::<u8>() else {
-        return false;
-    };
-    match address {
-        std::net::IpAddr::V4(_) => prefix <= 32,
-        std::net::IpAddr::V6(_) => prefix <= 128,
-    }
+    value
+        .split_once('/')
+        .is_some_and(|(_, prefix)| !prefix.starts_with('+'))
+        && value.parse::<ipnet::IpNet>().is_ok()
 }
 
 pub(crate) fn is_safe_relative_path(value: &str) -> bool {

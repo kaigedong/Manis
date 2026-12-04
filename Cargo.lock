@@ -3980,12 +3980,18 @@ dependencies = [
 [[package]]
 name = "manis-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "manis-engine"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "manis-core",
+ "thiserror 2.0.21",
+ "wait-timeout",
 ]
 
 [[package]]
@@ -3997,19 +4003,28 @@ name = "manis-mihomo"
 version = "0.1.0"
 dependencies = [
  "manis-core",
- "num-traits",
+ "percent-encoding",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "ureq",
+ "url",
 ]
 
 [[package]]
 name = "manis-profile"
 version = "0.1.0"
 dependencies = [
+ "ipnet",
+ "manis-core",
+ "percent-encoding",
  "serde",
  "serde-saphyr 2.2.0",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
+ "uuid",
 ]
 
 [[package]]

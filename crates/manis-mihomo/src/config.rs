@@ -137,31 +137,70 @@ impl ParsedBaseUrl {
             ));
         }
 
-        let Some(authority) = input.strip_prefix("http://") else {
+        let Some(raw_authority) = input.strip_prefix("http://") else {
             return Err(MihomoError::InvalidConfig(
                 "controller URL must start with http://".to_owned(),
             ));
         };
 
-        if authority.is_empty() {
+        if raw_authority.is_empty() {
             return Err(MihomoError::InvalidConfig(
                 "controller URL must include host and port".to_owned(),
             ));
         }
 
-        if authority.contains(['/', '?', '#']) {
+        if raw_authority.contains(['/', '?', '#']) {
             return Err(MihomoError::InvalidConfig(
                 "controller URL must not include path, query, or fragment".to_owned(),
             ));
         }
 
-        if authority.contains('@') {
+        if raw_authority.contains('@') {
             return Err(MihomoError::InvalidConfig(
                 "controller URL must not include userinfo".to_owned(),
             ));
         }
 
-        let (host, port, normalized_authority) = parse_authority(authority)?;
+        let parsed = url::Url::parse(input).map_err(|_| {
+            MihomoError::InvalidConfig(
+                "controller URL must include a valid host and explicit port".to_owned(),
+            )
+        })?;
+        // `url::Url` strips default port 80 from `.port()`, so check the raw authority for an
+        // explicit `:port` suffix before falling back to `port_or_known_default()`.
+        let explicit_port = raw_authority
+            .rsplit_once(':')
+            .and_then(|(head, port_part)| {
+                (!head.is_empty() && (!head.contains(':') || head.ends_with(']')))
+                    .then(|| port_part.parse::<u16>().ok())
+                    .flatten()
+            })
+            .ok_or_else(|| {
+                MihomoError::InvalidConfig(
+                    "controller URL must include an explicit port".to_owned(),
+                )
+            })?;
+        if explicit_port == 0 {
+            return Err(MihomoError::InvalidConfig(
+                "controller port must be greater than zero".to_owned(),
+            ));
+        }
+        let Some(host_parsed) = parsed.host() else {
+            return Err(MihomoError::InvalidConfig(
+                "controller host must not be empty".to_owned(),
+            ));
+        };
+        let (host, normalized_authority) = match host_parsed {
+            url::Host::Ipv6(addr) => {
+                let s = addr.to_string();
+                (s.clone(), format!("[{s}]:{explicit_port}"))
+            }
+            url::Host::Ipv4(addr) => {
+                let s = addr.to_string();
+                (s.clone(), format!("{s}:{explicit_port}"))
+            }
+            url::Host::Domain(domain) => (domain.to_owned(), format!("{domain}:{explicit_port}")),
+        };
         if !is_loopback_host(&host) {
             return Err(MihomoError::InvalidConfig(
                 "plaintext HTTP controllers are restricted to localhost and loopback IP addresses"
@@ -174,7 +213,7 @@ impl ParsedBaseUrl {
             base_url,
             host,
             authority: normalized_authority,
-            port,
+            port: explicit_port,
         })
     }
 }
@@ -184,57 +223,4 @@ fn is_loopback_host(host: &str) -> bool {
         || host
             .parse::<IpAddr>()
             .is_ok_and(|address| address.is_loopback())
-}
-
-fn parse_authority(authority: &str) -> Result<(String, u16, String), MihomoError> {
-    if let Some(rest) = authority.strip_prefix('[') {
-        let Some(end) = rest.find(']') else {
-            return Err(MihomoError::InvalidConfig(
-                "IPv6 controller host must be bracketed".to_owned(),
-            ));
-        };
-        let host = &rest[..end];
-        let port_part = &rest[end + 1..];
-        let Some(port) = port_part.strip_prefix(':') else {
-            return Err(MihomoError::InvalidConfig(
-                "controller URL must include an explicit port".to_owned(),
-            ));
-        };
-        let port = parse_port(port)?;
-        if host.is_empty() {
-            return Err(MihomoError::InvalidConfig(
-                "controller host must not be empty".to_owned(),
-            ));
-        }
-        return Ok((host.to_owned(), port, format!("[{host}]:{port}")));
-    }
-
-    let Some((host, port_part)) = authority.rsplit_once(':') else {
-        return Err(MihomoError::InvalidConfig(
-            "controller URL must include an explicit port".to_owned(),
-        ));
-    };
-
-    if host.is_empty() || host.contains(':') {
-        return Err(MihomoError::InvalidConfig(
-            "controller host must be non-empty; bracket IPv6 addresses".to_owned(),
-        ));
-    }
-
-    let port = parse_port(port_part)?;
-    Ok((host.to_owned(), port, format!("{host}:{port}")))
-}
-
-fn parse_port(port: &str) -> Result<u16, MihomoError> {
-    let port = port.parse::<u16>().map_err(|_error| {
-        MihomoError::InvalidConfig("controller port must be a number from 1 to 65535".to_owned())
-    })?;
-
-    if port == 0 {
-        return Err(MihomoError::InvalidConfig(
-            "controller port must be greater than zero".to_owned(),
-        ));
-    }
-
-    Ok(port)
 }
