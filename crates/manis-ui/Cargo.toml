@@ -71,7 +71,7 @@ ksni = { version = "=0.3.7", default-features = false, features = ["async-io", "
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 # Keep GTK and libxdo out of the lockfile, including their optional Linux dependencies.
-tray-icon = { version = "=0.26.1", default-features = false }
+tray-icon = { version = "=0.27.0", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14" }
