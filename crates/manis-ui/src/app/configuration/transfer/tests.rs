@@ -353,13 +353,17 @@ fn configuration_editor_jsonc_produces_syntax_highlight_colors() {
     use gpui_component::highlighter::{HighlightTheme, SyntaxHighlighter};
 
     let sample = r#"{
-  "format": "manis-config-v1",
+  "format": "manis-config-v2",
   "routing": { "mode": "rule" },
-  "subscription": {
-    "enabled": true,
-    "interval": 600,
-    "proxyDns": ["https://20.247.42.211:36290/dns-query/clash?site=naiu"],
-  },
+  "subscriptions": [
+    {
+      "id": "source-1",
+      "name": "Example",
+      "url": "https://example.test/sub",
+      "enabled": true,
+      "proxyDns": ["https://20.247.42.211:36290/dns-query/clash?site=naiu"],
+    },
+  ],
 }
 "#;
     let mut highlighter = SyntaxHighlighter::new("jsonc");

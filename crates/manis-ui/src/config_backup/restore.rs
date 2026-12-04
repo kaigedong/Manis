@@ -51,7 +51,6 @@ pub(super) fn validate_store(
     mihomo::validate_managed_policy_references(&policies)
         .map_err(|_| BackupError::InvalidConfiguration)?;
     mihomo::load_routing_rule_group_order_in(directory)?;
-    mihomo::load_collapsed_groups_in(directory)?;
     mihomo::load_node_selection_preferences_in(directory)?;
     mihomo::load_routing_mode_in(directory)?;
     mihomo::load_custom_proxy_dns_servers_in(directory)?;
@@ -59,7 +58,7 @@ pub(super) fn validate_store(
     crate::localization::load_language_preference_in(directory)
         .map(|_: LanguagePreference| ())
         .map_err(|_| BackupError::InvalidConfiguration)?;
-    let manual_rules = if doc.manual_rules.is_some() {
+    let manual_rules = if doc.has_manual_rules_configured() {
         crate::manual_rule::load_manual_rules_in(directory)
             .map_err(|_| BackupError::InvalidConfiguration)?
             .len()

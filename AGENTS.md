@@ -24,8 +24,8 @@ Reference docs:
 
 1. **`unsafe_code = "forbid"`** workspace-wide, and **`clippy::pedantic` with `-D warnings`** in CI. Always run `cargo clippy --workspace --all-targets -- -D warnings`.
 2. **Persistence rule — `config.jsonc` vs loose files**:
-   - All user configuration and workspace state (subscriptions, single nodes, policy groups, rule sources, manual rules, local routing groups, node selections, DNS, Tailscale, routing mode, language, startup/UI preferences) MUST be read and written through `crate::config_jsonc` (`config.jsonc`, `manis-config-v2`).
-   - NEVER call `manis_profile::write_private_atomic` directly for configuration entries. Reserve `manis_profile::write_private_atomic` strictly for runtime/cache/generated YAML files (`mihomo/`, `qx-rule-cache/`, `cache/`, backups).
+   - All user configuration (subscriptions, single nodes, policy groups, ordered `rules` pipeline of manual/remote/local groups, `final` fallback, node selections, DNS, Tailscale, routing mode, language, startup preferences) MUST be read and written through `crate::config_jsonc` (`config.jsonc`, `manis-config-v2`).
+   - NEVER call `manis_profile::write_private_atomic` directly for configuration entries. Reserve `manis_profile::write_private_atomic` strictly for runtime/cache/UI-fold-state/generated YAML files (`mihomo/`, `qx-rule-cache/`, `cache/ui-state.json`, `cache/`, backups).
 3. **Authoritative policy selection**:
    - `PolicyGroup.target` on `self.catalog` is the authoritative runtime/synced target for UI rendering (`selected_node_for_policy`). Always keep `self.workspace` in sync via `PolicyWorkspaceState::set_selection_for`, and re-apply `self.managed_policies.node_selections` during refreshed snapshots (`apply_refreshed_policy_snapshot`).
 4. **Security & redaction**:

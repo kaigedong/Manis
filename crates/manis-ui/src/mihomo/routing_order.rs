@@ -1,5 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+use crate::config_jsonc::RuleGroupEntry;
 
 use super::{
     LOCAL_ROUTING_RULE_GROUP_PREFIX, LocalRoutingRuleGroup, MANUAL_ROUTING_RULE_GROUP_ID,
@@ -124,7 +126,40 @@ pub(crate) fn save_routing_rule_group_order_in(
         directory,
         |_| SubscriptionStoreError::StoreUnavailable,
         |doc| {
-            doc.rule_group_order = order_vec;
+            let mut entries_by_id: BTreeMap<String, RuleGroupEntry> = BTreeMap::new();
+            let mut existing_ids = Vec::with_capacity(doc.rules.len());
+            for entry in std::mem::take(&mut doc.rules) {
+                let id = entry.group_id().to_owned();
+                existing_ids.push(id.clone());
+                entries_by_id.insert(id, entry);
+            }
+            if order_vec
+                .iter()
+                .any(|id| id == MANUAL_ROUTING_RULE_GROUP_ID)
+                && !entries_by_id.contains_key(MANUAL_ROUTING_RULE_GROUP_ID)
+            {
+                let items = if doc.final_rule.is_some() {
+                    Vec::new()
+                } else {
+                    crate::manual_rule::default_manual_rule_records()
+                };
+                entries_by_id.insert(
+                    MANUAL_ROUTING_RULE_GROUP_ID.to_owned(),
+                    RuleGroupEntry::Manual { items },
+                );
+            }
+            let mut reordered = Vec::with_capacity(entries_by_id.len());
+            for id in &order_vec {
+                if let Some(entry) = entries_by_id.remove(id) {
+                    reordered.push(entry);
+                }
+            }
+            for id in existing_ids {
+                if let Some(entry) = entries_by_id.remove(&id) {
+                    reordered.push(entry);
+                }
+            }
+            doc.rules = reordered;
             Ok(())
         },
     )
@@ -136,13 +171,14 @@ pub(crate) fn load_routing_rule_group_order_in(
     require_clean_absolute_store(directory)?;
     let doc = crate::config_jsonc::load(directory)
         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-    if doc.rule_group_order.len() > MAX_ROUTING_RULE_GROUPS {
+    if doc.rules.len() > MAX_ROUTING_RULE_GROUPS {
         return Err(SubscriptionStoreError::StoredSourceUnavailable);
     }
     let mut seen = BTreeSet::new();
-    doc.rule_group_order
-        .into_iter()
-        .map(|id| {
+    doc.rules
+        .iter()
+        .map(|entry| {
+            let id = entry.group_id().to_owned();
             if valid_routing_rule_group_id(&id) && seen.insert(id.clone()) {
                 Ok(id)
             } else {
@@ -291,10 +327,21 @@ mod local_group_order_tests {
             fs::set_permissions(&store, fs::Permissions::from_mode(0o700))
                 .expect("make fixture private");
         }
+        let remote = crate::mihomo::save_qx_rule_source_in(
+            &store,
+            "https://rules.example.invalid/b.list",
+            "DIRECT",
+            "DOMAIN-SUFFIX,example.invalid,DIRECT\n",
+        )
+        .expect("save remote")
+        .into_source();
+        let local_group = local("local-rule-1");
+        crate::mihomo::save_local_routing_rule_groups_in(&store, &[local_group])
+            .expect("save local group");
         let order = [
             MANUAL_ROUTING_RULE_GROUP_ID.to_owned(),
             "local-rule-1".to_owned(),
-            "qx-rule-b".to_owned(),
+            remote.id,
         ];
         save_routing_rule_group_order_in(&store, &order).expect("save order");
         assert_eq!(

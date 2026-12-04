@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::config_jsonc::{ConfigDocument, ConfigError};
+use crate::config_jsonc::{ConfigDocument, ConfigError, RuleGroupEntry};
 use crate::localization::LanguagePreference;
 use crate::mihomo::{self, SubscriptionStoreError};
 
@@ -164,11 +164,17 @@ fn prepare_import_with_download(
         return Err(BackupError::Oversized);
     }
     let mut doc = crate::config_jsonc::parse_document(text)?;
+    let has_inline_remote_content = doc.rules.iter().any(|entry| {
+        matches!(
+            entry,
+            RuleGroupEntry::Remote {
+                content: Some(_),
+                ..
+            }
+        )
+    });
     let rule_contents = collect_rule_source_contents(&mut doc, &download)?;
-    let source = if crate::config_jsonc::parse_document(text).is_ok()
-        && is_v2_jsonc(text)
-        && doc.rule_sources.iter().all(|s| s.content.is_none())
-    {
+    let source = if is_v2_jsonc(text) && !has_inline_remote_content {
         text.to_owned()
     } else {
         crate::config_jsonc::render_document(&doc)?
@@ -204,14 +210,18 @@ fn collect_rule_source_contents(
     download: &(impl Fn(&str) -> Result<String, BackupError> + Sync),
 ) -> Result<BTreeMap<String, String>, BackupError> {
     let urls_to_fetch: Vec<String> = doc
-        .rule_sources
+        .rules
         .iter()
-        .filter(|src| {
-            src.content
-                .as_deref()
-                .is_none_or(|c| c.is_empty() || c == "<re-downloaded on import>")
+        .filter_map(|entry| match entry {
+            RuleGroupEntry::Remote { url, content, .. }
+                if content
+                    .as_deref()
+                    .is_none_or(|c| c.is_empty() || c == "<re-downloaded on import>") =>
+            {
+                Some(url.clone())
+            }
+            _ => None,
         })
-        .map(|src| src.url.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -246,19 +256,24 @@ fn collect_rule_source_contents(
     };
 
     let mut contents = BTreeMap::new();
-    for source in &mut doc.rule_sources {
-        let inline = source
-            .content
+    for entry in &mut doc.rules {
+        let RuleGroupEntry::Remote {
+            id, url, content, ..
+        } = entry
+        else {
+            continue;
+        };
+        let inline = content
             .take()
             .filter(|c| !c.is_empty() && c != "<re-downloaded on import>");
         let body = match inline {
             Some(text) => text,
             None => downloaded
-                .get(&source.url)
+                .get(url)
                 .cloned()
                 .unwrap_or(Err(BackupError::RemoteSourceUnavailable))?,
         };
-        contents.insert(source.id.clone(), body);
+        contents.insert(id.clone(), body);
     }
     Ok(contents)
 }

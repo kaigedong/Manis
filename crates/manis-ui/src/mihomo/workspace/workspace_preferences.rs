@@ -1,9 +1,37 @@
+use std::fs;
+use std::io::Read as _;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
 use crate::config_jsonc::ProxyDnsRecord;
 
 use super::{
     MAX_SUBSCRIPTION_PROXY_DNS_SERVERS, Path, ProfileMode, ProxyDnsServer, RoutingMode,
     SubscriptionStoreError, require_clean_absolute_store, valid_workspace_group_id,
 };
+
+const UI_STATE_CACHE_DIR_NAME: &str = "cache";
+const UI_STATE_FILE_NAME: &str = "ui-state.json";
+const MAX_UI_STATE_BYTES: u64 = 256 * 1024;
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiStateCache {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    collapsed_groups: Vec<String>,
+}
+
+fn ui_state_cache_dir(directory: &Path) -> PathBuf {
+    if crate::brand::config_dir().as_deref() == Some(directory) {
+        crate::brand::data_dir().map_or_else(
+            || directory.join(UI_STATE_CACHE_DIR_NAME),
+            |data_dir| data_dir.join(UI_STATE_CACHE_DIR_NAME),
+        )
+    } else {
+        directory.join(UI_STATE_CACHE_DIR_NAME)
+    }
+}
 
 pub(crate) fn save_collapsed_groups_in<'a>(
     directory: &Path,
@@ -17,23 +45,52 @@ pub(crate) fn save_collapsed_groups_in<'a>(
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    crate::config_jsonc::update(
-        directory,
-        |_| SubscriptionStoreError::StoreUnavailable,
-        |doc| {
-            doc.workspace.collapsed_groups = ids;
-            Ok(())
-        },
-    )
+    let payload = serde_json::to_vec_pretty(&UiStateCache {
+        collapsed_groups: ids,
+    })
+    .map_err(|_| SubscriptionStoreError::StoreUnavailable)?;
+    let cache_dir = ui_state_cache_dir(directory);
+    manis_profile::write_private_atomic(&cache_dir, UI_STATE_FILE_NAME, &payload)
+        .map(|_| ())
+        .map_err(|_| SubscriptionStoreError::StoreUnavailable)
 }
 
 pub(crate) fn load_collapsed_groups_in(
     directory: &Path,
 ) -> Result<Vec<String>, SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
-    let doc = crate::config_jsonc::load(directory)
+    let path = ui_state_cache_dir(directory).join(UI_STATE_FILE_NAME);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(SubscriptionStoreError::StoredSourceUnavailable),
+    };
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() > MAX_UI_STATE_BYTES
+    {
+        return Err(SubscriptionStoreError::StoredSourceUnavailable);
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options
+        .open(&path)
         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-    doc.workspace
+    let mut bytes = Vec::new();
+    file.take(MAX_UI_STATE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    if bytes.len() as u64 > MAX_UI_STATE_BYTES {
+        return Err(SubscriptionStoreError::StoredSourceUnavailable);
+    }
+    let state: UiStateCache = serde_json::from_slice(&bytes)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    state
         .collapsed_groups
         .into_iter()
         .map(|id| {

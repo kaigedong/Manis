@@ -1,9 +1,10 @@
 //! Single-source-of-truth JSONC configuration store (`config.jsonc`).
 //!
 //! All user configuration lives in one private `0o600` JSONC file (`config.jsonc`).
-//! Comments and trailing commas are supported via `jsonc-parser`. Both the current
-//! `manis-config-v2` schema and pasted legacy `manis-config-v1` JSONC exports are
-//! accepted on read/import.
+//! Comments and trailing commas are supported via `jsonc-parser`.
+//!
+//! Routing rules (`manual`, `remote`, and `local` groups) live in one ordered `rules` array
+//! whose element order *is* the evaluation priority order, with the fallback policy in `final`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const CONFIG_FILE_NAME: &str = "config.jsonc";
 pub(crate) const CONFIG_FORMAT: &str = "manis-config-v2";
-const LEGACY_JSONC_FORMAT: &str = "manis-config-v1";
 const MAX_CONFIG_BYTES: u64 = 64 * 1024 * 1024;
 const HEADER_COMMENT: &str =
     "// Manis configuration (JSONC — comments and trailing commas are supported).\n";
@@ -62,21 +62,15 @@ pub(crate) struct ConfigDocument {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<PolicyGroupRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rule_sources: Vec<RuleSourceRecord>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub local_rule_groups: Vec<LocalRuleGroupRecord>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manual_rules: Option<Vec<ManualRuleRecord>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rule_group_order: Vec<String>,
+    pub rules: Vec<RuleGroupEntry>,
+    #[serde(rename = "final", default, skip_serializing_if = "Option::is_none")]
+    pub final_rule: Option<FinalRuleRecord>,
     #[serde(default, skip_serializing_if = "NodeSelectionsRecord::is_empty")]
     pub node_selections: NodeSelectionsRecord,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proxy_dns: Vec<ProxyDnsRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale: Option<TailscaleRecord>,
-    #[serde(default, skip_serializing_if = "WorkspaceRecord::is_empty")]
-    pub workspace: WorkspaceRecord,
 }
 
 impl Default for ConfigDocument {
@@ -89,15 +83,23 @@ impl Default for ConfigDocument {
             subscriptions: Vec::new(),
             nodes: Vec::new(),
             groups: Vec::new(),
-            rule_sources: Vec::new(),
-            local_rule_groups: Vec::new(),
-            manual_rules: None,
-            rule_group_order: Vec::new(),
+            rules: Vec::new(),
+            final_rule: None,
             node_selections: NodeSelectionsRecord::default(),
             proxy_dns: Vec::new(),
             tailscale: None,
-            workspace: WorkspaceRecord::default(),
         }
+    }
+}
+
+impl ConfigDocument {
+    #[must_use]
+    pub(crate) fn has_manual_rules_configured(&self) -> bool {
+        self.final_rule.is_some()
+            || self
+                .rules
+                .iter()
+                .any(|entry| matches!(entry, RuleGroupEntry::Manual { .. }))
     }
 }
 
@@ -107,6 +109,14 @@ fn default_format() -> String {
 
 const fn default_true() -> bool {
     true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes fields by reference"
+)]
+const fn is_true(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -191,40 +201,94 @@ pub(crate) struct PolicyMemberRecord {
     pub node: String,
 }
 
+/// One ordered rule group entry in `config.jsonc`'s top-level `rules` pipeline.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RuleSourceRecord {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    pub url: String,
-    pub target: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refresh: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_success: Option<u64>,
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(crate) enum RuleGroupEntry {
+    Manual {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        items: Vec<ManualRuleRecord>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Remote {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        url: String,
+        target: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refresh: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_success: Option<u64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Local {
+        id: String,
+        name: String,
+        target: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        items: Vec<ManualRuleRecord>,
+    },
 }
 
+impl RuleGroupEntry {
+    #[must_use]
+    pub(crate) fn group_id(&self) -> &str {
+        match self {
+            Self::Manual { .. } => crate::mihomo::MANUAL_ROUTING_RULE_GROUP_ID,
+            Self::Remote { id, .. } | Self::Local { id, .. } => id.as_str(),
+        }
+    }
+}
+
+/// Top-level fallback rule (`"final": "Proxy"` when enabled, or `{ "target": "...", "enabled": false }`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LocalRuleGroupRecord {
-    pub id: String,
-    pub name: String,
-    pub target: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rules: Vec<ManualRuleRecord>,
+#[serde(untagged)]
+pub(crate) enum FinalRuleRecord {
+    Target(String),
+    Detailed {
+        target: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+}
+
+impl FinalRuleRecord {
+    #[must_use]
+    pub(crate) fn new(target: String, enabled: bool) -> Self {
+        if enabled {
+            Self::Target(target)
+        } else {
+            Self::Detailed { target, enabled }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn target(&self) -> &str {
+        match self {
+            Self::Target(target) | Self::Detailed { target, .. } => target.as_str(),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_enabled(&self) -> bool {
+        match self {
+            Self::Target(_) => true,
+            Self::Detailed { enabled, .. } => *enabled,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ManualRuleRecord {
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
@@ -287,19 +351,6 @@ pub(crate) struct TailscaleRecord {
     pub subnets: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WorkspaceRecord {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub collapsed_groups: Vec<String>,
-}
-
-impl WorkspaceRecord {
-    fn is_empty(&self) -> bool {
-        self.collapsed_groups.is_empty()
-    }
-}
-
 pub(crate) fn config_path(directory: &Path) -> Result<PathBuf, ConfigError> {
     require_clean_absolute_directory(directory)?;
     Ok(directory.join(CONFIG_FILE_NAME))
@@ -327,25 +378,16 @@ pub(crate) fn parse_document(source: &str) -> Result<ConfigDocument, ConfigError
     let Some(serde_json::Value::Object(root)) = parsed else {
         return Err(ConfigError::InvalidFormat);
     };
-    match root.get("format").and_then(serde_json::Value::as_str) {
-        Some(LEGACY_JSONC_FORMAT) => decode_v1_root(&root),
-        Some(CONFIG_FORMAT) | None => {
-            if root.get("format").is_some()
-                && root.get("format").and_then(serde_json::Value::as_str) != Some(CONFIG_FORMAT)
-            {
-                return Err(ConfigError::InvalidFormat);
-            }
-            if root.contains_key("state") || root.contains_key("subscription") {
-                return decode_v1_root(&root);
-            }
-            let mut doc: ConfigDocument = serde_json::from_value(serde_json::Value::Object(root))
-                .map_err(|_| ConfigError::InvalidFormat)?;
-            resolve_friendly_member_sources(&mut doc);
-            CONFIG_FORMAT.clone_into(&mut doc.format);
-            Ok(doc)
-        }
-        Some(_) => Err(ConfigError::InvalidFormat),
+    if let Some(format_value) = root.get("format")
+        && format_value.as_str() != Some(CONFIG_FORMAT)
+    {
+        return Err(ConfigError::InvalidFormat);
     }
+    let mut doc: ConfigDocument = serde_json::from_value(serde_json::Value::Object(root))
+        .map_err(|_| ConfigError::InvalidFormat)?;
+    resolve_friendly_member_sources(&mut doc);
+    CONFIG_FORMAT.clone_into(&mut doc.format);
+    Ok(doc)
 }
 
 pub(crate) fn read_source(directory: &Path) -> Result<String, ConfigError> {
@@ -393,23 +435,9 @@ pub(crate) fn replace_source(directory: &Path, source: &str) -> Result<(), Confi
     if source.len() as u64 > MAX_CONFIG_BYTES {
         return Err(ConfigError::Oversized);
     }
-    let doc = parse_document(source)?;
+    parse_document(source)?;
     let _guard = config_lock()?;
-    let trimmed = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let parsed: Option<serde_json::Value> =
-        jsonc_parser::parse_to_serde_value(trimmed, &jsonc_parser::ParseOptions::default())
-            .map_err(|_| ConfigError::InvalidFormat)?;
-    let is_v2 = parsed
-        .as_ref()
-        .and_then(|value| value.get("format"))
-        .and_then(serde_json::Value::as_str)
-        == Some(CONFIG_FORMAT);
-    if is_v2 {
-        write_source(directory, source)
-    } else {
-        let canonical = render_document(&doc)?;
-        write_source(directory, &canonical)
-    }
+    write_source(directory, source)
 }
 
 pub(crate) fn read_json_object(
@@ -477,13 +505,21 @@ fn config_lock() -> Result<std::sync::MutexGuard<'static, ()>, ConfigError> {
 fn write_source(directory: &Path, source: &str) -> Result<(), ConfigError> {
     let path = config_path(directory)?;
     if let Ok(metadata) = fs::symlink_metadata(&path)
-        && (!metadata.is_file() || metadata.file_type().is_symlink())
+        && (metadata.file_type().is_symlink() || !metadata.is_file())
     {
         return Err(ConfigError::UnsafePath);
     }
     manis_profile::write_private_atomic(directory, CONFIG_FILE_NAME, source.as_bytes())
         .map(|_| ())
-        .map_err(|_| ConfigError::Unavailable)
+        .map_err(|error| match error {
+            manis_profile::WriteError::InvalidRuntimePath
+            | manis_profile::WriteError::InvalidFileName
+            | manis_profile::WriteError::RuntimeDirSymlink
+            | manis_profile::WriteError::RuntimeDirNotDirectory
+            | manis_profile::WriteError::FinalPathSymlink
+            | manis_profile::WriteError::FinalPathNotFile => ConfigError::UnsafePath,
+            manis_profile::WriteError::Io(_) => ConfigError::Unavailable,
+        })
 }
 
 fn require_clean_absolute_directory(directory: &Path) -> Result<(), ConfigError> {
@@ -498,10 +534,12 @@ fn require_clean_absolute_directory(directory: &Path) -> Result<(), ConfigError>
         return Err(ConfigError::UnsafePath);
     }
     match fs::symlink_metadata(directory) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            Err(ConfigError::UnsafePath)
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(ConfigError::UnsafePath);
+            }
+            Ok(())
         }
-        Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(ConfigError::Unavailable),
     }
@@ -533,19 +571,8 @@ fn read_private_text(
         options.custom_flags(libc::O_NOFOLLOW);
     }
     let file = options.open(path).map_err(|_| ConfigError::Unavailable)?;
-    let opened = file.metadata().map_err(|_| ConfigError::Unavailable)?;
-    if !opened.is_file() {
-        return Err(ConfigError::UnsafePath);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        if opened.permissions().mode() & 0o077 != 0 {
-            return Err(ConfigError::UnsafePath);
-        }
-    }
     let mut bytes = Vec::new();
-    file.take(max_bytes.saturating_add(1))
+    file.take(max_bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| ConfigError::Unavailable)?;
     if bytes.len() as u64 > max_bytes {
@@ -554,7 +581,7 @@ fn read_private_text(
     String::from_utf8(bytes).map_err(|_| ConfigError::InvalidFormat)
 }
 
-/// Allows human-written or v1-pasted policy group members to reference subscriptions or
+/// Allows human-written policy group members to reference subscriptions or
 /// other policy groups by their display name in addition to `subscription:<id>` / `policy:<id>`.
 fn resolve_friendly_member_sources(doc: &mut ConfigDocument) {
     let sub_ids: BTreeMap<String, String> = doc
@@ -584,443 +611,6 @@ fn resolve_friendly_member_sources(doc: &mut ConfigDocument) {
     }
 }
 
-/// Compatibility decoder for pasted `manis-config-v1` JSONC documents.
-fn decode_v1_root(
-    root: &serde_json::Map<String, serde_json::Value>,
-) -> Result<ConfigDocument, ConfigError> {
-    let mut doc = ConfigDocument::default();
-    if let Some(mode) = root
-        .get("routing")
-        .and_then(|v| v.get("mode"))
-        .and_then(serde_json::Value::as_str)
-    {
-        doc.routing.mode = Some(mode.to_owned());
-    }
-    if let Some(lang) = root.get("language").and_then(serde_json::Value::as_str) {
-        doc.language = Some(lang.to_owned());
-    }
-    if let Some(sub) = root
-        .get("subscription")
-        .and_then(serde_json::Value::as_object)
-        && let Some(record) = decode_v1_subscription(sub)
-    {
-        doc.subscriptions.push(record);
-    }
-    for sub in object_array(root, "subscriptions") {
-        if let Some(record) = decode_v1_subscription(&sub) {
-            doc.subscriptions.push(record);
-        }
-    }
-    if let Some(state) = root.get("state").and_then(serde_json::Value::as_object) {
-        decode_v1_state(state, &mut doc)?;
-    }
-    for group in object_array(root, "groups") {
-        let id = str_field(&group, "id").ok_or(ConfigError::InvalidFormat)?;
-        let name = str_field(&group, "name").unwrap_or_default();
-        let strategy = str_field(&group, "strategy").unwrap_or_else(|| "manual".to_owned());
-        let icon = str_field(&group, "icon").filter(|icon| icon != "none");
-        let interval = group
-            .get("interval")
-            .and_then(value_as_u64)
-            .and_then(|n| u32::try_from(n).ok());
-        let tolerance_ms = group
-            .get("toleranceMs")
-            .and_then(value_as_u64)
-            .and_then(|n| u16::try_from(n).ok());
-        let matcher = str_field(&group, "matcher");
-        let filter = str_field(&group, "filter").filter(|f| !f.is_empty());
-        let mut members = Vec::new();
-        for member in object_array(&group, "members") {
-            let from = str_field(&member, "from").ok_or(ConfigError::InvalidFormat)?;
-            let node = str_field(&member, "node").ok_or(ConfigError::InvalidFormat)?;
-            members.push(PolicyMemberRecord { from, node });
-        }
-        doc.groups.push(PolicyGroupRecord {
-            id,
-            name,
-            icon,
-            strategy,
-            interval,
-            tolerance_ms,
-            matcher,
-            filter,
-            members,
-        });
-    }
-    for source in object_array(root, "ruleSources") {
-        let id = str_field(&source, "id").ok_or(ConfigError::InvalidFormat)?;
-        let url = str_field(&source, "url").ok_or(ConfigError::InvalidFormat)?;
-        let target = str_field(&source, "target").unwrap_or_else(|| "DIRECT".to_owned());
-        let name = str_field(&source, "name");
-        let enabled = source
-            .get("enabled")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true);
-        let refresh = str_field(&source, "refresh");
-        let content = str_field(&source, "content")
-            .filter(|text| !text.is_empty() && text != "<re-downloaded on import>");
-        doc.rule_sources.push(RuleSourceRecord {
-            id,
-            name,
-            url,
-            target,
-            enabled,
-            refresh,
-            content,
-            last_success: None,
-        });
-    }
-    for (index, node) in object_array(root, "nodes").into_iter().enumerate() {
-        let url = str_field(&node, "url")
-            .or_else(|| str_field(&node, "format").filter(|format| !format.starts_with("manis-")))
-            .ok_or(ConfigError::InvalidFormat)?;
-        let id = str_field(&node, "id").unwrap_or_else(|| format!("saved-import-{index}"));
-        let name = str_field(&node, "name");
-        let enabled = node.get("enabled").and_then(value_as_bool).unwrap_or(true);
-        doc.nodes.push(SingleNodeRecord {
-            id,
-            name,
-            url,
-            enabled,
-        });
-    }
-    resolve_friendly_member_sources(&mut doc);
-    Ok(doc)
-}
-
-fn decode_v1_subscription(
-    object: &serde_json::Map<String, serde_json::Value>,
-) -> Option<SubscriptionRecord> {
-    let url = str_field(object, "url")?;
-    let id = str_field(object, "id").unwrap_or_else(|| "source-imported".to_owned());
-    let name = str_field(object, "name").unwrap_or_else(|| "Subscription".to_owned());
-    let enabled = object
-        .get("enabled")
-        .and_then(value_as_bool)
-        .unwrap_or(true);
-    let refresh = str_field(object, "refresh");
-    let proxy_dns = object
-        .get("proxyDns")
-        .or_else(|| object.get("proxy-dns"))
-        .map(value_as_strings)
-        .unwrap_or_default();
-    let last_success = object.get("lastSuccess").and_then(value_as_u64);
-    Some(SubscriptionRecord {
-        id,
-        name,
-        url,
-        enabled,
-        refresh,
-        proxy_dns,
-        last_success,
-    })
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "Maps each legacy manis-config-v1 state entry directly onto ConfigDocument fields"
-)]
-fn decode_v1_state(
-    state: &serde_json::Map<String, serde_json::Value>,
-    doc: &mut ConfigDocument,
-) -> Result<(), ConfigError> {
-    for (key, value) in state {
-        let Some(object) = value.as_object() else {
-            continue;
-        };
-        if key.starts_with("source-")
-            && Path::new(key)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("url"))
-        {
-            if let Some(sub) = decode_v1_subscription(object) {
-                doc.subscriptions.push(sub);
-            }
-            continue;
-        }
-        match key.as_str() {
-            "startup.launch_at_login" => {
-                doc.startup.launch_at_login =
-                    str_field(object, "format").and_then(|v| parse_enabled_disabled(&v));
-            }
-            "startup.auto_connect" => {
-                doc.startup.auto_connect =
-                    str_field(object, "format").and_then(|v| parse_enabled_disabled(&v));
-            }
-            "workspace.state" => {
-                if let Some(first) = str_field(object, "format").filter(|s| !s.is_empty()) {
-                    doc.workspace.collapsed_groups.push(first);
-                }
-                for (k, _) in object {
-                    if k != "format" && !k.is_empty() {
-                        doc.workspace.collapsed_groups.push(k.clone());
-                    }
-                }
-            }
-            "routing-rule-group-order.state" => {
-                for (k, _) in object {
-                    if k != "format" {
-                        doc.rule_group_order.push(k.clone());
-                    }
-                }
-            }
-            "proxy-dns.state" => {
-                for server in object
-                    .get("proxy-dns")
-                    .map(value_as_strings)
-                    .unwrap_or_default()
-                {
-                    doc.proxy_dns.push(ProxyDnsRecord {
-                        server,
-                        enabled: true,
-                    });
-                }
-                for server in object
-                    .get("proxy-dns-disabled")
-                    .map(value_as_strings)
-                    .unwrap_or_default()
-                {
-                    doc.proxy_dns.push(ProxyDnsRecord {
-                        server,
-                        enabled: false,
-                    });
-                }
-            }
-            "tailscale.state" => {
-                let enabled = object
-                    .get("enabled")
-                    .and_then(value_as_bool)
-                    .unwrap_or(false);
-                doc.tailscale = Some(TailscaleRecord {
-                    enabled,
-                    auth_key: str_field(object, "auth-key"),
-                    hostname: str_field(object, "hostname"),
-                    control_url: str_field(object, "control-url"),
-                    exit_node: str_field(object, "exit-node"),
-                    subnets: object
-                        .get("subnet")
-                        .map(value_as_strings)
-                        .unwrap_or_default(),
-                });
-            }
-            "node-selection.state" => {
-                if let Some(global_cells) = object.get("global").map(value_as_rows)
-                    && let Some(first) = global_cells.first()
-                    && first.len() == 2
-                {
-                    doc.node_selections.global = Some(NodeIdentityRecord {
-                        source: first[0].clone(),
-                        node: first[1].clone(),
-                    });
-                }
-                if let Some(policy_rows) = object.get("policy").map(value_as_rows) {
-                    for row in policy_rows {
-                        if row.len() == 2 {
-                            doc.node_selections
-                                .policies
-                                .insert(row[0].clone(), row[1].clone());
-                        }
-                    }
-                }
-            }
-            "manual-routing-rules.state" => {
-                let mut rules = Vec::new();
-                for row in object.get("rule").map(value_as_rows).unwrap_or_default() {
-                    if row.len() >= 4 && (row.len() - 2).is_multiple_of(2) {
-                        let enabled = row[0] == "1" || row[0] == "true";
-                        let target = row[1].clone();
-                        let conditions = row[2..]
-                            .as_chunks::<2>()
-                            .0
-                            .iter()
-                            .map(|[kind, parameter]| ManualRuleConditionRecord {
-                                kind: kind.clone(),
-                                parameter: parameter.clone(),
-                            })
-                            .collect();
-                        rules.push(ManualRuleRecord {
-                            enabled,
-                            target,
-                            conditions,
-                        });
-                    }
-                }
-                for row in object.get("final").map(value_as_rows).unwrap_or_default() {
-                    if row.len() == 2 {
-                        let enabled = row[0] == "1" || row[0] == "true";
-                        rules.push(ManualRuleRecord {
-                            enabled,
-                            target: row[1].clone(),
-                            conditions: Vec::new(),
-                        });
-                    }
-                }
-                doc.manual_rules = Some(rules);
-            }
-            "local-routing-rule-groups.state" => {
-                decode_v1_local_rule_groups(object, &mut doc.local_rule_groups)?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn decode_v1_local_rule_groups(
-    object: &serde_json::Map<String, serde_json::Value>,
-    out: &mut Vec<LocalRuleGroupRecord>,
-) -> Result<(), ConfigError> {
-    let lines: Vec<Vec<String>> = if let Some(arr) = object.get("lines").and_then(|v| v.as_array())
-    {
-        arr.iter()
-            .filter_map(|row| {
-                row.as_array().map(|cells| {
-                    cells
-                        .iter()
-                        .filter_map(|c| c.as_str().map(str::to_owned))
-                        .collect()
-                })
-            })
-            .collect()
-    } else {
-        let mut combined = Vec::new();
-        for row in object.get("group").map(value_as_rows).unwrap_or_default() {
-            let mut full = vec!["group".to_owned()];
-            full.extend(row);
-            combined.push(full);
-        }
-        for row in object.get("rule").map(value_as_rows).unwrap_or_default() {
-            let mut full = vec!["rule".to_owned()];
-            full.extend(row);
-            combined.push(full);
-        }
-        combined
-    };
-
-    for row in lines {
-        match row.first().map(String::as_str) {
-            Some("group") if row.len() == 5 => {
-                out.push(LocalRuleGroupRecord {
-                    id: row[1].clone(),
-                    enabled: row[2] == "1" || row[2] == "true",
-                    target: row[3].clone(),
-                    name: row[4].clone(),
-                    rules: Vec::new(),
-                });
-            }
-            Some("rule") if row.len() >= 4 && (row.len() - 2).is_multiple_of(2) => {
-                let group = out.last_mut().ok_or(ConfigError::InvalidFormat)?;
-                let enabled = row[1] == "1" || row[1] == "true";
-                let conditions: Vec<ManualRuleConditionRecord> = row[2..]
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .filter(|[kind, _]| kind != "final")
-                    .map(|[kind, parameter]| ManualRuleConditionRecord {
-                        kind: kind.clone(),
-                        parameter: parameter.clone(),
-                    })
-                    .collect();
-                group.rules.push(ManualRuleRecord {
-                    enabled,
-                    target: group.target.clone(),
-                    conditions,
-                });
-            }
-            _ => return Err(ConfigError::InvalidFormat),
-        }
-    }
-    Ok(())
-}
-
-fn object_array(
-    root: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-) -> Vec<serde_json::Map<String, serde_json::Value>> {
-    root.get(key)
-        .and_then(serde_json::Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_object().cloned())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn str_field(object: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
-    object
-        .get(key)
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-}
-
-fn value_as_u64(value: &serde_json::Value) -> Option<u64> {
-    value
-        .as_u64()
-        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
-}
-
-fn value_as_bool(value: &serde_json::Value) -> Option<bool> {
-    value.as_bool().or_else(|| match value.as_str()? {
-        "true" | "1" | "enabled" => Some(true),
-        "false" | "0" | "disabled" => Some(false),
-        _ => None,
-    })
-}
-
-fn parse_enabled_disabled(value: &str) -> Option<bool> {
-    match value.trim() {
-        "enabled" | "true" | "1" => Some(true),
-        "disabled" | "false" | "0" => Some(false),
-        _ => None,
-    }
-}
-
-fn value_as_strings(value: &serde_json::Value) -> Vec<String> {
-    match value {
-        serde_json::Value::String(s) => vec![s.clone()],
-        serde_json::Value::Array(items) => items
-            .iter()
-            .flat_map(|item| match item {
-                serde_json::Value::String(s) => vec![s.clone()],
-                serde_json::Value::Array(inner) => inner
-                    .iter()
-                    .filter_map(|c| c.as_str().map(str::to_owned))
-                    .collect(),
-                _ => Vec::new(),
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn value_as_rows(value: &serde_json::Value) -> Vec<Vec<String>> {
-    let Some(items) = value.as_array() else {
-        return Vec::new();
-    };
-    if items.iter().all(serde_json::Value::is_array) {
-        items
-            .iter()
-            .filter_map(|row| {
-                row.as_array().map(|cells| {
-                    cells
-                        .iter()
-                        .filter_map(|c| c.as_str().map(str::to_owned))
-                        .collect()
-                })
-            })
-            .collect()
-    } else {
-        vec![
-            items
-                .iter()
-                .filter_map(|c| c.as_str().map(str::to_owned))
-                .collect(),
-        ]
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1033,6 +623,32 @@ mod tests {
             "routing": { "mode": "global", },
             "language": "zh-CN",
             "startup": { "launchAtLogin": false, "autoConnect": true },
+            "rules": [
+                {
+                    "type": "manual",
+                    "items": [
+                        { "target": "DIRECT", "conditions": [{ "kind": "dst-port", "parameter": "22" }] },
+                    ],
+                },
+                {
+                    "type": "remote",
+                    "id": "qx-rule-1",
+                    "name": "AI",
+                    "url": "https://rules.example.test/ai.list",
+                    "target": "Proxy",
+                    "refresh": "12h",
+                },
+                {
+                    "type": "local",
+                    "id": "local-rule-1",
+                    "name": "LAN",
+                    "target": "DIRECT",
+                    "items": [
+                        { "conditions": [{ "kind": "geoip", "parameter": "CN" }] },
+                    ],
+                },
+            ],
+            "final": "Proxy",
             "tailscale": {
                 "enabled": true,
                 "authKey": "tskey-auth-secret-123",
@@ -1047,6 +663,14 @@ mod tests {
         assert_eq!(doc.language.as_deref(), Some("zh-CN"));
         assert_eq!(doc.startup.launch_at_login, Some(false));
         assert_eq!(doc.startup.auto_connect, Some(true));
+        assert_eq!(doc.rules.len(), 3);
+        assert_eq!(doc.rules[0].group_id(), "manual");
+        assert_eq!(doc.rules[1].group_id(), "qx-rule-1");
+        assert_eq!(doc.rules[2].group_id(), "local-rule-1");
+        assert_eq!(
+            doc.final_rule,
+            Some(FinalRuleRecord::Target("Proxy".to_owned()))
+        );
         let ts = doc.tailscale.as_ref().expect("tailscale present");
         assert!(ts.enabled);
         assert_eq!(ts.auth_key.as_deref(), Some("tskey-auth-secret-123"));
@@ -1056,72 +680,39 @@ mod tests {
         );
 
         let rendered = render_document(&doc).expect("render v2 jsonc");
+        assert!(rendered.contains("\"final\": \"Proxy\""), "{rendered}");
         let reparsed = parse_document(&rendered).expect("reparse rendered jsonc");
         assert_eq!(reparsed, doc);
     }
 
     #[test]
-    fn pasted_legacy_v1_jsonc_decodes_cleanly() {
-        let v1 = r#"{
-          "format": "manis-config-v1",
-          "routing": { "mode": "rule" },
-          "language": "en",
-          "subscription": {
-            "id": "source-1",
-            "name": "Airport",
-            "enabled": true,
-            "url": "https://sub.example.test/api",
-            "refresh": "daily",
-            "proxyDns": ["https://dns.example.test/dns-query"]
-          },
-          "groups": [
-            {
-              "id": "group-1",
-              "name": "Proxy",
-              "strategy": "manual",
-              "members": [
-                { "from": "Airport", "node": "HK 01" }
-              ]
-            }
-          ],
-          "ruleSources": [
-            {
-              "id": "qx-rule-1",
-              "name": "AI",
-              "url": "https://rules.example.test/ai.list",
-              "target": "Proxy",
-              "enabled": true,
-              "content": "<re-downloaded on import>"
-            }
-          ],
-          "nodes": [
-            { "id": "saved-1", "url": "vless://11111111-1111-4111-8111-111111111111@1.2.3.4:443#Node" }
-          ],
-          "state": {
-            "tailscale.state": {
-              "format": "manis-tailscale-v1",
-              "enabled": "true",
-              "hostname": "office-mac",
-              "control-url": "https://hs.example.test"
-            },
-            "manual-routing-rules.state": {
-              "format": "manis-manual-rules-v4",
-              "legacy-direct-rules-migrated": "1",
-              "rule": ["1", "DIRECT", "dst-port", "22"]
-            }
-          }
+    fn disabled_final_rule_round_trips_and_friendly_member_sources_resolve() {
+        let input = r#"{
+            "format": "manis-config-v2",
+            "subscriptions": [
+                { "id": "source-1", "name": "Airport", "url": "https://sub.example.test/api" }
+            ],
+            "groups": [
+                {
+                    "id": "policy-1",
+                    "name": "Proxy",
+                    "strategy": "manual",
+                    "members": [{ "from": "Airport", "node": "HK 01" }]
+                }
+            ],
+            "final": { "target": "DIRECT", "enabled": false }
         }"#;
-        let doc = parse_document(v1).expect("parse v1 jsonc");
-        assert_eq!(doc.subscriptions.len(), 1);
-        assert_eq!(doc.subscriptions[0].name, "Airport");
+        let doc = parse_document(input).expect("parse v2 jsonc");
         assert_eq!(doc.groups[0].members[0].from, "subscription:source-1");
-        assert_eq!(doc.rule_sources[0].content, None);
-        assert_eq!(doc.nodes.len(), 1);
         assert_eq!(
-            doc.tailscale.as_ref().and_then(|t| t.hostname.as_deref()),
-            Some("office-mac")
+            doc.final_rule,
+            Some(FinalRuleRecord::Detailed {
+                target: "DIRECT".to_owned(),
+                enabled: false,
+            })
         );
-        assert_eq!(doc.manual_rules.as_ref().map(Vec::len), Some(1));
+        let rendered = render_document(&doc).expect("render");
+        assert_eq!(parse_document(&rendered).expect("reparse"), doc);
     }
 
     #[test]

@@ -63,7 +63,8 @@ IP-CIDR,192.0.2.0/24,DIRECT
         let config_path = store.join("config.jsonc");
         assert_eq!(fs::metadata(&config_path)?.permissions().mode() & 0o077, 0);
         let stored_text = fs::read_to_string(&config_path)?;
-        assert!(stored_text.contains("\"ruleSources\""));
+        assert!(stored_text.contains("\"rules\""));
+        assert!(stored_text.contains("\"type\": \"remote\""));
         assert!(!stored_text.contains("HOST-KEYWORD,google,PROXY"));
     }
 
@@ -516,8 +517,9 @@ fn qx_rule_sources_support_inline_content_fallback_in_config_jsonc()
     let jsonc = format!(
         r#"{{
   "format": "manis-config-v2",
-  "ruleSources": [
+  "rules": [
     {{
+      "type": "remote",
       "id": "{id}",
       "url": "https://rules.example.invalid/list?token=fixture-secret",
       "target": "Proxy",

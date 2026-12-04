@@ -15,8 +15,8 @@ pub(crate) use manis_profile::{
 #[cfg(test)]
 pub(crate) use manis_profile::{ManualRuleCompileError, append_manual_rules};
 pub(crate) use store::{
-    decode_manual_rule_record, encode_manual_rule_record, load_manual_rules_in,
-    save_manual_rules_in,
+    decode_manual_rule_record, default_manual_rule_records, encode_manual_rule_record,
+    load_manual_rules_in, save_manual_rules_in,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -459,12 +459,20 @@ mod tests {
             "/Applications/magpie.app/Contents/MacOS/magpie"
         );
         let stored = crate::config_jsonc::load(&root)?;
-        let records = stored.manual_rules.expect("stored manual rules");
-        assert_eq!(records.len(), 4);
-        assert!(
-            records
-                .last()
-                .is_some_and(|rule| rule.conditions.is_empty() && rule.target == "DIRECT")
+        let manual_items = stored
+            .rules
+            .iter()
+            .find_map(|entry| match entry {
+                crate::config_jsonc::RuleGroupEntry::Manual { items } => Some(items),
+                _ => None,
+            })
+            .expect("stored manual rules");
+        assert_eq!(manual_items.len(), 3);
+        assert_eq!(
+            stored.final_rule,
+            Some(crate::config_jsonc::FinalRuleRecord::Target(
+                "DIRECT".to_owned()
+            ))
         );
         fs::remove_dir_all(root)?;
         Ok(())

@@ -1,8 +1,60 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use crate::config_jsonc::RuleSourceRecord;
+use crate::config_jsonc::RuleGroupEntry;
+
+struct RemoteRuleRecord {
+    id: String,
+    name: Option<String>,
+    url: String,
+    target: String,
+    enabled: bool,
+    refresh: Option<String>,
+    content: Option<String>,
+    last_success: Option<u64>,
+}
+
+impl RemoteRuleRecord {
+    fn from_entry(entry: RuleGroupEntry) -> Option<Self> {
+        match entry {
+            RuleGroupEntry::Remote {
+                id,
+                name,
+                url,
+                target,
+                enabled,
+                refresh,
+                content,
+                last_success,
+            } => Some(Self {
+                id,
+                name,
+                url,
+                target,
+                enabled,
+                refresh,
+                content,
+                last_success,
+            }),
+            RuleGroupEntry::Manual { .. } | RuleGroupEntry::Local { .. } => None,
+        }
+    }
+
+    fn into_entry(self) -> RuleGroupEntry {
+        RuleGroupEntry::Remote {
+            id: self.id,
+            name: self.name,
+            url: self.url,
+            target: self.target,
+            enabled: self.enabled,
+            refresh: self.refresh,
+            content: self.content,
+            last_success: self.last_success,
+        }
+    }
+}
 
 use super::{
     LEGACY_GENERATED_PROXY_GROUP_NAME, LoadError, MAX_QX_RULE_SOURCE_CONTENT_BYTES, Name,
@@ -120,7 +172,7 @@ pub(crate) fn save_named_qx_rule_source_in(
     let id = next_stored_source_id(QX_RULE_SOURCE_PREFIX);
     let last_successful_update_unix_secs = current_unix_secs();
     write_qx_rule_cache(directory, &id, content)?;
-    let record = RuleSourceRecord {
+    let record = RemoteRuleRecord {
         id: id.clone(),
         name: name.clone(),
         url: url_input.to_owned(),
@@ -151,8 +203,15 @@ pub(crate) fn load_qx_rule_sources_in(
     require_clean_absolute_store(directory)?;
     let doc = crate::config_jsonc::load(directory)
         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-    let mut sources = Vec::with_capacity(doc.rule_sources.len());
-    for record in doc.rule_sources {
+    let mut sources = Vec::new();
+    let mut seen = BTreeSet::new();
+    for entry in doc.rules {
+        let Some(record) = RemoteRuleRecord::from_entry(entry) else {
+            continue;
+        };
+        if !seen.insert(record.id.clone()) {
+            return Err(SubscriptionStoreError::StoredSourceUnavailable);
+        }
         sources.push(decode_qx_rule_record(directory, &record)?);
     }
     sources.sort_by(|left, right| left.id.cmp(&right.id));
@@ -171,7 +230,8 @@ pub(crate) fn remove_qx_rule_source_in(
         directory,
         |_| SubscriptionStoreError::StoreUnavailable,
         |doc| {
-            doc.rule_sources.retain(|src| src.id != id);
+            doc.rules
+                .retain(|entry| !matches!(entry, RuleGroupEntry::Remote { id: existing, .. } if existing == id));
             Ok(())
         },
     )?;
@@ -340,33 +400,35 @@ fn qx_rule_target_policy(
 fn find_rule_source_record_by_id(
     directory: &Path,
     id: &str,
-) -> Result<RuleSourceRecord, SubscriptionStoreError> {
+) -> Result<RemoteRuleRecord, SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
     if !valid_stored_id(id, QX_RULE_SOURCE_PREFIX) {
         return Err(SubscriptionStoreError::StoredSourceUnavailable);
     }
     let doc = crate::config_jsonc::load(directory)
         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-    doc.rule_sources
+    doc.rules
         .into_iter()
+        .filter_map(RemoteRuleRecord::from_entry)
         .find(|src| src.id == id)
         .ok_or(SubscriptionStoreError::StoredSourceUnavailable)
 }
 
 fn upsert_rule_source_record(
     directory: &Path,
-    record: RuleSourceRecord,
+    record: RemoteRuleRecord,
 ) -> Result<(), SubscriptionStoreError> {
     crate::config_jsonc::update(
         directory,
         |_| SubscriptionStoreError::StoreUnavailable,
         |doc| {
-            if let Some(slot) = doc.rule_sources.iter_mut().find(|s| s.id == record.id) {
-                *slot = record;
+            if let Some(slot) = doc.rules.iter_mut().find(
+                |entry| matches!(entry, RuleGroupEntry::Remote { id, .. } if *id == record.id),
+            ) {
+                *slot = record.into_entry();
             } else {
-                doc.rule_sources.push(record);
+                doc.rules.push(record.into_entry());
             }
-            doc.rule_sources.sort_by(|a, b| a.id.cmp(&b.id));
             Ok(())
         },
     )
@@ -374,7 +436,7 @@ fn upsert_rule_source_record(
 
 fn decode_qx_rule_record(
     directory: &Path,
-    record: &RuleSourceRecord,
+    record: &RemoteRuleRecord,
 ) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
     if !valid_stored_id(&record.id, QX_RULE_SOURCE_PREFIX) {
         return Err(SubscriptionStoreError::StoredSourceUnavailable);

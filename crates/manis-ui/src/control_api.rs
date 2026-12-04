@@ -336,7 +336,7 @@ mod tests {
         let valid = execute_in_store(
             &store,
             &ControlRequest::ValidateConfig(ValidateConfigParams {
-                content: r#"{"format":"manis-config-v1","routing":{"mode":"rule"}}"#.to_owned(),
+                content: r#"{"format":"manis-config-v2","routing":{"mode":"rule"}}"#.to_owned(),
             }),
         );
         assert!(valid.ok, "{valid:?}");

@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use crate::config_jsonc::{ConfigError, ManualRuleConditionRecord, ManualRuleRecord};
+use crate::config_jsonc::{
+    ConfigError, FinalRuleRecord, ManualRuleConditionRecord, ManualRuleRecord, RuleGroupEntry,
+};
 
 use super::{ManualRule, ManualRuleKind, ManualRuleStoreError};
 
@@ -68,6 +70,13 @@ fn default_manual_rules() -> Vec<ManualRule> {
     ]
 }
 
+pub(crate) fn default_manual_rule_records() -> Vec<ManualRuleRecord> {
+    default_manual_rules()
+        .iter()
+        .map(encode_manual_rule_record)
+        .collect()
+}
+
 fn normalize_loaded_rule_order(
     mut rules: Vec<ManualRule>,
 ) -> Result<Vec<ManualRule>, ManualRuleStoreError> {
@@ -88,16 +97,33 @@ pub(crate) fn save_manual_rules_in(
     if rules.iter().filter(|rule| rule.is_final()).count() > 1 {
         return Err(ManualRuleStoreError::Corrupt);
     }
-    let mut ordered: Vec<ManualRuleRecord> = rules
+    let regular: Vec<ManualRuleRecord> = rules
         .iter()
         .filter(|rule| !rule.is_final())
         .map(encode_manual_rule_record)
         .collect();
-    if let Some(final_rule) = rules.iter().find(|rule| rule.is_final()) {
-        ordered.push(encode_manual_rule_record(final_rule));
-    }
+    let final_rule = rules
+        .iter()
+        .find(|rule| rule.is_final())
+        .map(|rule| FinalRuleRecord::new(rule.target().to_owned(), rule.is_enabled()));
     crate::config_jsonc::update(directory, map_config_error, |doc| {
-        doc.manual_rules = Some(ordered);
+        doc.final_rule = final_rule;
+        let existing_index = doc
+            .rules
+            .iter()
+            .position(|entry| matches!(entry, RuleGroupEntry::Manual { .. }));
+        if regular.is_empty() && doc.final_rule.is_some() {
+            if let Some(index) = existing_index {
+                doc.rules.remove(index);
+            }
+        } else {
+            let entry = RuleGroupEntry::Manual { items: regular };
+            if let Some(index) = existing_index {
+                doc.rules[index] = entry;
+            } else {
+                doc.rules.insert(0, entry);
+            }
+        }
         Ok(())
     })
 }
@@ -106,12 +132,31 @@ pub(crate) fn load_manual_rules_in(
     directory: &Path,
 ) -> Result<Vec<ManualRule>, ManualRuleStoreError> {
     let doc = crate::config_jsonc::load(directory).map_err(map_config_error)?;
-    let Some(records) = doc.manual_rules else {
-        return Ok(default_manual_rules());
-    };
-    let rules = records
+    let manual_entries: Vec<&[ManualRuleRecord]> = doc
+        .rules
         .iter()
-        .map(|record| decode_manual_rule_record(record, None))
-        .collect::<Result<Vec<_>, _>>()?;
+        .filter_map(|entry| match entry {
+            RuleGroupEntry::Manual { items } => Some(items.as_slice()),
+            RuleGroupEntry::Remote { .. } | RuleGroupEntry::Local { .. } => None,
+        })
+        .collect();
+    if manual_entries.len() > 1 {
+        return Err(ManualRuleStoreError::Corrupt);
+    }
+    if manual_entries.is_empty() && doc.final_rule.is_none() {
+        return Ok(default_manual_rules());
+    }
+    let mut rules = Vec::new();
+    if let Some(items) = manual_entries.first() {
+        for record in *items {
+            rules.push(decode_manual_rule_record(record, None)?);
+        }
+    }
+    if let Some(final_record) = &doc.final_rule {
+        let mut final_rule = ManualRule::final_rule(final_record.target())
+            .map_err(|_| ManualRuleStoreError::Corrupt)?;
+        final_rule.set_enabled(final_record.is_enabled());
+        rules.push(final_rule);
+    }
     normalize_loaded_rule_order(rules)
 }

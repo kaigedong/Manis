@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config_jsonc::LocalRuleGroupRecord;
+use crate::config_jsonc::{ManualRuleRecord, RuleGroupEntry};
 use crate::manual_rule::{ManualRule, decode_manual_rule_record, encode_manual_rule_record};
 
 use super::{
@@ -52,9 +52,48 @@ impl LocalRoutingRuleGroup {
     }
 }
 
+struct LocalGroupFields {
+    id: String,
+    name: String,
+    target: String,
+    enabled: bool,
+    items: Vec<ManualRuleRecord>,
+}
+
+impl LocalGroupFields {
+    fn from_entry(entry: RuleGroupEntry) -> Option<Self> {
+        match entry {
+            RuleGroupEntry::Local {
+                id,
+                name,
+                target,
+                enabled,
+                items,
+            } => Some(Self {
+                id,
+                name,
+                target,
+                enabled,
+                items,
+            }),
+            RuleGroupEntry::Manual { .. } | RuleGroupEntry::Remote { .. } => None,
+        }
+    }
+
+    fn into_entry(self) -> RuleGroupEntry {
+        RuleGroupEntry::Local {
+            id: self.id,
+            name: self.name,
+            target: self.target,
+            enabled: self.enabled,
+            items: self.items,
+        }
+    }
+}
+
 fn encode_local_group_records(
     groups: &[LocalRoutingRuleGroup],
-) -> Result<Vec<LocalRuleGroupRecord>, SubscriptionStoreError> {
+) -> Result<Vec<LocalGroupFields>, SubscriptionStoreError> {
     if groups.len() > MAX_ROUTING_RULE_GROUPS {
         return Err(SubscriptionStoreError::InvalidSource);
     }
@@ -68,20 +107,28 @@ fn encode_local_group_records(
             return Err(SubscriptionStoreError::InvalidSource);
         }
         let name = validate_subscription_source_name(&group.name)?;
-        let rules = group.rules.iter().map(encode_manual_rule_record).collect();
-        records.push(LocalRuleGroupRecord {
+        let items = group
+            .rules
+            .iter()
+            .map(|rule| {
+                let mut record = encode_manual_rule_record(rule);
+                record.target.clear();
+                record
+            })
+            .collect();
+        records.push(LocalGroupFields {
             id: group.id.clone(),
             name,
             target: group.target_policy.as_str().to_owned(),
             enabled: group.enabled,
-            rules,
+            items,
         });
     }
     Ok(records)
 }
 
 fn decode_local_group_records(
-    records: Vec<LocalRuleGroupRecord>,
+    records: Vec<LocalGroupFields>,
 ) -> Result<Vec<LocalRoutingRuleGroup>, SubscriptionStoreError> {
     if records.len() > MAX_ROUTING_RULE_GROUPS {
         return Err(SubscriptionStoreError::StoredSourceUnavailable);
@@ -91,7 +138,7 @@ fn decode_local_group_records(
     for record in records {
         if !valid_stored_id(&record.id, LOCAL_ROUTING_RULE_GROUP_PREFIX)
             || !seen.insert(record.id.clone())
-            || record.rules.len() > MAX_LOCAL_ROUTING_RULE_GROUP_RULES
+            || record.items.len() > MAX_LOCAL_ROUTING_RULE_GROUP_RULES
         {
             return Err(SubscriptionStoreError::StoredSourceUnavailable);
         }
@@ -100,7 +147,7 @@ fn decode_local_group_records(
         let target_policy = Name::parse(&record.target)
             .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
         let rules = record
-            .rules
+            .items
             .iter()
             .map(|rule| {
                 decode_manual_rule_record(rule, Some(target_policy.as_str()))
@@ -124,7 +171,12 @@ pub(crate) fn load_local_routing_rule_groups_in(
     require_clean_absolute_store(directory)?;
     let doc = crate::config_jsonc::load(directory)
         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-    decode_local_group_records(doc.local_rule_groups)
+    let records: Vec<LocalGroupFields> = doc
+        .rules
+        .into_iter()
+        .filter_map(LocalGroupFields::from_entry)
+        .collect();
+    decode_local_group_records(records)
 }
 
 pub(crate) fn save_local_routing_rule_groups_in(
@@ -137,7 +189,27 @@ pub(crate) fn save_local_routing_rule_groups_in(
         directory,
         |_| SubscriptionStoreError::StoreUnavailable,
         |doc| {
-            doc.local_rule_groups = records;
+            let mut by_id: BTreeMap<String, LocalGroupFields> = records
+                .into_iter()
+                .map(|record| (record.id.clone(), record))
+                .collect();
+            let mut updated_rules = Vec::with_capacity(doc.rules.len() + by_id.len());
+            for entry in std::mem::take(&mut doc.rules) {
+                match entry {
+                    RuleGroupEntry::Local { id, .. } => {
+                        if let Some(replacement) = by_id.remove(&id) {
+                            updated_rules.push(replacement.into_entry());
+                        }
+                    }
+                    other => updated_rules.push(other),
+                }
+            }
+            for group in groups {
+                if let Some(added) = by_id.remove(&group.id) {
+                    updated_rules.push(added.into_entry());
+                }
+            }
+            doc.rules = updated_rules;
             Ok(())
         },
     )
