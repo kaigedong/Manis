@@ -247,13 +247,15 @@ mod tests {
             &vec![
                 json!("IP-CIDR,100.64.0.0/10,Tailscale,no-resolve"),
                 json!("IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve"),
-                json!("DOMAIN-SUFFIX,ts.net,Tailscale"),
+                json!("AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR,100.64.0.0/10)),Tailscale"),
+                json!("AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR6,fd7a:115c:a1e0::/48)),Tailscale"),
                 json!("IP-CIDR,192.168.3.0/24,Tailscale,no-resolve"),
                 json!("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"),
                 json!("GEOIP,LAN,DIRECT,no-resolve"),
                 json!("MATCH,__MANIS_GLOBAL__"),
             ]
         );
+        assert!(!rules.contains(&json!("DOMAIN-SUFFIX,ts.net,Tailscale")));
 
         let proxy = &document["proxies"][0];
         assert_eq!(proxy["name"], "Tailscale");
@@ -303,7 +305,8 @@ mod tests {
             json!([
                 "IP-CIDR,100.64.0.0/10,Tailscale,no-resolve",
                 "IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve",
-                "DOMAIN-SUFFIX,ts.net,Tailscale",
+                "AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR,100.64.0.0/10)),Tailscale",
+                "AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR6,fd7a:115c:a1e0::/48)),Tailscale",
                 "IP-CIDR,192.168.50.0/24,Tailscale,no-resolve",
                 "MATCH,DIRECT",
             ])

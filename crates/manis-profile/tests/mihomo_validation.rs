@@ -214,3 +214,39 @@ fn generated_exit_ip_probe_passes_mihomo_validation() -> Result<(), Box<dyn std:
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires MANIS_MIHOMO_TEST_BINARY pointing to a local Mihomo executable"]
+fn generated_tailscale_profile_passes_mihomo_validation() -> Result<(), Box<dyn std::error::Error>>
+{
+    use manis_profile::TailscaleProxy;
+
+    let binary = std::env::var_os("MANIS_MIHOMO_TEST_BINARY")
+        .ok_or("MANIS_MIHOMO_TEST_BINARY is required")?;
+    let root = std::env::temp_dir().join(format!(
+        "manis-tailscale-mihomo-validation-{}",
+        std::process::id()
+    ));
+    if root.exists() {
+        fs::remove_dir_all(&root)?;
+    }
+    let mut profile = Profile::managed_empty(17_890)?;
+    let ts = TailscaleProxy::managed(Some("manis-mac"), None, None)?;
+    profile.attach_tailscale(ts, &["192.168.3.0/24".to_owned()])?;
+    let yaml = render_mihomo_yaml_with_tun(&profile, true)?;
+    let config = write_private_atomic(&root, "manis-generated.yaml", yaml.as_bytes())?;
+
+    let status = Command::new(binary)
+        .args(["-t", "-d"])
+        .arg(&root)
+        .arg("-f")
+        .arg(&config)
+        .status()?;
+
+    fs::remove_dir_all(root)?;
+    assert!(
+        status.success(),
+        "Mihomo rejected generated Tailscale fixture YAML"
+    );
+    Ok(())
+}

@@ -510,8 +510,8 @@ pub(crate) const TAILSCALE_IP_COPIED: LocalizedText =
 pub(crate) const TAILSCALE_ROUTING_LABEL: LocalizedText =
     LocalizedText::new("Active routes", "生效分流");
 pub(crate) const TAILSCALE_BUILTIN_ROUTES_SHORT: LocalizedText = LocalizedText::new(
-    "Built-in: 100.64.0.0/10 · fd7a:115c:a1e0::/48 · *.ts.net",
-    "内置：100.64.0.0/10 · fd7a:115c:a1e0::/48 · *.ts.net",
+    "Built-in: 100.64.0.0/10 · fd7a:115c:a1e0::/48 · tailnet *.ts.net",
+    "内置：100.64.0.0/10 · fd7a:115c:a1e0::/48 · 本组网 *.ts.net",
 );
 pub(crate) const TAILSCALE_EXIT_NODE_OFF: LocalizedText = LocalizedText::new("Not used", "未启用");
 pub(crate) const TAILSCALE_VIEW_CONNECTIONS: LocalizedText =
@@ -540,8 +540,8 @@ pub(crate) const TAILSCALE_HOSTNAME_PLACEHOLDER: LocalizedText =
 pub(crate) const TAILSCALE_SUBNETS: LocalizedText =
     LocalizedText::new("LAN subnet routes (CIDR)", "内网网段分流（CIDR）");
 pub(crate) const TAILSCALE_BUILTIN_ROUTES: LocalizedText = LocalizedText::new(
-    "Always routed to Tailscale: 100.64.0.0/10 · fd7a:115c:a1e0::/48 · *.ts.net",
-    "开启即自动置顶：100.64.0.0/10 · fd7a:115c:a1e0::/48 · *.ts.net",
+    "Always routed to Tailscale: 100.64.0.0/10 · fd7a:115c:a1e0::/48 · *.ts.net resolving to Tailscale IPs (public Funnel hosts use normal rules)",
+    "开启即自动置顶：100.64.0.0/10 · fd7a:115c:a1e0::/48，以及解析到内网 IP 的 *.ts.net（外部公网 Funnel 仍走正常分流）",
 );
 pub(crate) const TAILSCALE_SUBNET_PLACEHOLDER: LocalizedText =
     LocalizedText::new("For example: 192.168.1.0/24", "例如：192.168.1.0/24");

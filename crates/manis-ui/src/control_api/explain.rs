@@ -241,41 +241,56 @@ fn find_first_matching_rule(ctx: &ExplainContext<'_>, query: &MatchQuery<'_>) ->
     }
 }
 
+fn is_tailscale_magic_dns_host(host: &str) -> bool {
+    host == TAILSCALE_MAGIC_DNS_SUFFIX
+        || host
+            .strip_suffix(TAILSCALE_MAGIC_DNS_SUFFIX)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
 fn match_tailscale_rules(
     tailscale: &StoredTailscaleConfig,
     query: &MatchQuery<'_>,
 ) -> Option<(String, String, String)> {
-    if query
+    let is_ts_net = query.host_lower.is_some_and(is_tailscale_magic_dns_host);
+    let matches_v4 = query
         .ips
         .iter()
-        .any(|ip| matches_ipv4_cidr(*ip, TAILSCALE_IPV4_CIDR))
-    {
+        .any(|ip| matches_ipv4_cidr(*ip, TAILSCALE_IPV4_CIDR));
+    let matches_v6 = query
+        .ips
+        .iter()
+        .any(|ip| matches_ipv6_cidr(*ip, TAILSCALE_IPV6_CIDR));
+
+    if is_ts_net && matches_v4 {
+        return Some((
+            "tailscale".to_owned(),
+            format!(
+                "AND,((DOMAIN-SUFFIX,{TAILSCALE_MAGIC_DNS_SUFFIX}),(IP-CIDR,{TAILSCALE_IPV4_CIDR}))"
+            ),
+            TAILSCALE_PROXY_NAME.to_owned(),
+        ));
+    }
+    if is_ts_net && matches_v6 {
+        return Some((
+            "tailscale".to_owned(),
+            format!(
+                "AND,((DOMAIN-SUFFIX,{TAILSCALE_MAGIC_DNS_SUFFIX}),(IP-CIDR6,{TAILSCALE_IPV6_CIDR}))"
+            ),
+            TAILSCALE_PROXY_NAME.to_owned(),
+        ));
+    }
+    if matches_v4 {
         return Some((
             "tailscale".to_owned(),
             format!("IP-CIDR,{TAILSCALE_IPV4_CIDR},no-resolve"),
             TAILSCALE_PROXY_NAME.to_owned(),
         ));
     }
-    if query
-        .ips
-        .iter()
-        .any(|ip| matches_ipv6_cidr(*ip, TAILSCALE_IPV6_CIDR))
-    {
+    if matches_v6 {
         return Some((
             "tailscale".to_owned(),
             format!("IP-CIDR6,{TAILSCALE_IPV6_CIDR},no-resolve"),
-            TAILSCALE_PROXY_NAME.to_owned(),
-        ));
-    }
-    if query.host_lower.is_some_and(|host| {
-        host == TAILSCALE_MAGIC_DNS_SUFFIX
-            || host
-                .strip_suffix(TAILSCALE_MAGIC_DNS_SUFFIX)
-                .is_some_and(|prefix| prefix.ends_with('.'))
-    }) {
-        return Some((
-            "tailscale".to_owned(),
-            format!("DOMAIN-SUFFIX,{TAILSCALE_MAGIC_DNS_SUFFIX}"),
             TAILSCALE_PROXY_NAME.to_owned(),
         ));
     }
@@ -843,7 +858,6 @@ mod tests {
                 "Tailscale",
                 "IP-CIDR,100.64.0.0/10,no-resolve",
             ),
-            ("fnos.tail1234.ts.net", "Tailscale", "DOMAIN-SUFFIX,ts.net"),
             (
                 "192.168.3.12",
                 "Tailscale",
@@ -863,5 +877,54 @@ mod tests {
             assert_eq!(res.target_policy, expected_policy, "target={target}");
             assert_eq!(res.matched_rule, expected_rule, "target={target}");
         }
+
+        // *.ts.net requires DNS resolution so own-tailnet hosts route to Tailscale while external
+        // public Tailscale Funnel hosts fall through to normal routing rules.
+        let ts_params = ExplainParams {
+            target: "fnos.tail1234.ts.net".to_owned(),
+            process: None,
+            process_path: None,
+            port: None,
+        };
+        assert!(
+            needs_dns_resolution(&ts_params, &ctx),
+            "*.ts.net must request DNS resolution instead of blindly matching Tailscale"
+        );
+
+        let own_v4_ctx = ExplainContext {
+            resolved_ips: vec!["100.64.0.12".parse().expect("ipv4")],
+            ..ctx
+        };
+        let own_v4 = explain_route(&ts_params, &own_v4_ctx);
+        assert_eq!(own_v4.target_policy, "Tailscale");
+        assert_eq!(
+            own_v4.matched_rule,
+            "AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR,100.64.0.0/10))"
+        );
+
+        let own_v6_ctx = ExplainContext {
+            resolved_ips: vec!["fd7a:115c:a1e0::12".parse().expect("ipv6")],
+            ..own_v4_ctx
+        };
+        let own_v6 = explain_route(&ts_params, &own_v6_ctx);
+        assert_eq!(own_v6.target_policy, "Tailscale");
+        assert_eq!(
+            own_v6.matched_rule,
+            "AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR6,fd7a:115c:a1e0::/48))"
+        );
+
+        let funnel_params = ExplainParams {
+            target: "public-app.tail9999.ts.net".to_owned(),
+            process: None,
+            process_path: None,
+            port: Some(10000),
+        };
+        let funnel_ctx = ExplainContext {
+            resolved_ips: vec!["198.51.100.42".parse().expect("public funnel ipv4")],
+            ..own_v6_ctx
+        };
+        let funnel = explain_route(&funnel_params, &funnel_ctx);
+        assert_eq!(funnel.target_policy, "Proxy");
+        assert_eq!(funnel.matched_source, "final_fallback");
     }
 }
