@@ -1,3 +1,32 @@
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TransportError {
+    #[error("Manis daemon is not running: {0}")]
+    DaemonNotRunning(String),
+    #[error("control socket request timed out: {0}")]
+    Timeout(String),
+    #[error("control socket security check failed: {0}")]
+    SecurityViolation(String),
+    #[error("control socket response exceeded maximum size")]
+    ResponseTooLarge,
+    #[error("control socket protocol error: {0}")]
+    Protocol(String),
+    #[error("control socket I/O error: {0}")]
+    Io(String),
+}
+
+impl TransportError {
+    pub(crate) const fn code(&self) -> &'static str {
+        match self {
+            Self::DaemonNotRunning(_) => "daemon_not_running",
+            Self::Timeout(_) => "daemon_timeout",
+            Self::SecurityViolation(_) => "control_socket_unsafe",
+            Self::ResponseTooLarge => "response_too_large",
+            Self::Protocol(_) => "protocol_error",
+            Self::Io(_) => "transport_io_error",
+        }
+    }
+}
+
 #[cfg(unix)]
 mod unix_impl {
     use std::collections::VecDeque;
@@ -247,29 +276,57 @@ mod unix_impl {
     pub(crate) fn send_request(
         directory: &Path,
         request: &ControlRequest,
-    ) -> Result<ControlResponse, String> {
+    ) -> Result<ControlResponse, super::TransportError> {
+        use std::io::ErrorKind;
+
+        use super::TransportError;
+
+        const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+
         let path = socket_path_in(directory);
-        let meta = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(TransportError::DaemonNotRunning(error.to_string()));
+            }
+            Err(error) => return Err(TransportError::Io(error.to_string())),
+        };
         if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
-            return Err("control socket path is not a local socket".to_owned());
+            return Err(TransportError::SecurityViolation(
+                "control socket path is not a local socket".to_owned(),
+            ));
         }
-        let mut stream = UnixStream::connect(&path).map_err(|error| error.to_string())?;
+        let mut stream = UnixStream::connect(&path).map_err(|error| match error.kind() {
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
+                TransportError::DaemonNotRunning(error.to_string())
+            }
+            ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+                TransportError::Timeout(error.to_string())
+            }
+            _ => TransportError::Io(error.to_string()),
+        })?;
         let _ = stream.set_read_timeout(Some(SOCKET_IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(SOCKET_IO_TIMEOUT));
-        let mut payload = serde_json::to_string(request).map_err(|error| error.to_string())?;
+        let mut payload = serde_json::to_string(request)
+            .map_err(|error| TransportError::Protocol(error.to_string()))?;
         payload.push('\n');
-        stream
-            .write_all(payload.as_bytes())
-            .map_err(|error| error.to_string())?;
-        stream.flush().map_err(|error| error.to_string())?;
+        let map_io = |error: std::io::Error| match error.kind() {
+            ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+                TransportError::Timeout(error.to_string())
+            }
+            _ => TransportError::Io(error.to_string()),
+        };
+        stream.write_all(payload.as_bytes()).map_err(map_io)?;
+        stream.flush().map_err(map_io)?;
 
         let mut response_line = String::new();
-        let mut reader = BufReader::new(stream.take(4 * 1024 * 1024));
-        reader
-            .read_line(&mut response_line)
-            .map_err(|error| error.to_string())?;
+        let mut reader = BufReader::new(stream.take(MAX_RESPONSE_BYTES + 1));
+        reader.read_line(&mut response_line).map_err(map_io)?;
+        if response_line.len() as u64 > MAX_RESPONSE_BYTES {
+            return Err(TransportError::ResponseTooLarge);
+        }
         serde_json::from_str::<ControlResponse>(response_line.trim())
-            .map_err(|error| error.to_string())
+            .map_err(|error| TransportError::Protocol(error.to_string()))
     }
 
     #[cfg(test)]
@@ -328,6 +385,8 @@ pub(crate) fn install_in(
 pub(crate) fn send_request(
     _directory: &std::path::Path,
     _request: &super::protocol::ControlRequest,
-) -> Result<super::protocol::ControlResponse, String> {
-    Err("live control socket is only supported on Unix platforms".to_owned())
+) -> Result<super::protocol::ControlResponse, TransportError> {
+    Err(TransportError::DaemonNotRunning(
+        "live control socket is only supported on Unix platforms".to_owned(),
+    ))
 }

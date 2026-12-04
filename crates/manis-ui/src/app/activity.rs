@@ -31,20 +31,75 @@ pub(super) struct ActivityLiveState {
 #[derive(Clone, Eq, PartialEq)]
 struct ActivityLiveCacheKey {
     connections_generation: u64,
-    connections_ptr: usize,
-    connections_len: usize,
-    first_conn_len: Option<usize>,
-    last_conn_len: Option<usize>,
+    connections_fingerprint: u64,
     active_filter: ActivityRouteFilter,
     normalized_query: String,
     language: Language,
-    manual_rules_ptr: usize,
-    manual_rules_len: usize,
-    local_groups_ptr: usize,
-    local_groups_len: usize,
-    rule_sources_ptr: usize,
-    rule_sources_len: usize,
-    group_order_len: usize,
+    routing_fingerprint: u64,
+}
+
+fn fingerprint_connections(connections: &[Connection]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    connections.len().hash(&mut hasher);
+    if let Some(first) = connections.first() {
+        first.id.hash(&mut hasher);
+        first.upload.hash(&mut hasher);
+        first.download.hash(&mut hasher);
+    }
+    if let Some(last) = connections.last() {
+        last.id.hash(&mut hasher);
+        last.upload.hash(&mut hasher);
+        last.download.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn fingerprint_routing_state(
+    manual_rules: &[crate::manual_rule::ManualRule],
+    local_groups: &[crate::mihomo::LocalRoutingRuleGroup],
+    rule_sources: &[crate::mihomo::StoredQxRuleSource],
+    group_order: &[String],
+) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    manual_rules.len().hash(&mut hasher);
+    for rule in manual_rules {
+        rule.is_enabled().hash(&mut hasher);
+        rule.target().hash(&mut hasher);
+        rule.is_final().hash(&mut hasher);
+        for condition in rule.conditions() {
+            condition.kind().storage_key().hash(&mut hasher);
+            condition.parameter().hash(&mut hasher);
+        }
+    }
+    local_groups.len().hash(&mut hasher);
+    for group in local_groups {
+        group.id.hash(&mut hasher);
+        group.name.hash(&mut hasher);
+        group.enabled.hash(&mut hasher);
+        group.target_policy.as_str().hash(&mut hasher);
+        group.rules.len().hash(&mut hasher);
+        for rule in &group.rules {
+            rule.is_enabled().hash(&mut hasher);
+            for condition in rule.conditions() {
+                condition.kind().storage_key().hash(&mut hasher);
+                condition.parameter().hash(&mut hasher);
+            }
+        }
+    }
+    rule_sources.len().hash(&mut hasher);
+    for source in rule_sources {
+        source.id.hash(&mut hasher);
+        source.name.hash(&mut hasher);
+        source.enabled.hash(&mut hasher);
+        source.target_policy.as_str().hash(&mut hasher);
+        source.rule_count.hash(&mut hasher);
+        source.content.len().hash(&mut hasher);
+        source.last_successful_update_unix_secs.hash(&mut hasher);
+    }
+    group_order.hash(&mut hasher);
+    hasher.finish()
 }
 
 type ActivityVisibleIndices = Rc<Vec<(usize, Option<String>)>>;
@@ -162,26 +217,16 @@ impl ManisApp {
     ) -> ActivityLiveViewData {
         let cache_key = ActivityLiveCacheKey {
             connections_generation: self.active_connections_generation,
-            connections_ptr: self.active_connections.as_ptr() as usize,
-            connections_len: self.active_connections.len(),
-            first_conn_len: self
-                .active_connections
-                .first()
-                .and_then(|conn| conn.id.as_ref().map(String::len)),
-            last_conn_len: self
-                .active_connections
-                .last()
-                .and_then(|conn| conn.id.as_ref().map(String::len)),
+            connections_fingerprint: fingerprint_connections(&self.active_connections),
             active_filter,
             normalized_query: normalized_query.to_owned(),
             language,
-            manual_rules_ptr: self.manual_rules.as_ptr() as usize,
-            manual_rules_len: self.manual_rules.len(),
-            local_groups_ptr: self.local_rule_groups.as_ptr() as usize,
-            local_groups_len: self.local_rule_groups.len(),
-            rule_sources_ptr: self.rule_sources.sources.as_ptr() as usize,
-            rule_sources_len: self.rule_sources.sources.len(),
-            group_order_len: self.rule_sources.group_order.len(),
+            routing_fingerprint: fingerprint_routing_state(
+                &self.manual_rules,
+                &self.local_rule_groups,
+                &self.rule_sources.sources,
+                &self.rule_sources.group_order,
+            ),
         };
         if let Some(cached) = self.activity_live.cached_view.borrow().as_ref()
             && cached.key == cache_key

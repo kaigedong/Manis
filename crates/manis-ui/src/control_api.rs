@@ -55,10 +55,15 @@ pub(crate) fn execute_in_store(directory: &Path, request: &ControlRequest) -> Co
     if let ControlRequest::ValidateConfig(params) = request {
         return validate_config(&params.content);
     }
-    if let Ok(response) = server::send_request(directory, request) {
-        return response;
+    match server::send_request(directory, request) {
+        Ok(response) => response,
+        Err(server::TransportError::DaemonNotRunning(_)) => {
+            offline::execute_offline(directory, request)
+        }
+        Err(error) => {
+            ControlResponse::err(ResponseSource::LiveDaemon, error.code(), error.to_string())
+        }
     }
-    offline::execute_offline(directory, request)
 }
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -147,7 +152,7 @@ pub(crate) fn filter_connections(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_ascii_lowercase);
-    let limit = filter.limit.unwrap_or(50).min(500);
+    let limit = filter.limit.unwrap_or(50).clamp(1, 500);
 
     let mut matched = Vec::new();
     for connection in connections {

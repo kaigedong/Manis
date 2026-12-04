@@ -4,9 +4,10 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-
-use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::{Layer, layer::Context, prelude::*};
 
@@ -21,6 +22,7 @@ static NEXT_LOG_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static UI_LOG_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_OPERATION_ID: AtomicU64 = AtomicU64::new(1);
 static DIAGNOSTICS: OnceLock<Arc<Mutex<Diagnostics>>> = OnceLock::new();
+static LOG_FILE_LOCK: Mutex<()> = Mutex::new(());
 static EVENT_DISPATCH: OnceLock<tracing::Dispatch> = OnceLock::new();
 const EVENT_TARGET: &str = "manis::events";
 
@@ -226,40 +228,87 @@ impl<S: tracing::Subscriber> Layer<S> for EventLayer {
         let Some(name) = fields.event else {
             return;
         };
-        let mut diagnostics = self
+        let path = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut entry = UiLogEntry {
-            // Assign under the ring/file lock so concurrent operations remain sequence ordered.
-            sequence: NEXT_LOG_SEQUENCE.fetch_add(1, Ordering::Relaxed),
-            timestamp_ms: now_ms(),
-            level: event.metadata().level().as_str().to_owned(),
-            operation_id: fields.operation_id,
-            event: name,
-            detail: fields.detail,
-        };
-        if let Some(path) = diagnostics.path.as_deref() {
-            match append_line(path, &entry) {
-                Ok(()) => diagnostics.durable_error = None,
-                Err(error) => {
-                    let message = error.to_string();
-                    if diagnostics.durable_error.as_deref() != Some(message.as_str()) {
-                        eprintln!("Manis durable diagnostic log failed: {message}");
-                    }
-                    diagnostics.durable_error = Some(message);
-                    let detail = match entry.detail.take() {
-                        Some(detail) => format!("{detail} · durable diagnostic sink failed"),
-                        None => "durable diagnostic sink failed".to_owned(),
-                    };
-                    entry.detail = Some(sanitize_detail(&detail));
-                }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .path
+            .clone();
+        // Serialize disk writes with `LOG_FILE_LOCK` without holding `self.state` across blocking
+        // I/O so UI readers (`recent_ui_logs`, `ui_log_count`) never stall on filesystem latency,
+        // while keeping `sequence` strictly monotonic in both the ring buffer and the log file.
+        if let Some(log_path) = path {
+            let io_guard = LOG_FILE_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut entry = UiLogEntry {
+                sequence: NEXT_LOG_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+                timestamp_ms: now_ms(),
+                level: event.metadata().level().as_str().to_owned(),
+                operation_id: fields.operation_id,
+                event: name,
+                detail: fields.detail,
+            };
+            let durable_result = append_line(&log_path, &entry);
+            if durable_result.is_err() {
+                let detail = match entry.detail.take() {
+                    Some(detail) => format!("{detail} · durable diagnostic sink failed"),
+                    None => "durable diagnostic sink failed".to_owned(),
+                };
+                entry.detail = Some(sanitize_detail(&detail));
             }
+            let stderr_line = self.stderr.then(|| format_line(&entry));
+            let durable_err_to_print = {
+                let mut diagnostics = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let err_notice = match durable_result {
+                    Ok(()) => {
+                        diagnostics.durable_error = None;
+                        None
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        let should_print =
+                            diagnostics.durable_error.as_deref() != Some(message.as_str());
+                        diagnostics.durable_error = Some(message.clone());
+                        should_print.then_some(message)
+                    }
+                };
+                push_bounded(&mut diagnostics.logs, entry);
+                err_notice
+            };
+            drop(io_guard);
+            if let Some(message) = durable_err_to_print {
+                eprintln!("Manis durable diagnostic log failed: {message}");
+            }
+            if let Some(line) = stderr_line {
+                eprintln!("{line}");
+            }
+            return;
         }
-        if self.stderr {
-            eprintln!("{}", format_line(&entry));
+
+        let stderr_line = {
+            let mut diagnostics = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = UiLogEntry {
+                sequence: NEXT_LOG_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+                timestamp_ms: now_ms(),
+                level: event.metadata().level().as_str().to_owned(),
+                operation_id: fields.operation_id,
+                event: name,
+                detail: fields.detail,
+            };
+            let stderr_line = self.stderr.then(|| format_line(&entry));
+            push_bounded(&mut diagnostics.logs, entry);
+            stderr_line
+        };
+        if let Some(line) = stderr_line {
+            eprintln!("{line}");
         }
-        push_bounded(&mut diagnostics.logs, entry);
     }
 }
 
@@ -337,13 +386,31 @@ fn append_line(path: &Path, entry: &UiLogEntry) -> std::io::Result<()> {
             "diagnostic log path has no parent",
         )
     })?;
-    fs::create_dir_all(parent)?;
+    match fs::symlink_metadata(parent) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "diagnostic log parent directory is unsafe",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(parent)?;
+        }
+        Err(error) => return Err(error),
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
     }
-    match fs::metadata(path) {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "diagnostic log path is unsafe",
+            ));
+        }
         Ok(metadata) if metadata.len() > MAX_LOG_BYTES => {
             let previous = path.with_extension("log.previous");
             fs::rename(path, previous)?;
@@ -357,7 +424,7 @@ fn append_line(path: &Path, entry: &UiLogEntry) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options.open(path)?;
     writeln!(file, "{}", format_line(entry))
@@ -431,51 +498,47 @@ fn parse_legacy_line(line: &str) -> Option<UiLogEntry> {
 }
 
 fn sanitize_detail(value: &str) -> String {
-    let mut sanitized = String::with_capacity(value.len().min(MAX_DETAIL_CHARS));
-    let mut written = 0;
+    static URL_RE: OnceLock<Regex> = OnceLock::new();
+    static BEARER_RE: OnceLock<Regex> = OnceLock::new();
+    static TSKEY_RE: OnceLock<Regex> = OnceLock::new();
+    static SECRET_KV_RE: OnceLock<Regex> = OnceLock::new();
+
+    let url_re = URL_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:https?|vless|vmess|trojan|ssr?|hysteria2|hy2|tuic|socks5?|wg|anytls)://\S+",
+        )
+        .expect("static redaction regex is valid")
+    });
+    let bearer_re = BEARER_RE
+        .get_or_init(|| Regex::new(r"(?i)\bBearer\s+\S+").expect("static redaction regex"));
+    let tskey_re =
+        TSKEY_RE.get_or_init(|| Regex::new(r"tskey-[A-Za-z0-9_-]+").expect("static regex"));
+    let secret_kv_re = SECRET_KV_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(token|secret|password|auth_key|auth-key|uuid)=[^&\s,;]+")
+            .expect("static redaction regex")
+    });
+
+    // Normalize whitespace first so multi-line details collapse to a single safe log line and
+    // `Bearer <token>` stays adjacent regardless of tabs or line breaks.
+    let collapsed: String = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let step1 = url_re.replace_all(&collapsed, "<redacted-url>");
+    let step2 = bearer_re.replace_all(&step1, "Bearer <redacted-token>");
+    let step3 = tskey_re.replace_all(&step2, "<redacted-token>");
+    let redacted = secret_kv_re.replace_all(&step3, "<redacted-token>");
+
+    let mut sanitized = String::with_capacity(redacted.len().min(MAX_DETAIL_CHARS));
     let mut truncated = false;
-    for word in value.split_whitespace() {
-        let replacement = if ["http://", "https://", "vless://"]
-            .iter()
-            .any(|prefix| contains_ascii_case_insensitive(word, prefix))
-        {
-            "<redacted-url>"
-        } else if contains_ascii_case_insensitive(word, "token=") {
-            "<redacted-token>"
-        } else {
-            word
-        };
-        if !sanitized.is_empty() {
-            if written == MAX_DETAIL_CHARS {
-                truncated = true;
-                break;
-            }
-            sanitized.push(' ');
-            written += 1;
-        }
-        for character in replacement.chars() {
-            if written == MAX_DETAIL_CHARS {
-                truncated = true;
-                break;
-            }
-            sanitized.push(character);
-            written += 1;
-        }
-        if truncated {
+    for (written, character) in redacted.chars().enumerate() {
+        if written == MAX_DETAIL_CHARS {
+            truncated = true;
             break;
         }
+        sanitized.push(character);
     }
     if truncated {
         sanitized.push('…');
     }
     sanitized
-}
-
-fn contains_ascii_case_insensitive(value: &str, needle: &str) -> bool {
-    value
-        .as_bytes()
-        .windows(needle.len())
-        .any(|candidate| candidate.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 fn sanitize_fragment(value: &str) -> String {
@@ -719,6 +782,30 @@ mod tests {
         assert!(!detail.contains("example.invalid"));
         assert!(!detail.contains('\n'));
         assert!(detail.contains("<redacted-url>"));
+    }
+
+    #[test]
+    fn dynamic_details_redact_proxy_schemes_bearer_and_tailscale_keys() {
+        let detail = sanitize_detail(
+            "trojan://pass@host:443 vmess://abc123 ss://secret@1.2.3.4:8388 hy2://pw@h:443 \
+             Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig \
+             tskey-auth-kSecretKey999 secret=my_ctrl_secret password=hunter2",
+        );
+
+        for leaked in [
+            "pass@host",
+            "abc123",
+            "1.2.3.4",
+            "pw@h",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "kSecretKey999",
+            "my_ctrl_secret",
+            "hunter2",
+        ] {
+            assert!(!detail.contains(leaked), "leaked {leaked} in: {detail}");
+        }
+        assert!(detail.contains("<redacted-url>"));
+        assert!(detail.contains("<redacted-token>"));
     }
 
     #[test]

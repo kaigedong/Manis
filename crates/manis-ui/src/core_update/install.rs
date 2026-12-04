@@ -128,7 +128,19 @@ pub(super) fn rename_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(not(unix))]
 pub(super) fn rename_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::rename(from, to)
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+            ) && to.exists() =>
+        {
+            fs::remove_file(to)?;
+            fs::rename(from, to)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn remove_file_if_exists(path: &Path) {

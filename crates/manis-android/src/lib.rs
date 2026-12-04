@@ -14,11 +14,13 @@
 // workspace-wide Windows and macOS checks compile without pretending a desktop build has a JNI.
 #![cfg(unix)]
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 mod model;
 
@@ -43,6 +45,7 @@ static CORE: Mutex<Option<Child>> = Mutex::new(None);
 ///
 /// `Native.kt` documents `IllegalStateException` as the only failure signal, so JNI errors are
 /// folded into the same contract instead of escaping as a different exception.
+#[derive(Debug)]
 enum BridgeError {
     Message(String),
     Jni(jni::errors::Error),
@@ -97,17 +100,147 @@ impl<T: Default> ErrorPolicy<T, BridgeError> for ThrowIllegalStateAndDefault {
     }
 }
 
-fn string_arg(env: &Env<'_>, value: JString<'_>) -> Result<String, BridgeError> {
+fn string_arg(env: &Env<'_>, value: &JString<'_>) -> Result<String, BridgeError> {
     value
         .mutf8_chars(env)
         .map(String::from)
         .map_err(|_error| BridgeError::Message("argument was not a valid UTF-8 string".to_owned()))
 }
 
+fn lock_core() -> MutexGuard<'static, Option<Child>> {
+    CORE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn stop_running_core() {
+    let mut core = lock_core();
+    if let Some(mut running) = core.take() {
+        let _ = running.kill();
+        let _ = running.wait();
+    }
+}
+
+fn create_core_log(data_directory: &Path) -> Result<File, BridgeError> {
+    fs::create_dir_all(data_directory).map_err(|error| {
+        BridgeError::Message(format!("data directory could not be created: {error}"))
+    })?;
+    let log_path = data_directory.join("core.log");
+    match fs::symlink_metadata(&log_path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(BridgeError::Message(
+                    "core log path must not be a symlink".to_owned(),
+                ));
+            }
+            if !metadata.is_file() {
+                return Err(BridgeError::Message(
+                    "core log path must be a regular file".to_owned(),
+                ));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(BridgeError::Message(format!(
+                "core log metadata could not be inspected: {error}"
+            )));
+        }
+    }
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600);
+    let file = options
+        .open(&log_path)
+        .map_err(|error| BridgeError::Message(format!("core log could not be created: {error}")))?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|error| {
+            BridgeError::Message(format!("core log permissions could not be set: {error}"))
+        })?;
+    Ok(file)
+}
+
+#[allow(unsafe_code)]
+fn attach_tun_descriptor(command: &mut Command, file_descriptor: i32) {
+    // SAFETY: the closure runs in the forked child before `exec` and only calls
+    // async-signal-safe `libc` functions (`fcntl`, `dup2`, `close`) on values captured by copy.
+    unsafe {
+        command.pre_exec(move || {
+            if file_descriptor == TUN_DESCRIPTOR {
+                // POSIX `dup2(fd, fd)` is a no-op and does not clear `FD_CLOEXEC`.
+                if libc::fcntl(TUN_DESCRIPTOR, libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            } else {
+                if libc::dup2(file_descriptor, TUN_DESCRIPTOR) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                libc::close(file_descriptor);
+            }
+            Ok(())
+        });
+    }
+}
+
+fn start_core(
+    binary: &str,
+    data_directory: &str,
+    config_path: &str,
+    secret: &str,
+    file_descriptor: jint,
+) -> Result<jint, BridgeError> {
+    if file_descriptor < 0 {
+        return Err(BridgeError::Message(
+            "the VPN descriptor is invalid".to_owned(),
+        ));
+    }
+    stop_running_core();
+
+    let log = create_core_log(Path::new(data_directory))?;
+    let stderr = log.try_clone().map_err(|error| {
+        BridgeError::Message(format!("core log could not be duplicated: {error}"))
+    })?;
+
+    let mut command = Command::new(binary);
+    command
+        .arg("-d")
+        .arg(data_directory)
+        .arg("-f")
+        .arg(config_path)
+        .arg("-ext-ctl")
+        .arg(CONTROLLER_ADDRESS)
+        .arg("-secret")
+        .arg(secret)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr));
+
+    attach_tun_descriptor(&mut command, file_descriptor);
+
+    // The Java host keeps the VpnService descriptor open so the core can be restarted with
+    // the same interface after a configuration change; the child only gets its own
+    // duplicate.
+    let child = command
+        .spawn()
+        .map_err(|error| BridgeError::Message(format!("core could not be started: {error}")))?;
+    let pid = child.id();
+    let mut core = lock_core();
+    if let Some(mut previous) = core.replace(child) {
+        let _ = previous.kill();
+        let _ = previous.wait();
+    }
+    Ok(i32::try_from(pid).unwrap_or(-1))
+}
+
 /// Renders the mobile workspace document into a runtime configuration.
 ///
 /// Returns a JSON envelope (`{"yaml": ..., "warnings": [...], "providers": n, ...}`) and throws
 /// `IllegalStateException` on failure. Warnings never contain subscription credentials.
+#[allow(unsafe_code)]
+// SAFETY: JNI resolves this exact unmangled symbol for `dev.manis.app.core.Native.renderConfig`;
+// the name is unique in this `cdylib` and follows the JNI C ABI.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_manis_app_core_Native_renderConfig<'frame>(
     mut unowned_env: EnvUnowned<'frame>,
@@ -117,7 +250,7 @@ pub extern "system" fn Java_dev_manis_app_core_Native_renderConfig<'frame>(
 ) -> jstring {
     unowned_env
         .with_env(|env| -> Result<jstring, BridgeError> {
-            let config = string_arg(env, config_json)?;
+            let config = string_arg(env, &config_json)?;
             let envelope =
                 model::compile(&config, file_descriptor).map_err(BridgeError::Message)?;
             Ok(env.new_string(envelope)?.into_raw())
@@ -128,6 +261,9 @@ pub extern "system" fn Java_dev_manis_app_core_Native_renderConfig<'frame>(
 /// Starts the bundled core with `file_descriptor` duplicated to fd 3.
 ///
 /// Returns the child pid on success and throws `IllegalStateException` on failure.
+#[allow(unsafe_code)]
+// SAFETY: JNI resolves this exact unmangled symbol for `dev.manis.app.core.Native.startCore`;
+// the name is unique in this `cdylib` and follows the JNI C ABI.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_manis_app_core_Native_startCore<'frame>(
     mut unowned_env: EnvUnowned<'frame>,
@@ -140,85 +276,66 @@ pub extern "system" fn Java_dev_manis_app_core_Native_startCore<'frame>(
 ) -> jint {
     unowned_env
         .with_env(|env| -> Result<jint, BridgeError> {
-            let binary = string_arg(env, binary)?;
-            let data_directory = string_arg(env, data_directory)?;
-            let config_path = string_arg(env, config_path)?;
-            let secret = string_arg(env, secret)?;
-            if file_descriptor < 0 {
-                return Err(BridgeError::Message(
-                    "the VPN descriptor is invalid".to_owned(),
-                ));
-            }
-            if let Ok(mut core) = CORE.lock()
-                && let Some(mut running) = core.take()
-            {
-                let _ = running.kill();
-                let _ = running.wait();
-            }
-            fs::create_dir_all(&data_directory).map_err(|error| {
-                BridgeError::Message(format!("data directory could not be created: {error}"))
-            })?;
-            let log = File::create(format!("{data_directory}/core.log")).map_err(|error| {
-                BridgeError::Message(format!("core log could not be created: {error}"))
-            })?;
-            let stderr = log.try_clone().map_err(|error| {
-                BridgeError::Message(format!("core log could not be duplicated: {error}"))
-            })?;
-
-            let mut command = Command::new(&binary);
-            command
-                .arg("-d")
-                .arg(&data_directory)
-                .arg("-f")
-                .arg(&config_path)
-                .arg("-ext-ctl")
-                .arg(CONTROLLER_ADDRESS)
-                .arg("-secret")
-                .arg(&secret)
-                .env_clear()
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(log))
-                .stderr(Stdio::from(stderr));
-
-            // SAFETY: the closure runs in the forked child before exec and only calls
-            // async-signal-safe libc functions on values captured by copy.
-            unsafe {
-                command.pre_exec(move || {
-                    if libc::dup2(file_descriptor, TUN_DESCRIPTOR) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    if file_descriptor != TUN_DESCRIPTOR {
-                        libc::close(file_descriptor);
-                    }
-                    Ok(())
-                });
-            }
-
-            // The Java host keeps the VpnService descriptor open so the core can be restarted with
-            // the same interface after a configuration change; the child only gets its own
-            // duplicate.
-            let child = command.spawn().map_err(|error| {
-                BridgeError::Message(format!("core could not be started: {error}"))
-            })?;
-            let pid = child.id();
-            CORE.lock()
-                .map_err(|_poisoned| BridgeError::Message("core state is unavailable".to_owned()))?
-                .replace(child);
-            Ok(i32::try_from(pid).unwrap_or(-1))
+            let binary = string_arg(env, &binary)?;
+            let data_directory = string_arg(env, &data_directory)?;
+            let config_path = string_arg(env, &config_path)?;
+            let secret = string_arg(env, &secret)?;
+            start_core(
+                &binary,
+                &data_directory,
+                &config_path,
+                &secret,
+                file_descriptor,
+            )
         })
         .resolve::<ThrowIllegalStateAndDefault>()
 }
 
 /// Stops the core started by [`Java_dev_manis_app_core_Native_startCore`], if any.
+#[allow(unsafe_code)]
+// SAFETY: JNI resolves this exact unmangled symbol for `dev.manis.app.core.Native.stopCore`;
+// the name is unique in this `cdylib` and follows the JNI C ABI.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_manis_app_core_Native_stopCore<'frame>(
     _unowned_env: EnvUnowned<'frame>,
     _this: JObject<'frame>,
 ) {
-    if let Ok(mut core) = CORE.lock()
-        && let Some(mut running) = core.take()
-    {
-        let _ = running.kill();
-        let _ = running.wait();
+    stop_running_core();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    use super::create_core_log;
+
+    #[test]
+    fn create_core_log_sets_private_mode_and_rejects_symlinks() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("manis-android-core-log-test-{pid}"));
+        let _ = fs::remove_dir_all(&dir);
+
+        let log = create_core_log(&dir).expect("core log is created");
+        drop(log);
+        let log_path = dir.join("core.log");
+        let mode = fs::symlink_metadata(&log_path)
+            .expect("core log metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        fs::remove_file(&log_path).expect("remove core log");
+        let target = dir.join("target.log");
+        fs::write(&target, b"target").expect("write target");
+        symlink(&target, &log_path).expect("create symlink");
+
+        let error = create_core_log(&dir)
+            .expect_err("symlinked core log must be rejected")
+            .to_string();
+        assert!(error.contains("symlink"), "unexpected error: {error}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

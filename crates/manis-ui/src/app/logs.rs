@@ -39,6 +39,7 @@ const LOG_ROW_HEIGHT: f32 = 38.0;
 #[derive(Default)]
 pub(super) struct LogsWorkspaceState {
     source_filter: LogSourceFilter,
+    level_filter: LogLevelFilter,
     paused: Option<PausedLogSnapshot>,
     cleared_kernel_seq: u64,
     cleared_ui_seq: u64,
@@ -255,7 +256,7 @@ impl ManisApp {
         };
         let query = logs_search_query(self, cx);
         let normalized_query = query.to_lowercase();
-        let level_filter = log_level_filter();
+        let level_filter = self.logs_state.level_filter;
         let source_filter = self.logs_state.source_filter;
         let language = self.language();
         let offset_seconds = local_utc_offset_seconds();
@@ -796,7 +797,7 @@ impl ManisApp {
     /// Copies the entries the current search, source, and level filters leave visible.
     fn copy_logs_to_clipboard(&mut self, cx: &mut gpui::Context<Self>) {
         let normalized_query = logs_search_query(self, cx).to_lowercase();
-        let level_filter = log_level_filter();
+        let level_filter = self.logs_state.level_filter;
         let source_filter = self.logs_state.source_filter;
         let language = self.language();
         let offset_seconds = local_utc_offset_seconds();
@@ -996,20 +997,6 @@ impl LogLevelFilter {
     }
 }
 
-// A level filter is a view preference the workspace owns no state for, so it is kept beside the
-// workspace's own thread of control rather than on the application.
-thread_local! {
-    static LOG_LEVEL_FILTER: Cell<LogLevelFilter> = const { Cell::new(LogLevelFilter::All) };
-}
-
-fn log_level_filter() -> LogLevelFilter {
-    LOG_LEVEL_FILTER.with(Cell::get)
-}
-
-fn set_log_level_filter(filter: LogLevelFilter) {
-    LOG_LEVEL_FILTER.with(|cell| cell.set(filter));
-}
-
 /// The severity a log level names, independent of how the kernel spells it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum LogLevel {
@@ -1187,9 +1174,9 @@ fn log_level_segments(
                     button.text_color(theme.text_secondary).cursor_pointer()
                 })
                 .child(content)
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    set_log_level_filter(filter);
+                    this.logs_state.level_filter = filter;
                     cx.notify();
                 })),
         );
@@ -2160,9 +2147,10 @@ mod tests {
             "logs.copy.fixture",
             "visible detail",
         );
-        super::set_log_level_filter(super::LogLevelFilter::Info);
-
         cx.update(|window, cx| {
+            app.update(cx, |app, _| {
+                app.logs_state.level_filter = super::LogLevelFilter::Info;
+            });
             window.draw(cx).clear(cx);
             app.update(cx, super::ManisApp::copy_logs_to_clipboard);
         });
@@ -2178,7 +2166,6 @@ mod tests {
             // host locale, so assert the pair rather than one fixed translation.
             assert_eq!(app.status, super::logs_copied(app.language()));
         });
-        super::set_log_level_filter(super::LogLevelFilter::All);
     }
 
     #[test]

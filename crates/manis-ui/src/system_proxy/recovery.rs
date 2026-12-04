@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -147,107 +147,21 @@ pub(super) fn write_recovery_snapshot_at(
                 .to_owned(),
         ));
     };
-    prepare_recovery_directory(directory, language)?;
-
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(RECOVERY_FILE);
-    let temporary = directory.join(format!(".{file_name}.{}.tmp", std::process::id()));
-    let _ = fs::remove_file(&temporary);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|_error| {
+    manis_profile::write_private_atomic(directory, file_name, contents.as_bytes()).map_err(
+        |_error| {
             SystemProxyError::CommandFailed(
                 language
                     .localized(
-                        copy::system_proxy::COULD_NOT_CREATE_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT,
+                        copy::system_proxy::COULD_NOT_WRITE_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT,
                     )
                     .to_owned(),
             )
-        })?;
-    #[cfg(unix)]
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|_error| {
-            SystemProxyError::CommandFailed(
-                language
-                    .localized(
-                        copy::system_proxy::COULD_NOT_PROTECT_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT,
-                    )
-                    .to_owned(),
-            )
-        })?;
-    file.write_all(contents.as_bytes()).map_err(|_error| {
-        SystemProxyError::CommandFailed(
-            language
-                .localized(copy::system_proxy::COULD_NOT_WRITE_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT)
-                .to_owned(),
-        )
-    })?;
-    file.sync_all().map_err(|_error| {
-        SystemProxyError::CommandFailed(
-            language
-                .localized(copy::system_proxy::COULD_NOT_FLUSH_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT)
-                .to_owned(),
-        )
-    })?;
-    drop(file);
-    fs::rename(&temporary, path).map_err(|_error| {
-        let _ = fs::remove_file(&temporary);
-        SystemProxyError::CommandFailed(
-            language
-                .localized(
-                    copy::system_proxy::COULD_NOT_REPLACE_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT,
-                )
-                .to_owned(),
-        )
-    })
-}
-
-fn prepare_recovery_directory(
-    directory: &Path,
-    language: Language,
-) -> Result<(), SystemProxyError> {
-    match fs::symlink_metadata(directory) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return Err(SystemProxyError::CommandFailed(
-                language
-                    .localized(copy::system_proxy::MANIS_SYSTEM_PROXY_RECOVERY_DIRECTORY_IS_UNSAFE)
-                    .to_owned(),
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(directory).map_err(|_error| {
-                SystemProxyError::CommandFailed(
-                    language
-                        .localized(copy::system_proxy::COULD_NOT_CREATE_MANIS_SYSTEM_PROXY_RECOVERY_DIRECTORY)
-                        .to_owned(),
-                )
-            })?;
-        }
-        Err(_error) => {
-            return Err(SystemProxyError::CommandFailed(
-                language
-                    .localized(
-                        copy::system_proxy::COULD_NOT_INSPECT_MANIS_SYSTEM_PROXY_RECOVERY_DIRECTORY,
-                    )
-                    .to_owned(),
-            ));
-        }
-    }
-    #[cfg(unix)]
-    fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).map_err(|_error| {
-        SystemProxyError::CommandFailed(
-            language
-                .localized(
-                    copy::system_proxy::COULD_NOT_PROTECT_MANIS_SYSTEM_PROXY_RECOVERY_DIRECTORY,
-                )
-                .to_owned(),
-        )
-    })?;
+        },
+    )?;
     Ok(())
 }
 
@@ -284,22 +198,10 @@ pub(super) fn rollback_failed_message(language: Language) -> SystemProxyError {
 }
 
 pub(super) fn encode_string(value: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(value.len() * 2);
-    for byte in value.as_bytes() {
-        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    encoded
+    hex::encode(value.as_bytes())
 }
 
 pub(super) fn decode_string(value: &str) -> Option<String> {
-    if !value.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(value.len() / 2);
-    for index in (0..value.len()).step_by(2) {
-        bytes.push(u8::from_str_radix(&value[index..index + 2], 16).ok()?);
-    }
+    let bytes = hex::decode(value).ok()?;
     String::from_utf8(bytes).ok()
 }

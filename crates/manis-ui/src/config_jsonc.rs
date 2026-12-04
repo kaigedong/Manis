@@ -72,42 +72,38 @@ fn kind_of(name: &str) -> Kind {
     }
 }
 
+const TAILSCALE_STATE_KEY: &str = "tailscale.state";
+
 fn is_hex_field(key: &str) -> bool {
     matches!(
         key,
-        "name" | "filter" | "url" | "target" | "proxy-dns" | "proxy-dns-disabled"
+        "name"
+            | "filter"
+            | "url"
+            | "target"
+            | "proxy-dns"
+            | "proxy-dns-disabled"
+            | "hostname"
+            | "control-url"
+            | "exit-node"
     )
 }
 
+fn is_redacted_export_field(entry_name: &str, key: &str) -> bool {
+    entry_name == TAILSCALE_STATE_KEY && key == "auth-key"
+}
+
 fn decode_field(value: &str) -> String {
-    match hex_decode(value) {
-        Some(bytes) => String::from_utf8(bytes).unwrap_or_else(|_| value.to_owned()),
-        None => value.to_owned(),
+    match hex::decode(value) {
+        Ok(bytes) if !bytes.is_empty() => {
+            String::from_utf8(bytes).unwrap_or_else(|_| value.to_owned())
+        }
+        _ => value.to_owned(),
     }
 }
 
 fn encode_field(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() * 2);
-    for byte in value.as_bytes() {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
-
-fn hex_decode(value: &str) -> Option<Vec<u8>> {
-    if value.is_empty() || !value.len().is_multiple_of(2) {
-        return None;
-    }
-    let raw = value.as_bytes();
-    let mut bytes = Vec::with_capacity(raw.len() / 2);
-    let mut index = 0;
-    while index < raw.len() {
-        let high = (raw[index] as char).to_digit(16)?;
-        let low = (raw[index + 1] as char).to_digit(16)?;
-        bytes.push(u8::try_from(high * 16 + low).ok()?);
-        index += 2;
-    }
-    Some(bytes)
+    hex::encode(value.as_bytes())
 }
 
 fn parse_entries(source: &str) -> Result<Vec<Entry>, BackupError> {
@@ -424,9 +420,13 @@ fn render_record(entry: &Entry, indent: usize) -> String {
     let inner = " ".repeat(indent + 2);
     let mut out = String::from("{\n");
     let _ = writeln!(out, "{inner}\"format\": {},", quoted(&entry.format));
-    if has_interleaved_keys(&entry.fields) {
-        let rows: Vec<String> = entry
-            .fields
+    let visible_fields: Vec<&(String, Vec<String>)> = entry
+        .fields
+        .iter()
+        .filter(|(key, _)| !is_redacted_export_field(&entry.name, key))
+        .collect();
+    if has_interleaved_keys(&visible_fields) {
+        let rows: Vec<String> = visible_fields
             .iter()
             .map(|(key, values)| {
                 let mut cells = Vec::with_capacity(values.len() + 1);
@@ -446,7 +446,7 @@ fn render_record(entry: &Entry, indent: usize) -> String {
     }
     let mut order: Vec<&str> = Vec::new();
     let mut lines_by_key: BTreeMap<&str, Vec<&Vec<String>>> = BTreeMap::new();
-    for (key, values) in &entry.fields {
+    for (key, values) in &visible_fields {
         if !lines_by_key.contains_key(key.as_str()) {
             order.push(key.as_str());
         }
@@ -476,7 +476,7 @@ fn render_record(entry: &Entry, indent: usize) -> String {
         };
         let _ = writeln!(out, "{inner}{}: {value},", quoted(key));
     }
-    if entry.fields.is_empty() {
+    if visible_fields.is_empty() {
         // A single-line entry stores its whole value in `format`; keep the object valid.
         out.pop();
         out.pop();
@@ -908,7 +908,7 @@ fn synthesized_node_id(uri: &str, index: usize) -> String {
     format!("saved-{hash:016x}-{index}")
 }
 
-fn has_interleaved_keys(fields: &[(String, Vec<String>)]) -> bool {
+fn has_interleaved_keys(fields: &[&(String, Vec<String>)]) -> bool {
     let mut closed = std::collections::BTreeSet::new();
     let mut current: Option<&str> = None;
     for (key, _) in fields {
@@ -1371,5 +1371,46 @@ mod tests {
         let jsonc = to_jsonc(&source).expect("to_jsonc");
         let back = from_jsonc_with_download(&jsonc, |_url| Ok(String::new())).expect("from_jsonc");
         assert_eq!(canonical(&source), canonical(&back), "{back}");
+    }
+
+    #[test]
+    fn omits_tailscale_auth_key_on_jsonc_export_and_decodes_tailscale_hex_fields() {
+        let secret = "tskey-auth-kSecretToken123";
+        let secret_hex = encode_field(secret);
+        let mut source = String::from("schema_version = 1\n\n[configuration]\n");
+        source.push_str(&block(
+            "tailscale.state",
+            "manis.tailscale.v1",
+            &[
+                ("enabled", &["1".to_owned()]),
+                ("hostname", &[encode_field("manis-mac")]),
+                (
+                    "control-url",
+                    &[encode_field("https://headscale.example.test")],
+                ),
+                ("auth-key", std::slice::from_ref(&secret_hex)),
+                ("exit-node", &[encode_field("exit-node-1")]),
+            ],
+        ));
+
+        let jsonc = to_jsonc(&source).expect("to_jsonc");
+        assert!(!jsonc.contains("auth-key"), "{jsonc}");
+        assert!(!jsonc.contains(secret), "{jsonc}");
+        assert!(!jsonc.contains(&secret_hex), "{jsonc}");
+        assert!(jsonc.contains("\"hostname\": \"manis-mac\""), "{jsonc}");
+        assert!(
+            jsonc.contains("\"control-url\": \"https://headscale.example.test\""),
+            "{jsonc}"
+        );
+        assert!(jsonc.contains("\"exit-node\": \"exit-node-1\""), "{jsonc}");
+
+        let back = from_jsonc_with_download(&jsonc, |_url| Ok(String::new())).expect("from_jsonc");
+        let entries = crate::config_toml::entries_from_source(&back).expect("valid TOML");
+        assert!(
+            entries["tailscale.state"].contains(&encode_field("manis-mac")),
+            "{}",
+            entries["tailscale.state"]
+        );
+        assert!(!entries["tailscale.state"].contains("auth-key"));
     }
 }

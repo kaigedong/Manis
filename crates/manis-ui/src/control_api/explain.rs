@@ -610,31 +610,34 @@ fn matches_ipv6_cidr(ip: IpAddr, cidr: &str) -> bool {
     (u128::from(addr) & mask) == (u128::from(network) & mask)
 }
 
+/// Matches a Mihomo `DOMAIN-WILDCARD` pattern against a lowercased domain name.
+///
+/// - `*` matches zero or more characters within a **single** DNS label (never crosses `.`).
+/// - `+` matches one or more DNS labels (may cross `.`); a leading `+.` also matches the apex
+///   domain (for example, `+.example.com` matches `example.com`, `a.example.com`, and
+///   `a.b.example.com`).
+/// - `?` matches any single non-`.` character.
 fn wildcard_matches(pattern: &str, text: &str) -> bool {
+    if let Some(rest) = pattern.strip_prefix("+.")
+        && text == rest
+    {
+        return true;
+    }
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let (mut star_idx, mut match_idx) = (None, 0usize);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_idx = Some(pi);
-            match_idx = ti;
-            pi += 1;
-        } else if let Some(star) = star_idx {
-            pi = star + 1;
-            match_idx += 1;
-            ti = match_idx;
-        } else {
-            return false;
+    let mut dp = vec![vec![false; t.len() + 1]; p.len() + 1];
+    dp[p.len()][t.len()] = true;
+    for pi in (0..p.len()).rev() {
+        for ti in (0..=t.len()).rev() {
+            dp[pi][ti] = match p[pi] {
+                '*' => dp[pi + 1][ti] || (ti < t.len() && t[ti] != '.' && dp[pi][ti + 1]),
+                '+' => ti < t.len() && (dp[pi + 1][ti + 1] || dp[pi][ti + 1]),
+                '?' => ti < t.len() && t[ti] != '.' && dp[pi + 1][ti + 1],
+                ch => ti < t.len() && t[ti] == ch && dp[pi + 1][ti + 1],
+            };
         }
     }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
+    dp[0][0]
 }
 
 pub(super) fn resolve_policy_chain(
@@ -863,5 +866,17 @@ mod tests {
             assert_eq!(res.target_policy, expected_policy, "target={target}");
             assert_eq!(res.matched_rule, expected_rule, "target={target}");
         }
+    }
+
+    #[test]
+    fn domain_wildcard_matches_single_label_star_and_multi_label_plus() {
+        assert!(wildcard_matches("*.example.com", "api.example.com"));
+        assert!(!wildcard_matches("*.example.com", "a.b.example.com"));
+        assert!(!wildcard_matches("*.example.com", "example.com"));
+        assert!(wildcard_matches("+.example.com", "example.com"));
+        assert!(wildcard_matches("+.example.com", "api.example.com"));
+        assert!(wildcard_matches("+.example.com", "a.b.example.com"));
+        assert!(wildcard_matches("a?.example.com", "ab.example.com"));
+        assert!(!wildcard_matches("a?.example.com", "a..example.com"));
     }
 }

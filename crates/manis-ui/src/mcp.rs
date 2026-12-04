@@ -19,11 +19,21 @@ const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 #[derive(Deserialize)]
 struct JsonRpcRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_id")]
     id: Option<Value>,
     method: String,
     #[serde(default)]
     params: Value,
+}
+
+/// Distinguishes an explicit `"id": null` (`Some(Value::Null)`) from an omitted `"id"` field
+/// (`None`, which denotes a JSON-RPC notification expecting no reply).
+#[allow(clippy::unnecessary_wraps)]
+fn deserialize_present_id<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize)]
@@ -162,7 +172,7 @@ fn handle_tool_call(id: Value, store_dir: Option<&Path>, params: &Value) -> Json
 
     let response = control_api::execute(store_dir, &control_request);
     let text = serde_json::to_string_pretty(&response)
-        .unwrap_or_else(|error| format!("{{\"ok\":false,\"error\":\"{error}\"}}"));
+        .unwrap_or_else(|error| json!({ "ok": false, "error": error.to_string() }).to_string());
     JsonRpcResponse {
         jsonrpc: "2.0",
         id,
@@ -576,6 +586,16 @@ mod tests {
             )
             .is_none()
         );
+
+        // Explicit `"id": null` is still a JSON-RPC request and must receive a reply with id: null
+        let null_id_reply = handle_jsonrpc_line(
+            Some(&store),
+            r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+        )
+        .expect("explicit null id must receive a reply");
+        let null_id_json: Value = serde_json::from_str(&null_id_reply).expect("parse null id");
+        assert_eq!(null_id_json["id"], Value::Null);
+        assert!(null_id_json["result"].is_object());
 
         // List tools
         let list_reply = handle_jsonrpc_line(

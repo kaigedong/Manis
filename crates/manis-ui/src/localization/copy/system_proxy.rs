@@ -10,16 +10,6 @@ pub(crate) const COULD_NOT_APPLY_THE_SYSTEM_PROXY_OR_RESTORE_EVERY_PREVIOUS: Loc
         "Could not apply the system proxy or restore every previous setting; the recovery snapshot was retained",
         "系统代理应用失败，且未能完整恢复原设置；恢复快照已保留",
     );
-pub(crate) const COULD_NOT_CREATE_MANIS_SYSTEM_PROXY_RECOVERY_DIRECTORY: LocalizedText =
-    LocalizedText::new(
-        "Could not create Manis system proxy recovery directory",
-        "无法创建 Manis 系统代理恢复目录",
-    );
-pub(crate) const COULD_NOT_CREATE_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT: LocalizedText =
-    LocalizedText::new(
-        "Could not create Manis system proxy recovery snapshot",
-        "无法创建 Manis 系统代理恢复快照",
-    );
 pub(crate) const COULD_NOT_DETERMINE_MANIS_DATA_DIRECTORY_FOR_SYSTEM_PROXY_RECOVERY: LocalizedText =
     LocalizedText::new(
         "Could not determine Manis data directory for system proxy recovery",
@@ -36,16 +26,6 @@ pub(crate) const COULD_NOT_DETERMINE_MANIS_SYSTEM_PROXY_RECOVERY_DIRECTORY: Loca
         "Could not determine Manis system proxy recovery directory",
         "无法确定 Manis 系统代理恢复目录",
     );
-pub(crate) const COULD_NOT_FLUSH_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT: LocalizedText =
-    LocalizedText::new(
-        "Could not flush Manis system proxy recovery snapshot",
-        "无法刷写 Manis 系统代理恢复快照",
-    );
-pub(crate) const COULD_NOT_INSPECT_MANIS_SYSTEM_PROXY_RECOVERY_DIRECTORY: LocalizedText =
-    LocalizedText::new(
-        "Could not inspect Manis system proxy recovery directory",
-        "无法检查 Manis 系统代理恢复目录",
-    );
 #[cfg(target_os = "macos")]
 pub(crate) const COULD_NOT_INSPECT_THE_MACOS_DEFAULT_ROUTE: LocalizedText = LocalizedText::new(
     "Could not inspect the macOS default route",
@@ -56,18 +36,6 @@ pub(crate) const COULD_NOT_NOTIFY_WINDOWS_THAT_PROXY_SETTINGS_CHANGED: Localized
     LocalizedText::new(
         "Could not notify Windows that proxy settings changed",
         "无法通知 Windows 代理设置更新",
-    );
-#[cfg_attr(windows, allow(dead_code))]
-pub(crate) const COULD_NOT_PROTECT_MANIS_SYSTEM_PROXY_RECOVERY_DIRECTORY: LocalizedText =
-    LocalizedText::new(
-        "Could not protect Manis system proxy recovery directory",
-        "无法保护 Manis 系统代理恢复目录",
-    );
-#[cfg_attr(windows, allow(dead_code))]
-pub(crate) const COULD_NOT_PROTECT_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT: LocalizedText =
-    LocalizedText::new(
-        "Could not protect Manis system proxy recovery snapshot",
-        "无法保护 Manis 系统代理恢复快照",
     );
 #[cfg(target_os = "linux")]
 pub(crate) const COULD_NOT_READ_GNOME_SYSTEM_PROXY_STATUS: LocalizedText = LocalizedText::new(
@@ -83,11 +51,6 @@ pub(crate) const COULD_NOT_REMOVE_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT: Localize
     LocalizedText::new(
         "Could not remove Manis system proxy recovery snapshot",
         "无法删除 Manis 系统代理恢复快照",
-    );
-pub(crate) const COULD_NOT_REPLACE_MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT: LocalizedText =
-    LocalizedText::new(
-        "Could not replace Manis system proxy recovery snapshot",
-        "无法替换 Manis 系统代理恢复快照",
     );
 #[cfg(target_os = "windows")]
 pub(crate) const COULD_NOT_RESTORE_WINDOWS_SYSTEM_PROXY_SETTINGS: LocalizedText =
@@ -138,11 +101,6 @@ pub(crate) const MANIS_CANNOT_CONFIGURE_THE_SYSTEM_PROXY_ON_THIS_DESKTOP_YET: Lo
     LocalizedText::new(
         "Manis cannot configure the system proxy on this desktop yet",
         "Manis 暂不支持在当前桌面上自动设置系统代理",
-    );
-pub(crate) const MANIS_SYSTEM_PROXY_RECOVERY_DIRECTORY_IS_UNSAFE: LocalizedText =
-    LocalizedText::new(
-        "Manis system proxy recovery directory is unsafe",
-        "Manis 系统代理恢复目录不安全",
     );
 #[cfg(not(test))]
 pub(crate) const MANIS_SYSTEM_PROXY_RECOVERY_SNAPSHOT_IS_INVALID: LocalizedText =

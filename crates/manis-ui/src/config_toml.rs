@@ -386,15 +386,10 @@ fn read_private_text(
     }
     let mut options = fs::OpenOptions::new();
     options.read(true);
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(0o400_000);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(0x0100);
+        options.custom_flags(libc::O_NOFOLLOW);
     }
     let file = options
         .open(path)

@@ -543,7 +543,7 @@ mod macos_install {
         }
 
         let script = staging.join("install.sh");
-        let script_body = swap_script(std::process::id(), bundle, &replacement);
+        let script_body = swap_script();
         std::fs::write(&script, script_body).map_err(|error| error.to_string())?;
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -553,6 +553,9 @@ mod macos_install {
 
         Command::new("/bin/sh")
             .arg(&script)
+            .arg(std::process::id().to_string())
+            .arg(bundle)
+            .arg(&replacement)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -561,15 +564,11 @@ mod macos_install {
         Ok(())
     }
 
-    /// The detached swap: wait for this process, move the old bundle aside, move the new one in
-    /// and reopen it. Quoting keeps paths with spaces intact.
-    pub(super) fn swap_script(pid: u32, bundle: &Path, replacement: &Path) -> String {
-        format!(
-            "#!/bin/sh\nwhile kill -0 {pid} 2>/dev/null; do sleep 0.2; done\nbackup=\"{bundle}.old.$$\"\nrm -rf \"$backup\"\nmv \"{bundle}\" \"$backup\" || exit 1\nmv \"{replacement}\" \"{bundle}\" || {{ mv \"$backup\" \"{bundle}\"; exit 1; }}\nopen -n \"{bundle}\"\nsleep 2\nrm -rf \"$backup\"\nrm -rf \"$(dirname \"{replacement}\")\"\n",
-            pid = pid,
-            bundle = bundle.display(),
-            replacement = replacement.display(),
-        )
+    /// The detached swap: wait for this process (`$1`), move the old bundle (`$2`) aside, move
+    /// the new one (`$3`) in, and reopen it. Passing paths as positional arguments avoids shell
+    /// interpolation of `$`, backticks, quotes, or whitespace in filesystem paths.
+    pub(super) const fn swap_script() -> &'static str {
+        "#!/bin/sh\npid=\"$1\"\nbundle=\"$2\"\nreplacement=\"$3\"\nwhile kill -0 \"$pid\" 2>/dev/null; do sleep 0.2; done\nbackup=\"${bundle}.old.$$\"\nrm -rf \"$backup\"\nmv \"$bundle\" \"$backup\" || exit 1\nmv \"$replacement\" \"$bundle\" || { mv \"$backup\" \"$bundle\"; exit 1; }\nopen -n \"$bundle\"\nsleep 2\nrm -rf \"$backup\"\nrm -rf \"$(dirname \"$replacement\")\"\n"
     }
 
     pub(super) fn extract_zip(bytes: &[u8], destination: &Path) -> Result<(), String> {
@@ -664,15 +663,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn swap_script_waits_and_quotes_paths() {
-        let script = super::macos_install::swap_script(
-            4242,
-            std::path::Path::new("/Applications/Manis App.app"),
-            std::path::Path::new("/tmp/extract/Manis.app"),
-        );
-        assert!(script.contains("kill -0 4242"));
-        assert!(script.contains("\"/Applications/Manis App.app\""));
-        assert!(script.contains("open -n \"/Applications/Manis App.app\""));
+    fn swap_script_waits_and_uses_positional_args() {
+        let script = super::macos_install::swap_script();
+        assert!(script.contains("pid=\"$1\""));
+        assert!(script.contains("bundle=\"$2\""));
+        assert!(script.contains("replacement=\"$3\""));
+        assert!(script.contains("kill -0 \"$pid\""));
+        assert!(script.contains("mv \"$bundle\" \"$backup\""));
+        assert!(script.contains("open -n \"$bundle\""));
     }
 
     #[cfg(unix)]

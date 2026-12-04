@@ -4,6 +4,10 @@
 //! QX rules and the routing mode. This module turns it into the same [`Profile`] the desktop uses,
 //! so rules, group semantics and the rendered Mihomo configuration cannot drift between platforms.
 
+#![forbid(unsafe_code)]
+
+use std::net::IpAddr;
+
 use manis_profile::{
     MANIS_GLOBAL_GROUP_NAME, Name, PolicyRef, Profile, ProfileMode, ProxyDnsServer, QxRuleList,
     Rule, SecretAuthKey, SecretUrl, TailscaleProxy, UserPolicyGroup, UserPolicyGroupKind,
@@ -39,7 +43,7 @@ pub struct MobileConfig {
     /// Configurable fallback target for `MATCH` when no explicit manual `FINAL` rule exists.
     #[serde(default)]
     pub default_rule_target: Option<String>,
-    /// Resolvers of the active Android network or custom DoH servers; proxy server hostnames are
+    /// Resolvers of the active Android network or custom `DoH` servers; proxy server hostnames are
     /// resolved with these (up to 8 entries, matching desktop).
     #[serde(default)]
     pub system_dns: Vec<String>,
@@ -170,6 +174,10 @@ const MANUAL_BLOCK_KEY: &str = "manual";
 
 /// Compiles the mobile document and returns a JSON envelope:
 /// `{"yaml": "...", "warnings": [...], "providers": n, "nodes": n, "groups": n, "rules": n}`.
+///
+/// # Errors
+/// Returns a localized error message when the workspace JSON, sources, groups, rules, Tailscale
+/// configuration, or rendered Mihomo YAML is invalid.
 pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String> {
     let config: MobileConfig =
         serde_json::from_str(config_json).map_err(|error| format!("配置格式无效：{error}"))?;
@@ -194,56 +202,12 @@ pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String
         empty.rules.clear();
         empty
     } else {
-        let enabled_subscription_indexes = config
-            .subscriptions
-            .iter()
-            .enumerate()
-            .filter(|(_, subscription)| subscription.enabled)
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        let enabled_node_indexes = config
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| node.enabled)
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        let node_names = nodes
-            .iter()
-            .map(|node| node.name().as_str().to_owned())
-            .collect::<Vec<_>>();
-
-        let groups = compile_groups(
-            &config.groups,
-            &enabled_subscription_indexes,
-            &enabled_node_indexes,
-            &node_names,
-            &mut warnings,
-        )?;
-        let mut built = Profile::qx_sources_with_groups(subscriptions, nodes, groups, mixed_port)
-            .map_err(|error| format!("生成配置失败：{error}"))?;
-        apply_subscription_cache_paths(&mut built, &config.subscriptions);
-        built
+        build_sources_profile(&config, subscriptions, nodes, mixed_port, &mut warnings)?
     };
 
     profile.mode = parse_mode(&config.mode);
-    if !config.system_dns.is_empty() {
-        let resolvers = config
-            .system_dns
-            .iter()
-            .filter_map(|value| match ProxyDnsServer::parse_any(value) {
-                Ok(server) => Some(server),
-                Err(_error) => {
-                    warnings.push(format!("系统 DNS {value} 无效，已忽略"));
-                    None
-                }
-            })
-            .take(MAX_PROXY_DNS_SERVERS)
-            .collect::<Vec<_>>();
-        if !resolvers.is_empty() {
-            profile.set_proxy_server_nameservers(resolvers);
-        }
-    }
+    apply_system_dns(&mut profile, &config.system_dns, &mut warnings);
+
     let group_names = profile
         .groups
         .iter()
@@ -289,6 +253,63 @@ pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String
     .to_string())
 }
 
+fn build_sources_profile(
+    config: &MobileConfig,
+    subscriptions: Vec<SecretUrl>,
+    nodes: Vec<VlessProxy>,
+    mixed_port: u16,
+    warnings: &mut Vec<String>,
+) -> Result<Profile, String> {
+    let enabled_subscription_indexes = config
+        .subscriptions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, subscription)| subscription.enabled.then_some(index))
+        .collect::<Vec<_>>();
+    let enabled_node_indexes = config
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| node.enabled.then_some(index))
+        .collect::<Vec<_>>();
+    let node_names = nodes
+        .iter()
+        .map(|node| node.name().as_str().to_owned())
+        .collect::<Vec<_>>();
+
+    let groups = compile_groups(
+        &config.groups,
+        &enabled_subscription_indexes,
+        &enabled_node_indexes,
+        &node_names,
+        warnings,
+    )?;
+    let mut built = Profile::qx_sources_with_groups(subscriptions, nodes, groups, mixed_port)
+        .map_err(|error| format!("生成配置失败：{error}"))?;
+    apply_subscription_cache_paths(&mut built, &config.subscriptions);
+    Ok(built)
+}
+
+fn apply_system_dns(profile: &mut Profile, system_dns: &[String], warnings: &mut Vec<String>) {
+    if system_dns.is_empty() {
+        return;
+    }
+    let resolvers = system_dns
+        .iter()
+        .filter_map(|value| match ProxyDnsServer::parse_any(value) {
+            Ok(server) => Some(server),
+            Err(_error) => {
+                warnings.push(format!("系统 DNS {value} 无效，已忽略"));
+                None
+            }
+        })
+        .take(MAX_PROXY_DNS_SERVERS)
+        .collect::<Vec<_>>();
+    if !resolvers.is_empty() {
+        profile.set_proxy_server_nameservers(resolvers);
+    }
+}
+
 fn attach_mobile_tailscale(
     profile: &mut Profile,
     config: &MobileTailscaleConfig,
@@ -327,14 +348,16 @@ fn apply_subscription_cache_paths(profile: &mut Profile, values: &[MobileSubscri
         .collect::<Vec<_>>();
     for (provider, path) in profile.providers.iter_mut().zip(paths) {
         if let Some(path) = path.filter(|path| is_safe_cache_path(path)) {
-            provider.path = path.to_owned();
+            path.clone_into(&mut provider.path);
         }
     }
 }
 
 fn is_safe_cache_path(path: &str) -> bool {
     path.starts_with("./proxy_providers/")
-        && path.ends_with(".yaml")
+        && std::path::Path::new(path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml"))
         && path.len() <= 256
         && !path.contains("..")
         && !path.contains('\\')
@@ -425,8 +448,8 @@ fn compile_groups(
         let mut proxies = Vec::new();
         for index in &group.node_indexes {
             match enabled_node_indexes.iter().position(|value| value == index) {
-                Some(position) => proxies.push(
-                    Name::parse(&node_names[position])
+                Some(node_index) => proxies.push(
+                    Name::parse(&node_names[node_index])
                         .map_err(|_error| format!("策略组 {}：节点名称无效", name.as_str()))?,
                 ),
                 None => warnings.push(format!(
@@ -449,19 +472,6 @@ fn compile_groups(
             continue;
         }
 
-        let strategy = group.strategy.trim();
-        let kind = if strategy.eq_ignore_ascii_case("urltest")
-            || strategy.eq_ignore_ascii_case("url-test")
-            || strategy.eq_ignore_ascii_case("lowest-latency")
-            || strategy.eq_ignore_ascii_case("url-latency-benchmark")
-        {
-            UserPolicyGroupKind::UrlTest {
-                tolerance: group.tolerance.unwrap_or(50),
-                interval_secs: group.interval_secs.unwrap_or(300),
-            }
-        } else {
-            UserPolicyGroupKind::Select
-        };
         let icon = group
             .icon
             .as_deref()
@@ -471,7 +481,7 @@ fn compile_groups(
         groups.push(UserPolicyGroup {
             name,
             icon,
-            kind,
+            kind: resolve_group_kind(group),
             provider_indexes: providers,
             direct_proxies: proxies,
             direct_policies,
@@ -482,6 +492,22 @@ fn compile_groups(
         });
     }
     Ok(groups)
+}
+
+fn resolve_group_kind(group: &MobileGroup) -> UserPolicyGroupKind {
+    let strategy = group.strategy.trim();
+    if strategy.eq_ignore_ascii_case("urltest")
+        || strategy.eq_ignore_ascii_case("url-test")
+        || strategy.eq_ignore_ascii_case("lowest-latency")
+        || strategy.eq_ignore_ascii_case("url-latency-benchmark")
+    {
+        UserPolicyGroupKind::UrlTest {
+            tolerance: group.tolerance.unwrap_or(50),
+            interval_secs: group.interval_secs.unwrap_or(300),
+        }
+    } else {
+        UserPolicyGroupKind::Select
+    }
 }
 
 fn compile_direct_policies(
@@ -535,7 +561,7 @@ fn compile_rules(
     for block in blocks {
         match block {
             RuleBlock::Group { policy, entries } => {
-                rules.extend(compile_group_block(&entries, policy, warnings));
+                rules.extend(compile_group_block(&entries, &policy, warnings));
             }
             RuleBlock::Remote {
                 name,
@@ -572,8 +598,7 @@ fn apply_default_rule_target(
     else {
         return;
     };
-    let global = MANIS_GLOBAL_GROUP_NAME.to_owned();
-    match resolve_policy(target, group_names, &global) {
+    match resolve_policy(target, group_names, MANIS_GLOBAL_GROUP_NAME) {
         Some(policy) => profile.rules.push(Rule::Match { policy }),
         None => warnings.push(format!("默认兜底策略 {target} 不存在，已改走全局组")),
     }
@@ -624,69 +649,8 @@ fn plan_rule_blocks<'a>(
     group_names: &[String],
     warnings: &mut Vec<String>,
 ) -> Result<Vec<RuleBlock<'a>>, String> {
-    let global = MANIS_GLOBAL_GROUP_NAME.to_owned();
-    let mut planned: Vec<PlannedGroup> = Vec::new();
-    let mut disabled: Vec<String> = Vec::new();
-    for (position, group) in config.rule_groups.iter().enumerate() {
-        let name = group.name.trim();
-        let policy = group.policy.trim();
-        let id = group.id.trim();
-        if name.is_empty() || id.is_empty() || policy.is_empty() {
-            warnings.push(format!(
-                "规则组 {}：名称、ID 或策略为空，已忽略",
-                position + 1
-            ));
-            continue;
-        }
-        if !group.enabled {
-            disabled.push(id.to_owned());
-            continue;
-        }
-        if planned.iter().any(|existing| existing.name == name) {
-            warnings.push(format!("规则组 {name}：名称重复，规则仍按 ID 生效"));
-        }
-        let policy = resolve_or_global(
-            policy,
-            &format!("规则组 {name}"),
-            group_names,
-            &global,
-            warnings,
-        )?;
-        planned.push(PlannedGroup {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            policy,
-        });
-    }
-
-    let mut remotes: Vec<PlannedRemote<'a>> = Vec::new();
-    for (position, source) in config.remote_rule_sources.iter().enumerate() {
-        if !source.enabled {
-            continue;
-        }
-        let id = source.id.trim();
-        let name = if source.name.trim().is_empty() {
-            format!("远程规则集 {}", position + 1)
-        } else {
-            source.name.trim().to_owned()
-        };
-        if id.is_empty() {
-            warnings.push(format!("{name}：ID 为空，已忽略"));
-            continue;
-        }
-        let target = if source.target.trim().is_empty() {
-            global.as_str()
-        } else {
-            source.target.trim()
-        };
-        let policy = resolve_or_global(target, &name, group_names, &global, warnings)?;
-        remotes.push(PlannedRemote {
-            id: id.to_owned(),
-            name,
-            policy,
-            content: source.content.as_str(),
-        });
-    }
+    let (planned, disabled) = plan_local_groups(&config.rule_groups, group_names, warnings)?;
+    let remotes = plan_remote_sources(&config.remote_rule_sources, group_names, warnings)?;
 
     let mut collected: Vec<Vec<(usize, &MobileRule)>> = vec![Vec::new(); planned.len()];
     let mut manual: Vec<(usize, &MobileRule)> = Vec::new();
@@ -730,8 +694,98 @@ fn plan_rule_blocks<'a>(
     }
     keyed.push((MANUAL_BLOCK_KEY.to_owned(), Some(RuleBlock::Manual(manual))));
 
+    Ok(order_rule_blocks(&config.rule_group_order, keyed))
+}
+
+fn plan_local_groups(
+    rule_groups: &[MobileRuleGroup],
+    group_names: &[String],
+    warnings: &mut Vec<String>,
+) -> Result<(Vec<PlannedGroup>, Vec<String>), String> {
+    let mut planned: Vec<PlannedGroup> = Vec::new();
+    let mut disabled: Vec<String> = Vec::new();
+    for (position, group) in rule_groups.iter().enumerate() {
+        let name = group.name.trim();
+        let policy = group.policy.trim();
+        let id = group.id.trim();
+        if name.is_empty() || id.is_empty() || policy.is_empty() {
+            warnings.push(format!(
+                "规则组 {}：名称、ID 或策略为空，已忽略",
+                position + 1
+            ));
+            continue;
+        }
+        if !group.enabled {
+            disabled.push(id.to_owned());
+            continue;
+        }
+        if planned.iter().any(|existing| existing.name == name) {
+            warnings.push(format!("规则组 {name}：名称重复，规则仍按 ID 生效"));
+        }
+        let policy = resolve_or_global(
+            policy,
+            &format!("规则组 {name}"),
+            group_names,
+            MANIS_GLOBAL_GROUP_NAME,
+            warnings,
+        )?;
+        planned.push(PlannedGroup {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            policy,
+        });
+    }
+    Ok((planned, disabled))
+}
+
+fn plan_remote_sources<'a>(
+    sources: &'a [MobileRemoteRuleSource],
+    group_names: &[String],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<PlannedRemote<'a>>, String> {
+    let mut remotes: Vec<PlannedRemote<'a>> = Vec::new();
+    for (position, source) in sources.iter().enumerate() {
+        if !source.enabled {
+            continue;
+        }
+        let id = source.id.trim();
+        let name = if source.name.trim().is_empty() {
+            format!("远程规则集 {}", position + 1)
+        } else {
+            source.name.trim().to_owned()
+        };
+        if id.is_empty() {
+            warnings.push(format!("{name}：ID 为空，已忽略"));
+            continue;
+        }
+        let target = if source.target.trim().is_empty() {
+            MANIS_GLOBAL_GROUP_NAME
+        } else {
+            source.target.trim()
+        };
+        let policy = resolve_or_global(
+            target,
+            &name,
+            group_names,
+            MANIS_GLOBAL_GROUP_NAME,
+            warnings,
+        )?;
+        remotes.push(PlannedRemote {
+            id: id.to_owned(),
+            name,
+            policy,
+            content: source.content.as_str(),
+        });
+    }
+    Ok(remotes)
+}
+
+fn order_rule_blocks<'a>(
+    order: &[String],
+    mut keyed: Vec<(String, Option<RuleBlock<'a>>)>,
+) -> Vec<RuleBlock<'a>> {
     let mut blocks = Vec::with_capacity(keyed.len());
-    for key in &config.rule_group_order {
+    for key in order {
         let key = key.trim();
         if let Some((_, slot)) = keyed
             .iter_mut()
@@ -741,12 +795,12 @@ fn plan_rule_blocks<'a>(
             blocks.push(block);
         }
     }
-    for (_, mut slot) in keyed {
-        if let Some(block) = slot.take() {
+    for (_, slot) in keyed {
+        if let Some(block) = slot {
             blocks.push(block);
         }
     }
-    Ok(blocks)
+    blocks
 }
 
 fn resolve_or_global(
@@ -805,58 +859,51 @@ fn normalize_remote_rule_content(content: &str) -> String {
         if let Some(rest) = line.strip_prefix('-') {
             line = rest.trim();
         }
-        if line.len() >= 2
-            && ((line.starts_with('\'') && line.ends_with('\''))
-                || (line.starts_with('"') && line.ends_with('"')))
+        if let Some(unquoted) = line
+            .strip_prefix('\'')
+            .and_then(|rest| rest.strip_suffix('\''))
+            .or_else(|| {
+                line.strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+            })
         {
-            line = line[1..line.len() - 1].trim();
+            line = unquoted.trim();
         }
         if line.is_empty() {
             continue;
         }
         let fields = line.split(',').map(str::trim).collect::<Vec<_>>();
-        match fields.len() {
-            1 => {
+        match fields.as_slice() {
+            [] => {}
+            [single] => {
                 // Clash domain behavior shorthand: `+.example.com` or `example.com`
-                if let Some(suffix) = fields[0].strip_prefix("+.") {
+                if let Some(suffix) = single.strip_prefix("+.") {
                     if !suffix.is_empty() {
                         out.push_str("DOMAIN-SUFFIX,");
                         out.push_str(suffix);
                         out.push_str(",TARGET\n");
                     }
-                } else if fields[0].contains('/') {
-                    let kind = if fields[0].contains(':') {
+                } else if single.contains('/') {
+                    let kind = if single.contains(':') {
                         "IP6-CIDR"
                     } else {
                         "IP-CIDR"
                     };
                     out.push_str(kind);
                     out.push(',');
-                    out.push_str(fields[0]);
+                    out.push_str(single);
                     out.push_str(",TARGET\n");
                 } else {
                     out.push_str("DOMAIN,");
-                    out.push_str(fields[0]);
+                    out.push_str(single);
                     out.push_str(",TARGET\n");
                 }
             }
-            2 => {
-                if !fields[0].eq_ignore_ascii_case("FINAL")
-                    && !fields[0].eq_ignore_ascii_case("MATCH")
-                {
-                    out.push_str(fields[0]);
+            [kind, value, ..] => {
+                if !kind.eq_ignore_ascii_case("FINAL") && !kind.eq_ignore_ascii_case("MATCH") {
+                    out.push_str(kind);
                     out.push(',');
-                    out.push_str(fields[1]);
-                    out.push_str(",TARGET\n");
-                }
-            }
-            _ => {
-                if !fields[0].eq_ignore_ascii_case("FINAL")
-                    && !fields[0].eq_ignore_ascii_case("MATCH")
-                {
-                    out.push_str(fields[0]);
-                    out.push(',');
-                    out.push_str(fields[1]);
+                    out.push_str(value);
                     out.push_str(",TARGET\n");
                 }
             }
@@ -891,7 +938,7 @@ fn is_final_rule(entry: &MobileRule) -> bool {
 /// Compiles a group block, pinning every rule to the group's one policy.
 fn compile_group_block(
     entries: &[(usize, &MobileRule)],
-    policy: PolicyRef,
+    policy: &PolicyRef,
     warnings: &mut Vec<String>,
 ) -> Vec<Rule> {
     entries
@@ -906,23 +953,17 @@ fn compile_manual_block(
     group_names: &[String],
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Rule>, String> {
-    let global = MANIS_GLOBAL_GROUP_NAME.to_owned();
     let mut rules = Vec::new();
     let mut final_seen = false;
     for (index, entry) in entries {
         let number = index + 1;
-        let policy = match resolve_policy(&entry.policy, group_names, &global) {
-            Some(policy) => policy,
-            None => {
-                warnings.push(format!(
-                    "规则 {number}：策略 {} 不存在，已改走全局组",
-                    entry.policy
-                ));
-                PolicyRef::Group(
-                    Name::parse(&global).map_err(|error| format!("全局组名称无效：{error}"))?,
-                )
-            }
-        };
+        let policy = resolve_or_global(
+            &entry.policy,
+            &format!("规则 {number}"),
+            group_names,
+            MANIS_GLOBAL_GROUP_NAME,
+            warnings,
+        )?;
         if is_final_rule(entry) {
             if final_seen {
                 warnings.push(format!("规则 {number}：最终规则重复，已忽略"));
@@ -980,8 +1021,8 @@ fn rule_from_entry(
             policy,
         },
         "IP-CIDR" | "IP6-CIDR" => {
-            if !value.contains('/') {
-                warnings.push(format!("规则 {number}：CIDR 缺少前缀长度，已忽略"));
+            if !is_ip_cidr(value) {
+                warnings.push(format!("规则 {number}：CIDR 格式无效，已忽略"));
                 return None;
             }
             Rule::IpCidr {
@@ -991,11 +1032,7 @@ fn rule_from_entry(
             }
         }
         "GEOIP" => {
-            if value.len() != 2
-                || !value
-                    .chars()
-                    .all(|character| character.is_ascii_alphabetic())
-            {
+            if !is_country_code(value) {
                 warnings.push(format!("规则 {number}：国家代码无效，已忽略"));
                 return None;
             }
@@ -1006,11 +1043,7 @@ fn rule_from_entry(
             }
         }
         "IP-ASN" => {
-            let Ok(asn) = value
-                .trim_start_matches("AS")
-                .trim_start_matches("as")
-                .parse::<u32>()
-            else {
+            let Some(asn) = parse_asn(value) else {
                 warnings.push(format!("规则 {number}：ASN 无效，已忽略"));
                 return None;
             };
@@ -1021,7 +1054,7 @@ fn rule_from_entry(
             }
         }
         "DST-PORT" => {
-            let Ok(port) = value.parse::<u16>() else {
+            let Some(port) = value.parse::<u16>().ok().filter(|&port| port != 0) else {
                 warnings.push(format!("规则 {number}：端口无效，已忽略"));
                 return None;
             };
@@ -1031,15 +1064,58 @@ fn rule_from_entry(
             value: value.to_owned(),
             policy,
         },
-        "PROCESS-PATH" => Rule::ProcessPath {
-            value: value.to_owned(),
-            policy,
-        },
+        "PROCESS-PATH" => {
+            if !is_process_path(value) {
+                warnings.push(format!("规则 {number}：进程路径缺少路径分隔符，已忽略"));
+                return None;
+            }
+            Rule::ProcessPath {
+                value: value.to_owned(),
+                policy,
+            }
+        }
         _ => {
             warnings.push(format!("规则 {number}：不支持的类型 {}", entry.kind));
             return None;
         }
     })
+}
+
+fn is_ip_cidr(value: &str) -> bool {
+    let Some((address, prefix)) = value.split_once('/') else {
+        return false;
+    };
+    if prefix.is_empty() || !prefix.as_bytes().iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let Ok(address) = address.parse::<IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix.parse::<u8>() else {
+        return false;
+    };
+    match address {
+        IpAddr::V4(_) => prefix <= 32,
+        IpAddr::V6(_) => prefix <= 128,
+    }
+}
+
+fn is_country_code(value: &str) -> bool {
+    value.len() == 2 && value.as_bytes().iter().all(u8::is_ascii_alphabetic)
+}
+
+fn is_process_path(value: &str) -> bool {
+    value.contains('/') || value.contains('\\')
+}
+
+fn parse_asn(value: &str) -> Option<u32> {
+    value
+        .strip_prefix("AS")
+        .or_else(|| value.strip_prefix("as"))
+        .unwrap_or(value)
+        .parse::<u32>()
+        .ok()
+        .filter(|&asn| asn != 0)
 }
 
 fn resolve_policy(raw: &str, group_names: &[String], global: &str) -> Option<PolicyRef> {
@@ -1076,15 +1152,16 @@ fn compile_qx_rules(
             diagnostic.line_number, diagnostic.detail
         ));
     }
-    let global = MANIS_GLOBAL_GROUP_NAME.to_owned();
     parsed
         .to_profile_rules(|policy| {
             let raw = policy.as_str();
-            if let Some(policy) = resolve_policy(raw, group_names, &global) {
+            if let Some(policy) = resolve_policy(raw, group_names, MANIS_GLOBAL_GROUP_NAME) {
                 return Some(policy);
             }
             warnings.push(format!("规则策略 {raw} 不存在，已改走全局组"));
-            Name::parse(&global).ok().map(PolicyRef::Group)
+            Name::parse(MANIS_GLOBAL_GROUP_NAME)
+                .ok()
+                .map(PolicyRef::Group)
         })
         .map_err(|error| format!("规则解析失败：{error}"))
 }
@@ -1633,5 +1710,77 @@ mod tests {
         assert!(yaml.contains("hostname: \"manis-android\""), "{yaml}");
         assert!(yaml.contains("IP-CIDR,192.168.3.0/24,Tailscale,no-resolve"));
         assert!(yaml.contains("MATCH,DIRECT"));
+    }
+
+    #[test]
+    fn invalid_cidr_process_path_asn_and_port_warn_without_failing_compile() {
+        let mut value = fixture();
+        value["rule_entries"] = serde_json::json!([
+            {"kind": "IP-CIDR", "value": "10.0.0.0", "policy": "DIRECT"},
+            {"kind": "IP-CIDR", "value": "not-an-ip/24", "policy": "DIRECT"},
+            {"kind": "IP-CIDR", "value": "10.0.0.0/33", "policy": "DIRECT"},
+            {"kind": "IP6-CIDR", "value": "2001:db8::/129", "policy": "DIRECT"},
+            {"kind": "IP-CIDR", "value": "10.0.0.0/24/8", "policy": "DIRECT"},
+            {"kind": "IP-CIDR", "value": "10.0.0.0/8", "policy": "DIRECT"},
+            {"kind": "IP6-CIDR", "value": "2001:db8::/32", "policy": "DIRECT"},
+            {"kind": "PROCESS-PATH", "value": "curl", "policy": "DIRECT"},
+            {"kind": "PROCESS-PATH", "value": "/usr/bin/curl", "policy": "DIRECT"},
+            {"kind": "IP-ASN", "value": "AS0", "policy": "DIRECT"},
+            {"kind": "IP-ASN", "value": "AS13335", "policy": "DIRECT"},
+            {"kind": "DST-PORT", "value": "0", "policy": "DIRECT"},
+            {"kind": "DST-PORT", "value": "443", "policy": "DIRECT"}
+        ]);
+
+        let (yaml, warnings) = compiled(&value);
+        assert!(yaml.contains("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"));
+        assert!(yaml.contains("IP-CIDR6,2001:db8::/32,DIRECT,no-resolve"));
+        assert!(yaml.contains("PROCESS-PATH,/usr/bin/curl,DIRECT"));
+        assert!(yaml.contains("IP-ASN,13335,DIRECT,no-resolve"));
+        assert!(yaml.contains("DST-PORT,443,DIRECT"));
+        assert!(!yaml.contains("not-an-ip"));
+        assert!(!yaml.contains("10.0.0.0/33"));
+        assert!(!yaml.contains("2001:db8::/129"));
+        assert!(!yaml.contains("PROCESS-PATH,curl,"));
+        assert_eq!(warnings.len(), 8, "unexpected warnings: {warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning == "规则 1：CIDR 格式无效，已忽略")
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning == "规则 2：CIDR 格式无效，已忽略")
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning == "规则 3：CIDR 格式无效，已忽略")
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning == "规则 4：CIDR 格式无效，已忽略")
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning == "规则 5：CIDR 格式无效，已忽略")
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning == "规则 8：进程路径缺少路径分隔符，已忽略")
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning == "规则 10：ASN 无效，已忽略")
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning == "规则 12：端口无效，已忽略")
+        );
     }
 }
