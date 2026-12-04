@@ -793,25 +793,13 @@ impl ManisApp {
         let (tree_icon, tree_tip, list_tip) = match workspace {
             PrimaryWorkspace::Nodes => (
                 gpui_component_assets::IconName::Network,
-                match language {
-                    super::Language::English => "Tree view (V)",
-                    super::Language::SimplifiedChinese => "策略树视图 (V)",
-                },
-                match language {
-                    super::Language::English => "Card & list view (V)",
-                    super::Language::SimplifiedChinese => "列表卡片视图 (V)",
-                },
+                language.localized(copy::app::VIEW_TREE_TOOLTIP),
+                language.localized(copy::app::VIEW_CARD_LIST_TOOLTIP),
             ),
             PrimaryWorkspace::RoutingRules => (
                 gpui_component_assets::IconName::Workflow,
-                match language {
-                    super::Language::English => "Routing topology view (V)",
-                    super::Language::SimplifiedChinese => "路由拓扑视图 (V)",
-                },
-                match language {
-                    super::Language::English => "Priority pipeline view (V)",
-                    super::Language::SimplifiedChinese => "优先级管道视图 (V)",
-                },
+                language.localized(copy::app::VIEW_ROUTING_TOPOLOGY_TOOLTIP),
+                language.localized(copy::app::VIEW_PRIORITY_PIPELINE_TOOLTIP),
             ),
             PrimaryWorkspace::Activity
             | PrimaryWorkspace::Logs
@@ -1139,29 +1127,11 @@ fn format_memory_columns(
     kernel_bytes: Option<u64>,
     language: super::Language,
 ) -> (String, Option<String>) {
-    match (language, ui_bytes, kernel_bytes) {
-        (super::Language::SimplifiedChinese, Some(ui), Some(kernel)) => (
-            format!("内存 {}", format_compact_memory(ui)),
-            Some(format!("内核 {}", format_compact_memory(kernel))),
-        ),
-        (super::Language::SimplifiedChinese, Some(ui), None) => {
-            (format!("内存 {}", format_compact_memory(ui)), None)
-        }
-        (super::Language::SimplifiedChinese, None, Some(kernel)) => {
-            (format!("内核 {}", format_compact_memory(kernel)), None)
-        }
-        (super::Language::English, Some(ui), Some(kernel)) => (
-            format!("RAM {}", format_compact_memory(ui)),
-            Some(format!("Core {}", format_compact_memory(kernel))),
-        ),
-        (super::Language::English, Some(ui), None) => {
-            (format!("RAM {}", format_compact_memory(ui)), None)
-        }
-        (super::Language::English, None, Some(kernel)) => {
-            (format!("Core {}", format_compact_memory(kernel)), None)
-        }
-        (_, None, None) => (String::new(), None),
-    }
+    copy::app::memory_columns(
+        language,
+        ui_bytes.map(format_compact_memory),
+        kernel_bytes.map(format_compact_memory),
+    )
 }
 
 fn format_memory_tooltip(
@@ -1171,24 +1141,13 @@ fn format_memory_tooltip(
 ) -> String {
     let mut parts = Vec::new();
     if let Some(ui) = ui_bytes {
-        parts.push(match language {
-            super::Language::SimplifiedChinese => {
-                format!("Manis 物理内存：{}（与系统监视器一致）", format_bytes(ui))
-            }
-            super::Language::English => {
-                format!("Manis physical footprint: {}", format_bytes(ui))
-            }
-        });
+        parts.push(copy::app::memory_ui_tooltip(language, &format_bytes(ui)));
     }
     if let Some(kernel) = kernel_bytes {
-        parts.push(match language {
-            super::Language::SimplifiedChinese => {
-                format!("Mihomo 堆内存：{}（/memory）", format_bytes(kernel))
-            }
-            super::Language::English => {
-                format!("Mihomo Go heap in-use: {}", format_bytes(kernel))
-            }
-        });
+        parts.push(copy::app::memory_kernel_tooltip(
+            language,
+            &format_bytes(kernel),
+        ));
     }
     parts.join(" · ")
 }

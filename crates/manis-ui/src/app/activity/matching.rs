@@ -70,10 +70,7 @@ impl<'a> ActivityRuleMatcher<'a> {
                     })
             })
             .collect();
-        let fallback_label = match language {
-            Language::English => "Default fallback",
-            Language::SimplifiedChinese => "默认兜底",
-        };
+        let fallback_label = language.localized(copy::activity::DEFAULT_FALLBACK);
         Self {
             groups,
             fallback_label,

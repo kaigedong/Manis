@@ -786,10 +786,7 @@ impl ManisApp {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let subtitle = match language {
-            Language::English => "Traffic that matched no rule above",
-            Language::SimplifiedChinese => "未命中以上规则的其余流量",
-        };
+        let subtitle = language.localized(copy::configuration::FALLBACK_SUBTITLE);
         div()
             .id("routing-rule-fallback")
             .debug_selector(|| "routing-rule-fallback".to_owned())
@@ -916,10 +913,9 @@ impl ManisApp {
         let trigger = style_select_trigger(
             Button::new(format!("{id_prefix}-button"))
                 .debug_selector(move || selector)
-                .accessibility_label(match language {
-                    Language::English => "Change target for FINAL fallback rule",
-                    Language::SimplifiedChinese => "更改 FINAL 兜底规则目标策略",
-                })
+                .accessibility_label(
+                    language.localized(copy::configuration::CHANGE_FINAL_FALLBACK_TARGET),
+                )
                 .dropdown_caret(true)
                 .disabled(!enabled)
                 .child(label_content),
@@ -954,10 +950,7 @@ impl ManisApp {
     ) -> Stateful<Div> {
         let current_raw = self.final_fallback_target_raw();
         let global_label = language.localized(copy::configuration::GLOBAL_EXIT);
-        let global_detail = match language {
-            Language::English => "Default global node",
-            Language::SimplifiedChinese => "跟随当前全局出口节点",
-        };
+        let global_detail = language.localized(copy::configuration::DEFAULT_GLOBAL_NODE);
         let global_selector = format!("{id_prefix}-option-global");
         let mut choices = popover_menu_list(format!("{id_prefix}-menu")).child(
             popover_menu_option(
@@ -999,10 +992,7 @@ impl ManisApp {
 }
 
 fn fallback_title(language: Language) -> &'static str {
-    match language {
-        Language::English => "FINAL · default fallback",
-        Language::SimplifiedChinese => "FINAL · 默认兜底",
-    }
+    language.localized(copy::configuration::FINAL_DEFAULT_FALLBACK)
 }
 
 /// A group-level enable switch. `debug_id` keeps the selector a debug test already relies on.

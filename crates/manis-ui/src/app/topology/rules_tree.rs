@@ -398,34 +398,19 @@ impl ManisApp {
 
         let bay_width = if compact { px(28.0) } else { px(44.0) };
         let col1_header = col_tag(
-            match language {
-                Language::English => format!("01 · ROUTING RULES ({})", data.entries.len()),
-                Language::SimplifiedChinese => {
-                    format!("01 · 分流规则（{}）", data.entries.len())
-                }
-            },
+            copy::topology::routing_rules_column(language, data.entries.len()),
             theme.route_trace,
             theme.route_soft,
         )
         .into_any_element();
         let col2_header = col_tag(
-            match language {
-                Language::English => format!("02 · POLICY GROUPS ({})", data.policy_slots.len()),
-                Language::SimplifiedChinese => {
-                    format!("02 · 策略组（{}）", data.policy_slots.len())
-                }
-            },
+            copy::topology::policy_groups_column(language, 2, data.policy_slots.len()),
             theme.action_primary,
             theme.action_soft,
         )
         .into_any_element();
         let col3_header = col_tag(
-            match language {
-                Language::English => format!("03 · ACTIVE EXITS ({})", data.exit_slots.len()),
-                Language::SimplifiedChinese => {
-                    format!("03 · 当前激活出口（{}）", data.exit_slots.len())
-                }
-            },
+            copy::topology::active_exits_column(language, data.exit_slots.len()),
             theme.status_success,
             theme.status_success_soft,
         )
@@ -738,12 +723,10 @@ impl ManisApp {
                     id: format!("remote:{}", source.id),
                     order: order_label,
                     title: name,
-                    subtitle: match language {
-                        Language::English => format!("Remote · {} rules", parsed.rules.len()),
-                        Language::SimplifiedChinese => {
-                            format!("远程规则源 · {} 条", parsed.rules.len())
-                        }
-                    },
+                    subtitle: copy::topology::remote_rule_source_subtitle(
+                        language,
+                        parsed.rules.len(),
+                    ),
                     samples,
                     target_policy: target,
                     enabled: source.enabled,
@@ -770,12 +753,10 @@ impl ManisApp {
                     id: format!("local:{}", group.id),
                     order: order_label,
                     title: group.name.clone(),
-                    subtitle: match language {
-                        Language::English => format!("Local · {} rules", group.rules.len()),
-                        Language::SimplifiedChinese => {
-                            format!("本地规则组 · {} 条", group.rules.len())
-                        }
-                    },
+                    subtitle: copy::topology::local_rule_group_subtitle(
+                        language,
+                        group.rules.len(),
+                    ),
                     samples,
                     target_policy: target,
                     enabled: group.enabled,
@@ -793,14 +774,12 @@ impl ManisApp {
             entries.push(RuleColumnEntry::Single(RuleTreeItem {
                 id: "final".to_owned(),
                 order: "END".to_owned(),
-                title: match language {
-                    Language::English => "FINAL · Default fallback".to_owned(),
-                    Language::SimplifiedChinese => "FINAL · 默认兜底".to_owned(),
-                },
-                subtitle: match language {
-                    Language::English => "Traffic that matched no rule above".to_owned(),
-                    Language::SimplifiedChinese => "未命中以上规则的其余流量".to_owned(),
-                },
+                title: language
+                    .localized(copy::topology::FINAL_FALLBACK_TITLE)
+                    .to_owned(),
+                subtitle: language
+                    .localized(copy::topology::FINAL_FALLBACK_SUBTITLE)
+                    .to_owned(),
                 samples: vec!["MATCH".to_owned()],
                 target_policy: fallback_target,
                 enabled: true,
@@ -877,20 +856,16 @@ impl ManisApp {
                 let is_reject = target_name.eq_ignore_ascii_case(REJECT_TARGET);
                 let (strategy, exit_name) = if is_direct {
                     (
-                        match language {
-                            Language::English => "Built-in",
-                            Language::SimplifiedChinese => "内置策略",
-                        }
-                        .to_owned(),
+                        language
+                            .localized(copy::topology::BUILTIN_STRATEGY)
+                            .to_owned(),
                         DIRECT_TARGET.to_owned(),
                     )
                 } else if is_reject {
                     (
-                        match language {
-                            Language::English => "Built-in",
-                            Language::SimplifiedChinese => "内置策略",
-                        }
-                        .to_owned(),
+                        language
+                            .localized(copy::topology::BUILTIN_STRATEGY)
+                            .to_owned(),
                         REJECT_TARGET.to_owned(),
                     )
                 } else {
@@ -908,11 +883,9 @@ impl ManisApp {
                         })
                         .unwrap_or_else(|| DIRECT_TARGET.to_owned());
                     (
-                        match language {
-                            Language::English => "Global",
-                            Language::SimplifiedChinese => "全局出口",
-                        }
-                        .to_owned(),
+                        language
+                            .localized(copy::topology::GLOBAL_STRATEGY)
+                            .to_owned(),
                         global_exit,
                     )
                 };
@@ -1037,12 +1010,7 @@ impl ManisApp {
             None => {
                 if manual_expanded {
                     summary = summary.child(status_badge(
-                        match language {
-                            Language::English => {
-                                "Manual rules expanded · showing manual wires only"
-                            }
-                            Language::SimplifiedChinese => "手动规则已展开 · 仅展示手动规则连线",
-                        },
+                        language.localized(copy::topology::MANUAL_RULES_EXPANDED_HINT),
                         StatusTone::Neutral,
                         theme,
                     ));
@@ -1098,14 +1066,7 @@ impl ManisApp {
                             pinned_rule.is_some_and(|pinned| pinned.id == item.id),
                             |row| {
                                 row.child(status_badge(
-                                    match language {
-                                        Language::English => {
-                                            "Pinned · Click a policy group to switch target"
-                                        }
-                                        Language::SimplifiedChinese => {
-                                            "已锁定 · 点击右侧策略组切换目标"
-                                        }
-                                    },
+                                    language.localized(copy::topology::PINNED_RULE_RETARGET_HINT),
                                     StatusTone::Route,
                                     theme,
                                 ))
@@ -1122,10 +1083,7 @@ impl ManisApp {
                 let exit_name = slot.map_or(DIRECT_TARGET, |p| p.exit_name.as_str());
                 summary = summary
                     .child(status_badge(
-                        match language {
-                            Language::English => format!("{upstream_count} upstream rules"),
-                            Language::SimplifiedChinese => format!("{upstream_count} 条上游规则"),
-                        },
+                        copy::topology::upstream_rules_count(language, upstream_count),
                         StatusTone::Route,
                         theme,
                     ))
@@ -1172,23 +1130,13 @@ impl ManisApp {
                     ))
                     .child(arrow_sep(theme))
                     .child(status_badge(
-                        match language {
-                            Language::English => {
-                                format!("{} policy groups", using_policies.len())
-                            }
-                            Language::SimplifiedChinese => {
-                                format!("承接 {} 个策略组", using_policies.len())
-                            }
-                        },
+                        copy::topology::exit_policy_groups_count(language, using_policies.len()),
                         StatusTone::Neutral,
                         theme,
                     ))
                     .child(arrow_sep(theme))
                     .child(status_badge(
-                        match language {
-                            Language::English => format!("{rule_count} active rules"),
-                            Language::SimplifiedChinese => format!("影响 {rule_count} 条生效规则"),
-                        },
+                        copy::topology::exit_active_rules_count(language, rule_count),
                         StatusTone::Route,
                         theme,
                     ));
@@ -1202,18 +1150,12 @@ impl ManisApp {
             .flex_shrink_0()
             .child(legend_entry(
                 theme.route_trace,
-                match language {
-                    Language::English => "Rule match",
-                    Language::SimplifiedChinese => "规则命中",
-                },
+                language.localized(copy::topology::RULES_LEGEND_RULE_MATCH),
                 theme.text_tertiary,
             ))
             .child(legend_entry(
                 theme.status_success,
-                match language {
-                    Language::English => "Active exit",
-                    Language::SimplifiedChinese => "激活出口",
-                },
+                language.localized(copy::topology::RULES_LEGEND_ACTIVE_EXIT),
                 theme.text_tertiary,
             ))
             .child(
@@ -1304,41 +1246,15 @@ impl ManisApp {
             )
         });
         let subtitle = if expanded {
-            match language {
-                Language::English => {
-                    format!("{} rules · showing manual wires only", children.len())
-                }
-                Language::SimplifiedChinese => {
-                    format!("{} 条独立规则 · 仅展示本组连线", children.len())
-                }
-            }
+            copy::topology::manual_group_expanded_subtitle(language, children.len())
         } else {
-            match language {
-                Language::English => format!(
-                    "{} rules ({} active) · wires hidden",
-                    children.len(),
-                    enabled_count
-                ),
-                Language::SimplifiedChinese => {
-                    format!(
-                        "{} 条规则（{} 生效）· 折叠不连线",
-                        children.len(),
-                        enabled_count
-                    )
-                }
-            }
+            copy::topology::manual_group_collapsed_subtitle(language, children.len(), enabled_count)
         };
-        let toggle_label = if expanded {
-            match language {
-                Language::English => "Collapse",
-                Language::SimplifiedChinese => "收起",
-            }
+        let toggle_label = language.localized(if expanded {
+            copy::common::COLLAPSE
         } else {
-            match language {
-                Language::English => "Expand",
-                Language::SimplifiedChinese => "展开",
-            }
-        };
+            copy::common::EXPAND
+        });
 
         let drag = RuleGroupDrag::new(
             group_id,
@@ -1408,10 +1324,8 @@ impl ManisApp {
                                 && !target.eq_ignore_ascii_case(REJECT_TARGET)
                         });
                         let manual_label = group_name.to_owned();
-                        let dblclick_hint = match language {
-                            Language::English => "Double-click name to test target nodes",
-                            Language::SimplifiedChinese => "双击名称测速对应节点",
-                        };
+                        let dblclick_hint =
+                            language.localized(copy::topology::DOUBLE_CLICK_TEST_TARGET_NODES);
                         div()
                             .id(format!("tree-rule-manual-group-title-{index}"))
                             .flex_1()
@@ -1501,10 +1415,7 @@ impl ManisApp {
                             .text_size(px(10.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.action_primary)
-                            .child(match language {
-                                Language::English => "Per-rule targets",
-                                Language::SimplifiedChinese => "独立分流组",
-                            }),
+                            .child(language.localized(copy::topology::PER_RULE_TARGETS)),
                     )
                     .child(
                         div()
@@ -1692,10 +1603,8 @@ impl ManisApp {
                         let benchmark_target = item.target_policy.clone();
                         let is_testable = !benchmark_target.eq_ignore_ascii_case(DIRECT_TARGET)
                             && !benchmark_target.eq_ignore_ascii_case(REJECT_TARGET);
-                        let dblclick_hint = match language {
-                            Language::English => "Double-click name to test target latency",
-                            Language::SimplifiedChinese => "双击名称测速对应节点",
-                        };
+                        let dblclick_hint =
+                            language.localized(copy::topology::DOUBLE_CLICK_TEST_TARGET_LATENCY);
                         div()
                             .id(format!("tree-manual-child-title-{child_index}"))
                             .flex_1()
@@ -1737,10 +1646,7 @@ impl ManisApp {
                                 .text_size(px(9.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.action_on_primary)
-                                .child(match language {
-                                    Language::English => "Pinned",
-                                    Language::SimplifiedChinese => "已锁定",
-                                }),
+                                .child(language.localized(copy::topology::PINNED)),
                         )
                     })
                     .when_some(switch_el, ParentElement::child),
@@ -1972,10 +1878,8 @@ impl ManisApp {
                         let benchmark_target = item.target_policy.clone();
                         let is_testable = !benchmark_target.eq_ignore_ascii_case(DIRECT_TARGET)
                             && !benchmark_target.eq_ignore_ascii_case(REJECT_TARGET);
-                        let dblclick_hint = match language {
-                            Language::English => "Double-click name to test target latency",
-                            Language::SimplifiedChinese => "双击名称测速对应节点",
-                        };
+                        let dblclick_hint =
+                            language.localized(copy::topology::DOUBLE_CLICK_TEST_TARGET_LATENCY);
                         div()
                             .id(format!("tree-rule-title-{index}"))
                             .debug_selector(move || format!("tree-rule-title-{index}"))
@@ -2017,10 +1921,7 @@ impl ManisApp {
                                 .text_size(px(9.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.action_on_primary)
-                                .child(match language {
-                                    Language::English => "Pinned",
-                                    Language::SimplifiedChinese => "已锁定",
-                                }),
+                                .child(language.localized(copy::topology::PINNED)),
                         )
                     })
                     .when_some(switch_el, |row, control| {
@@ -2137,23 +2038,16 @@ impl ManisApp {
         let selector = format!("tree-rule-policy-{index}");
 
         let exit_display = if slot.is_direct {
-            match language {
-                Language::English => "Bypass proxy directly",
-                Language::SimplifiedChinese => "跳过代理直连本地网络",
-            }
-            .to_owned()
+            language
+                .localized(copy::topology::DIRECT_EXIT_DESCRIPTION)
+                .to_owned()
         } else if slot.is_reject {
-            match language {
-                Language::English => "Drop matching traffic",
-                Language::SimplifiedChinese => "拒绝命中连接",
-            }
-            .to_owned()
+            language
+                .localized(copy::topology::REJECT_EXIT_DESCRIPTION)
+                .to_owned()
         } else {
             let exit = Self::policy_candidate_display_name(&slot.exit_name);
-            match language {
-                Language::English => format!("Active: {exit}"),
-                Language::SimplifiedChinese => format!("激活：{exit}"),
-            }
+            copy::topology::active_exit_label(language, exit)
         };
 
         let latency_color = theme.latency_color(slot.latency_ms);
@@ -2166,20 +2060,14 @@ impl ManisApp {
 
         let right_badge: AnyElement = if is_current_pinned_target {
             status_badge(
-                match language {
-                    Language::English => "Current",
-                    Language::SimplifiedChinese => "当前目标",
-                },
+                language.localized(copy::topology::BADGE_CURRENT_TARGET),
                 StatusTone::Success,
                 theme,
             )
             .into_any_element()
         } else if is_hovered_switch {
             status_badge(
-                match language {
-                    Language::English => "Switch",
-                    Language::SimplifiedChinese => "点击切换",
-                },
+                language.localized(copy::topology::BADGE_SWITCH),
                 StatusTone::Route,
                 theme,
             )
@@ -2261,10 +2149,7 @@ impl ManisApp {
         .child({
             let benchmark_policy_name = slot.name.clone();
             let is_testable = !slot.is_direct && !slot.is_reject;
-            let dblclick_hint = match language {
-                Language::English => "Double-click name to test latency",
-                Language::SimplifiedChinese => "双击名称测速",
-            };
+            let dblclick_hint = language.localized(copy::topology::DOUBLE_CLICK_TEST_LATENCY);
             div()
                 .flex()
                 .items_center()
@@ -2404,15 +2289,13 @@ impl ManisApp {
         let selector = format!("tree-rule-exit-{index}");
 
         let title = if exit.is_direct {
-            match language {
-                Language::English => "Direct exit".to_owned(),
-                Language::SimplifiedChinese => "本地直连出口".to_owned(),
-            }
+            language
+                .localized(copy::topology::DIRECT_EXIT_TITLE)
+                .to_owned()
         } else if exit.is_reject {
-            match language {
-                Language::English => "Reject".to_owned(),
-                Language::SimplifiedChinese => "拒绝出口".to_owned(),
-            }
+            language
+                .localized(copy::topology::REJECT_EXIT_TITLE)
+                .to_owned()
         } else {
             Self::policy_candidate_display_name(&exit.name).to_owned()
         };
@@ -2447,10 +2330,8 @@ impl ManisApp {
                     .map_or_else(|| "IP —".to_owned(), |ip| format!("IP {ip}")),
             )
         };
-        let exit_dblclick_hint = match language {
-            Language::English => "Double-click name to test latency & IP",
-            Language::SimplifiedChinese => "双击名称测速并检测 IP",
-        };
+        let exit_dblclick_hint =
+            language.localized(copy::topology::DOUBLE_CLICK_TEST_LATENCY_AND_IP);
 
         topology_card_shell(
             format!("tree-rule-exit-card-{index}"),
@@ -2565,12 +2446,10 @@ impl ManisApp {
                 .text_size(px(11.0))
                 .text_color(theme.text_tertiary)
                 .child(div().font_family(MONO_FAMILY).child(exit.protocol.clone()))
-                .child(match language {
-                    Language::English => format!("Serves {} groups", exit.serving_count),
-                    Language::SimplifiedChinese => {
-                        format!("承接 {} 个策略组", exit.serving_count)
-                    }
-                }),
+                .child(copy::topology::serves_groups_count(
+                    language,
+                    exit.serving_count,
+                )),
         )
         .when_some(exit_ip_label, |card, ip_text| {
             card.child(

@@ -326,3 +326,11 @@ pub(crate) const VALIDATING_NODES_AND_IMPORTING_SUBSCRIPTION: LocalizedText = Lo
     "Validating nodes and importing subscription",
     "正在验证节点并导入订阅",
 );
+pub(crate) const VIEW_TREE_TOOLTIP: LocalizedText =
+    LocalizedText::new("Tree view (V)", "策略树视图 (V)");
+pub(crate) const VIEW_CARD_LIST_TOOLTIP: LocalizedText =
+    LocalizedText::new("Card & list view (V)", "列表卡片视图 (V)");
+pub(crate) const VIEW_ROUTING_TOPOLOGY_TOOLTIP: LocalizedText =
+    LocalizedText::new("Routing topology view (V)", "路由拓扑视图 (V)");
+pub(crate) const VIEW_PRIORITY_PIPELINE_TOOLTIP: LocalizedText =
+    LocalizedText::new("Priority pipeline view (V)", "优先级管道视图 (V)");

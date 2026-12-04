@@ -283,12 +283,7 @@ impl ManisApp {
         target_name: &str,
     ) -> Option<&manis_core::PolicyGroup> {
         let is_global_alias = target_name == manis_profile::MANIS_GLOBAL_GROUP_NAME
-            || target_name
-                == crate::localization::Language::English
-                    .localized(copy::configuration::GLOBAL_EXIT)
-            || target_name
-                == crate::localization::Language::SimplifiedChinese
-                    .localized(copy::configuration::GLOBAL_EXIT);
+            || copy::configuration::GLOBAL_EXIT.matches(target_name);
         if is_global_alias {
             return self
                 .policy_groups()

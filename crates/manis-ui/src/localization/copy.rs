@@ -15,4 +15,5 @@ pub(crate) mod logs;
 pub(crate) mod nodes;
 pub(crate) mod subscription_input;
 pub(crate) mod system_proxy;
+pub(crate) mod topology;
 pub(crate) mod tray;

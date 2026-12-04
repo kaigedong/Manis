@@ -8,7 +8,7 @@ use super::{
 use crate::{
     app::ManisApp,
     components::{ActionRole, action_button, style_action_button},
-    localization::Language,
+    localization::{Language, copy},
     theme::{ControlSize, MONO_FAMILY, Radius, Space, TextRole, Theme},
 };
 
@@ -77,10 +77,7 @@ fn detail_drawer_actions(
     language: Language,
     cx: &mut gpui::Context<ManisApp>,
 ) -> Div {
-    let copied_notice = match language {
-        Language::SimplifiedChinese => "已复制该条日志。",
-        Language::English => "Log entry copied.",
-    };
+    let copied_notice = language.localized(copy::logs::LOG_ENTRY_COPIED);
     let mut actions = div()
         .flex_shrink_0()
         .flex()
@@ -88,10 +85,7 @@ fn detail_drawer_actions(
         .gap(Space::Xs.px());
     if let Some(parsed) = parsed_traffic {
         let draft = rule_draft_from_traffic_log(parsed);
-        let create_label = match language {
-            Language::SimplifiedChinese => "创建分流规则",
-            Language::English => "Create Rule",
-        };
+        let create_label = language.localized(copy::logs::CREATE_RULE);
         actions = actions.child(
             action_button(
                 "log-detail-create-rule",
@@ -113,10 +107,7 @@ fn detail_drawer_actions(
         );
     }
 
-    let copy_label = match language {
-        Language::SimplifiedChinese => "复制此条",
-        Language::English => "Copy",
-    };
+    let copy_label = language.localized(copy::logs::COPY_ENTRY);
     actions
         .child(
             action_button(
@@ -138,10 +129,7 @@ fn detail_drawer_actions(
                 ActionRole::Secondary,
                 ControlSize::Icon,
             )
-            .accessibility_label(match language {
-                Language::SimplifiedChinese => "关闭日志详情",
-                Language::English => "Close log details",
-            })
+            .accessibility_label(language.localized(copy::logs::CLOSE_DETAILS))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.telemetry.logs_state.selected = None;
                 cx.notify();
@@ -203,20 +191,14 @@ fn traffic_detail_fields(parsed: &ParsedTrafficLog<'_>, language: Language, them
     let rule = match (parsed.rule_kind, parsed.rule_payload) {
         (Some(kind), Some(payload)) => format!("{kind}({payload})"),
         (Some(kind), None) => kind.to_owned(),
-        (None, _) => match language {
-            Language::SimplifiedChinese => "无规则",
-            Language::English => "None",
-        }
-        .to_owned(),
+        (None, _) => language.localized(copy::logs::NO_RULE).to_owned(),
     };
     let route = match parsed.group {
         Some(group) => format!("{group} → {}", parsed.exit),
         None => parsed.exit.to_owned(),
     };
-    let (src_label, proc_label, target_label, rule_label, route_label) = match language {
-        Language::SimplifiedChinese => ("来源", "完整进程", "目标", "命中规则", "出口路径"),
-        Language::English => ("Source", "Process", "Target", "Rule", "Route"),
-    };
+    let (src_label, proc_label, target_label, rule_label, route_label) =
+        copy::logs::traffic_detail_labels(language);
 
     let mut fields = div()
         .w_full()
@@ -279,15 +261,9 @@ impl LogEntryDetail {
 
     fn source_reference(&self, language: Language) -> String {
         match self {
-            Self::Kernel(entry) => match language {
-                Language::SimplifiedChinese => format!("内核 · K#{:04}", entry.sequence),
-                Language::English => format!("Kernel · K#{:04}", entry.sequence),
-            },
+            Self::Kernel(entry) => copy::logs::kernel_source_reference(language, entry.sequence),
             Self::Ui(entry) => {
-                let prefix = match language {
-                    Language::SimplifiedChinese => "应用",
-                    Language::English => "App",
-                };
+                let prefix = language.localized(copy::logs::SOURCE_APP);
                 entry.operation_id.map_or_else(
                     || format!("{prefix} · #{:04}", entry.sequence),
                     |operation| format!("{prefix} · #{:04} · OP-{operation:04}", entry.sequence),

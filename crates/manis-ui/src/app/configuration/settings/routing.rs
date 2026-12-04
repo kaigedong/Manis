@@ -117,8 +117,5 @@ impl ManisApp {
 /// The pipeline names its own ordering model, so the header is a section title rather than a
 /// second page title.
 fn pipeline_title(language: Language) -> &'static str {
-    match language {
-        Language::English => "Priority pipeline · evaluated top to bottom",
-        Language::SimplifiedChinese => "优先级管道（自上而下匹配）",
-    }
+    language.localized(copy::configuration::PRIORITY_PIPELINE_HEADER)
 }

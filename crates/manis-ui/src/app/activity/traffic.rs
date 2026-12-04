@@ -16,7 +16,7 @@ use super::ActivityWorkspaceTab;
 use crate::{
     app::{ManisApp, format_bytes},
     components::{ActionRole, action_button, card_surface, empty_state},
-    localization::Language,
+    localization::{Language, copy},
     telemetry::now_unix_secs,
     theme::{ControlSize, MONO_FAMILY, Radius, Space, TextRole, Theme},
 };
@@ -214,18 +214,12 @@ impl ManisApp {
             (
                 "activity-tab-live",
                 ActivityWorkspaceTab::Live,
-                match language {
-                    Language::SimplifiedChinese => "实时连接",
-                    Language::English => "Live",
-                },
+                language.localized(copy::activity::TAB_LIVE),
             ),
             (
                 "activity-tab-traffic",
                 ActivityWorkspaceTab::Traffic,
-                match language {
-                    Language::SimplifiedChinese => "流量统计",
-                    Language::English => "Traffic",
-                },
+                language.localized(copy::activity::TAB_TRAFFIC),
             ),
         ];
 
@@ -262,50 +256,32 @@ impl ManisApp {
             (
                 "traffic-range-today",
                 TrafficTimeRange::Today,
-                match language {
-                    Language::SimplifiedChinese => "今日",
-                    Language::English => "Today",
-                },
+                language.localized(copy::activity::RANGE_TODAY),
             ),
             (
                 "traffic-range-24h",
                 TrafficTimeRange::Last24Hours,
-                match language {
-                    Language::SimplifiedChinese => "24小时",
-                    Language::English => "24h",
-                },
+                language.localized(copy::activity::RANGE_24H),
             ),
             (
                 "traffic-range-7d",
                 TrafficTimeRange::Last7Days,
-                match language {
-                    Language::SimplifiedChinese => "7天",
-                    Language::English => "7d",
-                },
+                language.localized(copy::activity::RANGE_7D),
             ),
             (
                 "traffic-range-30d",
                 TrafficTimeRange::Last30Days,
-                match language {
-                    Language::SimplifiedChinese => "30天",
-                    Language::English => "30d",
-                },
+                language.localized(copy::activity::RANGE_30D),
             ),
             (
                 "traffic-range-cycle",
                 cycle_range,
-                match language {
-                    Language::SimplifiedChinese => "账期",
-                    Language::English => "Cycle",
-                },
+                language.localized(copy::activity::RANGE_CYCLE),
             ),
             (
                 "traffic-range-all",
                 TrafficTimeRange::All,
-                match language {
-                    Language::SimplifiedChinese => "全部",
-                    Language::English => "All",
-                },
+                language.localized(copy::activity::FILTER_ALL),
             ),
         ];
 
@@ -347,18 +323,12 @@ impl ManisApp {
         let confirm = self.activity.traffic.confirm_clear;
         let (label, role) = if confirm {
             (
-                match language {
-                    Language::SimplifiedChinese => "确认清空",
-                    Language::English => "Confirm clear",
-                },
+                language.localized(copy::activity::CLEAR_CONFIRM),
                 ActionRole::SubtleDanger,
             )
         } else {
             (
-                match language {
-                    Language::SimplifiedChinese => "清空",
-                    Language::English => "Clear",
-                },
+                language.localized(copy::activity::CLEAR),
                 ActionRole::Secondary,
             )
         };
@@ -408,10 +378,7 @@ impl ManisApp {
                 .justify_center()
                 .text_size(TextRole::Metadata.size())
                 .text_color(theme.text_tertiary)
-                .child(match language {
-                    Language::SimplifiedChinese => "该时间范围内暂无流量记录",
-                    Language::English => "No traffic recorded in this time window",
-                })
+                .child(language.localized(copy::activity::NO_TRAFFIC_IN_WINDOW))
         } else {
             let count = report.series.len();
             let label_stride = trend_label_stride(count, compact);
@@ -472,22 +439,10 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let title = match (language, hourly_granularity, billing_cycle_info.is_some()) {
-            (Language::SimplifiedChinese, _, true) => "本账期每日流量",
-            (Language::English, _, true) => "Billing Cycle Daily Traffic",
-            (Language::SimplifiedChinese, true, false) => "按小时流量趋势",
-            (Language::SimplifiedChinese, false, false) => "按天流量趋势",
-            (Language::English, true, false) => "Hourly Traffic Trend",
-            (Language::English, false, false) => "Daily Traffic Trend",
-        };
-        let proxy_label = match language {
-            Language::SimplifiedChinese => "代理",
-            Language::English => "Proxy",
-        };
-        let direct_label = match language {
-            Language::SimplifiedChinese => "直连",
-            Language::English => "Direct",
-        };
+        let title =
+            copy::activity::trend_title(language, hourly_granularity, billing_cycle_info.is_some());
+        let proxy_label = language.localized(copy::activity::FILTER_PROXY);
+        let direct_label = language.localized(copy::activity::FILTER_DIRECT);
         let mut header_left = div()
             .flex()
             .flex_wrap()
@@ -510,10 +465,7 @@ impl ManisApp {
         let mut header_right = div().flex().items_center().gap(px(12.0));
         if let Some(slot) = selected_slot {
             let slot_text = format_slot_title(slot, hourly_granularity);
-            let clear_label = match language {
-                Language::SimplifiedChinese => "清除时段筛选",
-                Language::English => "Clear slot",
-            };
+            let clear_label = language.localized(copy::activity::CLEAR_SLOT);
             header_right = header_right.child(
                 div()
                     .id("traffic-clear-slot")
@@ -543,10 +495,7 @@ impl ManisApp {
                     .text_size(px(11.0))
                     .line_height(px(16.0))
                     .text_color(theme.text_tertiary)
-                    .child(match language {
-                        Language::SimplifiedChinese => "仅显示代理",
-                        Language::English => "Proxy only",
-                    }),
+                    .child(language.localized(copy::activity::PROXY_ONLY)),
             );
         }
 
@@ -570,14 +519,8 @@ impl ManisApp {
         let (_, start_month, start_dom) = civil_from_days(start_day);
         let prev_day = if reset_day <= 1 { 31 } else { reset_day - 1 };
         let next_day = if reset_day >= 31 { 1 } else { reset_day + 1 };
-        let label = match language {
-            Language::SimplifiedChinese => {
-                format!("每月 {reset_day} 日重置 · {start_month:02}-{start_dom:02} 起")
-            }
-            Language::English => {
-                format!("Resets day {reset_day} · since {start_month:02}-{start_dom:02}")
-            }
-        };
+        let label =
+            copy::activity::billing_cycle_label(language, reset_day, start_month, start_dom);
         let step_btn = |id: &'static str, symbol: &'static str, target_day: u8| {
             div()
                 .id(id)
@@ -771,10 +714,7 @@ impl ManisApp {
                         .text_size(TextRole::Metadata.size())
                         .line_height(TextRole::Metadata.line_height())
                         .text_color(theme.text_tertiary)
-                        .child(match language {
-                            Language::SimplifiedChinese => "点击任意行查看节点 / 程序交叉分布",
-                            Language::English => "Click a row for node / app breakdown",
-                        }),
+                        .child(language.localized(copy::activity::CLICK_ROW_FOR_BREAKDOWN)),
                 )
             });
 
@@ -853,10 +793,7 @@ impl ManisApp {
     ) -> Div {
         let enable_btn = action_button(
             "traffic-enable-domains-empty",
-            match language {
-                Language::SimplifiedChinese => "开启域名统计",
-                Language::English => "Enable domain stats",
-            },
+            language.localized(copy::activity::ENABLE_DOMAIN_STATS),
             ActionRole::Primary,
             ControlSize::Compact,
         )
@@ -866,18 +803,8 @@ impl ManisApp {
         }))
         .into_any_element();
         div().p(Space::Lg.px()).child(empty_state(
-            match language {
-                Language::SimplifiedChinese => "域名统计已关闭",
-                Language::English => "Domain statistics paused",
-            },
-            match language {
-                Language::SimplifiedChinese => {
-                    "开启后仅记录聚合后的根域名（如 github.com），不记录完整路径或参数。"
-                }
-                Language::English => {
-                    "Only aggregated root domains (e.g. github.com) are stored — never paths or tokens."
-                }
-            },
+            language.localized(copy::activity::DOMAIN_STATS_PAUSED),
+            language.localized(copy::activity::DOMAIN_STATS_PAUSED_BODY),
             Some(enable_btn),
             theme,
         ))
@@ -892,10 +819,7 @@ impl ManisApp {
     ) -> Div {
         let show_btn = action_button(
             "traffic-show-direct-empty",
-            match language {
-                Language::SimplifiedChinese => "显示直连流量",
-                Language::English => "Show direct traffic",
-            },
+            language.localized(copy::activity::SHOW_DIRECT_TRAFFIC),
             ActionRole::Secondary,
             ControlSize::Compact,
         )
@@ -907,29 +831,7 @@ impl ManisApp {
         .into_any_element();
         let legacy_dimension = has_proxy_bytes
             && matches!(dimension, TrafficDimension::Rule | TrafficDimension::Domain);
-        let (title, body) = if legacy_dimension {
-            match language {
-                Language::SimplifiedChinese => (
-                    "暂无分离后的代理维度数据",
-                    "隐藏直连后，按规则与按域名仅统计新采集的代理流量；历史数据可开启「显示直连」查看。",
-                ),
-                Language::English => (
-                    "No separated proxy rows yet",
-                    "Rule and domain proxy-only rows populate for newly collected traffic. Enable Show Direct to inspect earlier history.",
-                ),
-            }
-        } else {
-            match language {
-                Language::SimplifiedChinese => (
-                    "当前时段仅有直连流量",
-                    "已隐藏直连流量，因此该时间范围内暂无代理记录。可开启「显示直连」查看全部流量。",
-                ),
-                Language::English => (
-                    "Only direct traffic in this window",
-                    "Direct traffic is hidden and no proxied traffic was recorded here. Enable Show Direct to view all traffic.",
-                ),
-            }
-        };
+        let (title, body) = copy::activity::direct_hidden_empty_copy(language, legacy_dimension);
         div()
             .p(Space::Lg.px())
             .child(empty_state(title, body, Some(show_btn), theme))
@@ -946,34 +848,22 @@ impl ManisApp {
             (
                 "traffic-dim-node",
                 TrafficDimension::Node,
-                match language {
-                    Language::SimplifiedChinese => "按节点",
-                    Language::English => "Nodes",
-                },
+                language.localized(copy::activity::DIM_NODES),
             ),
             (
                 "traffic-dim-app",
                 TrafficDimension::App,
-                match language {
-                    Language::SimplifiedChinese => "按程序",
-                    Language::English => "Apps",
-                },
+                language.localized(copy::activity::DIM_APPS),
             ),
             (
                 "traffic-dim-rule",
                 TrafficDimension::Rule,
-                match language {
-                    Language::SimplifiedChinese => "按规则",
-                    Language::English => "Rules",
-                },
+                language.localized(copy::activity::DIM_RULES),
             ),
             (
                 "traffic-dim-domain",
                 TrafficDimension::Domain,
-                match language {
-                    Language::SimplifiedChinese => "按域名",
-                    Language::English => "Domains",
-                },
+                language.localized(copy::activity::DIM_DOMAINS),
             ),
         ];
 
@@ -1078,17 +968,12 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let subtitle = match (dimension, language) {
-            (TrafficDimension::Node, Language::SimplifiedChinese) => "程序分布",
-            (TrafficDimension::Node, Language::English) => "App Breakdown",
-            (TrafficDimension::App, Language::SimplifiedChinese) => "节点分布",
-            (TrafficDimension::App, Language::English) => "Node Breakdown",
+        let subtitle = match dimension {
+            TrafficDimension::Node => language.localized(copy::activity::APP_BREAKDOWN),
+            TrafficDimension::App => language.localized(copy::activity::NODE_BREAKDOWN),
             _ => "",
         };
-        let close_label = match language {
-            Language::SimplifiedChinese => "收起",
-            Language::English => "Close",
-        };
+        let close_label = language.localized(copy::activity::CLOSE_DRAWER);
         let mut drawer = div()
             .debug_selector(|| "traffic-cross-drawer".to_owned())
             .w_full()
@@ -1169,18 +1054,8 @@ struct RankingRowStyle {
 
 fn traffic_rankings_empty_state(language: Language, theme: Theme) -> Div {
     div().p(Space::Lg.px()).child(empty_state(
-        match language {
-            Language::SimplifiedChinese => "暂无统计数据",
-            Language::English => "No traffic statistics yet",
-        },
-        match language {
-            Language::SimplifiedChinese => {
-                "连接代理内核后，系统会在后台自动按小时汇总各节点、程序、规则与域名的流量。"
-            }
-            Language::English => {
-                "Once connected, Manis automatically aggregates traffic by node, app, rule, and domain in the background."
-            }
-        },
+        language.localized(copy::activity::NO_TRAFFIC_STATS_YET),
+        language.localized(copy::activity::NO_TRAFFIC_STATS_BODY),
         None,
         theme,
     ))
@@ -1371,10 +1246,7 @@ fn traffic_kpi_strip(
 
     let (first_label, first_value, first_sub, first_color) = if show_direct {
         (
-            match language {
-                Language::SimplifiedChinese => "总流量",
-                Language::English => "Total Traffic",
-            },
+            language.localized(copy::activity::KPI_TOTAL_TRAFFIC),
             format_bytes(total),
             format!(
                 "↓ {} · ↑ {}",
@@ -1385,10 +1257,7 @@ fn traffic_kpi_strip(
         )
     } else {
         (
-            match language {
-                Language::SimplifiedChinese => "代理流量",
-                Language::English => "Proxied Traffic",
-            },
+            language.localized(copy::activity::KPI_PROXIED_TRAFFIC),
             format_bytes(proxy),
             format!(
                 "↓ {} · ↑ {}",
@@ -1401,28 +1270,16 @@ fn traffic_kpi_strip(
 
     let (second_label, second_value, second_sub, second_color) = if show_direct {
         (
-            match language {
-                Language::SimplifiedChinese => "代理流量",
-                Language::English => "Proxied",
-            },
+            language.localized(copy::activity::KPI_PROXIED),
             format_bytes(proxy),
-            match language {
-                Language::SimplifiedChinese => format!("占比 {}", format_share_percent(proxy_bps)),
-                Language::English => format!("{} share", format_share_percent(proxy_bps)),
-            },
+            copy::activity::share_label(language, &format_share_percent(proxy_bps)),
             theme.action_primary,
         )
     } else {
         (
-            match language {
-                Language::SimplifiedChinese => "代理占比",
-                Language::English => "Proxy Share",
-            },
+            language.localized(copy::activity::KPI_PROXY_SHARE),
             format_share_percent(proxy_bps),
-            match language {
-                Language::SimplifiedChinese => format!("全量总计 {}", format_bytes(total)),
-                Language::English => format!("of {} total", format_bytes(total)),
-            },
+            copy::activity::of_total_label(language, &format_bytes(total)),
             theme.text_primary,
         )
     };
@@ -1473,28 +1330,8 @@ fn direct_kpi_card(
 ) -> Stateful<Div> {
     let direct = report.direct_bytes();
     let direct_bps = share_bps_u64(direct, report.total_bytes());
-    let direct_tooltip = match (language, show_direct) {
-        (Language::SimplifiedChinese, true) => "点击隐藏直连流量，仅展示代理流量",
-        (Language::SimplifiedChinese, false) => "已隐藏直连流量，点击恢复显示",
-        (Language::English, true) => "Click to hide direct traffic and focus on proxied traffic",
-        (Language::English, false) => "Direct traffic hidden — click to show again",
-    };
-    let direct_label = match (language, show_direct) {
-        (Language::SimplifiedChinese, true) => "直连流量",
-        (Language::SimplifiedChinese, false) => "直连流量 · 已隐藏",
-        (Language::English, true) => "Direct",
-        (Language::English, false) => "Direct · Hidden",
-    };
-    let direct_sub = match (language, show_direct) {
-        (Language::SimplifiedChinese, true) => format!("占比 {}", format_share_percent(direct_bps)),
-        (Language::SimplifiedChinese, false) => {
-            format!("占比 {} · 点击显示", format_share_percent(direct_bps))
-        }
-        (Language::English, true) => format!("{} share", format_share_percent(direct_bps)),
-        (Language::English, false) => {
-            format!("{} · Click to show", format_share_percent(direct_bps))
-        }
-    };
+    let (direct_label, direct_tooltip, direct_sub) =
+        copy::activity::direct_kpi_copy(language, show_direct, &format_share_percent(direct_bps));
     traffic_kpi_card(
         "traffic-kpi-direct",
         direct_label,
@@ -1525,38 +1362,15 @@ fn rate_kpi_card(
 ) -> Stateful<Div> {
     let attr_bps = report.attribution_bps();
     let unattr = report.unattributed_bytes();
-    let attr_tooltip = match language {
-        Language::SimplifiedChinese => format!(
-            "总流量来自内核精确计数器；短连接/尾包未归因部分：{}（已归因 {}）",
-            format_bytes(unattr),
-            format_share_percent(attr_bps),
-        ),
-        Language::English => format!(
-            "Totals come from exact kernel counters; short-lived / tail unattributed traffic: {} ({} attributed)",
-            format_bytes(unattr),
-            format_share_percent(attr_bps),
-        ),
-    };
-    let rate_label = match language {
-        Language::SimplifiedChinese => "实时速率",
-        Language::English => "Live Rate",
-    };
+    let attr_percent = format_share_percent(attr_bps);
+    let attr_tooltip =
+        copy::activity::attribution_tooltip(language, &format_bytes(unattr), &attr_percent);
+    let rate_label = language.localized(copy::activity::KPI_LIVE_RATE);
     traffic_kpi_card(
         "traffic-kpi-rate",
         rate_label,
         format!("↓ {}/s", format_bytes(rate_bps.1)),
-        match language {
-            Language::SimplifiedChinese => format!(
-                "↑ {}/s · 归因 {}",
-                format_bytes(rate_bps.0),
-                format_share_percent(attr_bps)
-            ),
-            Language::English => format!(
-                "↑ {}/s · {} attr",
-                format_bytes(rate_bps.0),
-                format_share_percent(attr_bps)
-            ),
-        },
+        copy::activity::live_rate_sub(language, &format_bytes(rate_bps.0), &attr_percent),
         theme.text_primary,
         Some(attr_tooltip),
         compact,
@@ -1639,18 +1453,8 @@ fn traffic_direct_toggle(
     theme: Theme,
     cx: &mut gpui::Context<ManisApp>,
 ) -> Stateful<Div> {
-    let label = match language {
-        Language::SimplifiedChinese => "显示直连",
-        Language::English => "Show Direct",
-    };
-    let tip = match language {
-        Language::SimplifiedChinese => {
-            "关闭后隐藏直连流量，趋势图与榜单自动按代理流量重新缩放（后台仍完整记录）"
-        }
-        Language::English => {
-            "When off, hides direct traffic and rescales trend bars and rankings to proxied traffic (recording continues)"
-        }
-    };
+    let label = language.localized(copy::activity::TOGGLE_SHOW_DIRECT);
+    let tip = language.localized(copy::activity::TOGGLE_SHOW_DIRECT_TIP);
     div()
         .id("traffic-toggle-direct")
         .debug_selector(|| "traffic-toggle-direct".to_owned())
@@ -1698,18 +1502,8 @@ fn traffic_domain_toggle(
     theme: Theme,
     cx: &mut gpui::Context<ManisApp>,
 ) -> Stateful<Div> {
-    let label = match language {
-        Language::SimplifiedChinese => "记录域名",
-        Language::English => "Domains",
-    };
-    let tip = match language {
-        Language::SimplifiedChinese => {
-            "仅在本地记录聚合后的根域名（如 github.com），不保存路径或参数"
-        }
-        Language::English => {
-            "Stores only aggregated root domains (e.g. github.com) locally; never paths or tokens"
-        }
-    };
+    let label = language.localized(copy::activity::TOGGLE_DOMAINS);
+    let tip = language.localized(copy::activity::TOGGLE_DOMAINS_TIP);
     div()
         .id("traffic-toggle-domains")
         .debug_selector(|| "traffic-toggle-domains".to_owned())
@@ -1832,22 +1626,19 @@ const fn trend_label_stride(count: usize, compact: bool) -> usize {
 
 fn display_ranking_key(key: &str, language: Language) -> String {
     if key == OTHER_DOMAIN_KEY {
-        return match language {
-            Language::SimplifiedChinese => "其他域名".to_owned(),
-            Language::English => "Other domains".to_owned(),
-        };
+        return language
+            .localized(copy::activity::RANKING_OTHER_DOMAINS)
+            .to_owned();
     }
     if key.eq_ignore_ascii_case("DIRECT") {
-        return match language {
-            Language::SimplifiedChinese => "直连 (DIRECT)".to_owned(),
-            Language::English => "DIRECT".to_owned(),
-        };
+        return language
+            .localized(copy::activity::RANKING_DIRECT)
+            .to_owned();
     }
     if key.eq_ignore_ascii_case("REJECT") || key.eq_ignore_ascii_case("REJECT-DROP") {
-        return match language {
-            Language::SimplifiedChinese => "拦截 (REJECT)".to_owned(),
-            Language::English => "REJECT".to_owned(),
-        };
+        return language
+            .localized(copy::activity::RANKING_REJECT)
+            .to_owned();
     }
     key.to_owned()
 }
@@ -1901,63 +1692,25 @@ fn format_slot_tooltip(
 ) -> String {
     let title = format_slot_title(point.slot_key, hourly);
     if !show_direct {
-        return match language {
-            Language::SimplifiedChinese => {
-                if point.direct_bytes > 0 {
-                    format!(
-                        "{title}\n代理 {}（↓ {} · ↑ {}）\n已隐藏直连 {}",
-                        format_bytes(point.proxy_bytes),
-                        format_bytes(point.proxy_download),
-                        format_bytes(point.proxy_upload),
-                        format_bytes(point.direct_bytes),
-                    )
-                } else {
-                    format!(
-                        "{title}\n代理 {}（↓ {} · ↑ {}）",
-                        format_bytes(point.proxy_bytes),
-                        format_bytes(point.proxy_download),
-                        format_bytes(point.proxy_upload),
-                    )
-                }
-            }
-            Language::English => {
-                if point.direct_bytes > 0 {
-                    format!(
-                        "{title}\nProxy {} (↓ {} · ↑ {})\nHidden direct {}",
-                        format_bytes(point.proxy_bytes),
-                        format_bytes(point.proxy_download),
-                        format_bytes(point.proxy_upload),
-                        format_bytes(point.direct_bytes),
-                    )
-                } else {
-                    format!(
-                        "{title}\nProxy {} (↓ {} · ↑ {})",
-                        format_bytes(point.proxy_bytes),
-                        format_bytes(point.proxy_download),
-                        format_bytes(point.proxy_upload),
-                    )
-                }
-            }
-        };
+        let hidden_direct = (point.direct_bytes > 0).then(|| format_bytes(point.direct_bytes));
+        return copy::activity::slot_tooltip_proxy_only(
+            language,
+            &title,
+            &format_bytes(point.proxy_bytes),
+            &format_bytes(point.proxy_download),
+            &format_bytes(point.proxy_upload),
+            hidden_direct.as_deref(),
+        );
     }
-    match language {
-        Language::SimplifiedChinese => format!(
-            "{title}\n总计 {}（↓ {} · ↑ {}）\n代理 {} · 直连 {}",
-            format_bytes(point.total()),
-            format_bytes(point.download),
-            format_bytes(point.upload),
-            format_bytes(point.proxy_bytes),
-            format_bytes(point.direct_bytes),
-        ),
-        Language::English => format!(
-            "{title}\nTotal {} (↓ {} · ↑ {})\nProxy {} · Direct {}",
-            format_bytes(point.total()),
-            format_bytes(point.download),
-            format_bytes(point.upload),
-            format_bytes(point.proxy_bytes),
-            format_bytes(point.direct_bytes),
-        ),
-    }
+    copy::activity::slot_tooltip_all(
+        language,
+        &title,
+        &format_bytes(point.total()),
+        &format_bytes(point.download),
+        &format_bytes(point.upload),
+        &format_bytes(point.proxy_bytes),
+        &format_bytes(point.direct_bytes),
+    )
 }
 
 #[cfg(test)]

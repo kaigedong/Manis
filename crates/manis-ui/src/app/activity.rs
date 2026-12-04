@@ -450,10 +450,7 @@ impl ManisApp {
                 "activity-filter-all",
                 ActivityRouteFilter::All,
                 active_filter == ActivityRouteFilter::All,
-                match language {
-                    Language::SimplifiedChinese => "全部",
-                    Language::English => "All",
-                },
+                language.localized(copy::activity::FILTER_ALL),
                 counts.all,
                 theme,
                 cx,
@@ -462,10 +459,7 @@ impl ManisApp {
                 "activity-filter-proxied",
                 ActivityRouteFilter::Proxied,
                 active_filter == ActivityRouteFilter::Proxied,
-                match language {
-                    Language::SimplifiedChinese => "代理",
-                    Language::English => "Proxy",
-                },
+                language.localized(copy::activity::FILTER_PROXY),
                 counts.proxied,
                 theme,
                 cx,
@@ -474,10 +468,7 @@ impl ManisApp {
                 "activity-filter-direct",
                 ActivityRouteFilter::Direct,
                 active_filter == ActivityRouteFilter::Direct,
-                match language {
-                    Language::SimplifiedChinese => "直连",
-                    Language::English => "Direct",
-                },
+                language.localized(copy::activity::FILTER_DIRECT),
                 counts.direct,
                 theme,
                 cx,
@@ -487,10 +478,7 @@ impl ManisApp {
                 "activity-filter-rejected",
                 ActivityRouteFilter::Rejected,
                 active_filter == ActivityRouteFilter::Rejected,
-                match language {
-                    Language::SimplifiedChinese => "拦截",
-                    Language::English => "Reject",
-                },
+                language.localized(copy::activity::FILTER_REJECT),
                 counts.rejected,
                 theme,
                 cx,
@@ -730,10 +718,7 @@ impl ManisApp {
                 value,
                 prefills,
             } = draft;
-            let click_hint = match language {
-                Language::SimplifiedChinese => "点击为该连接创建分流规则",
-                Language::English => "Click to create a routing rule for this connection",
-            };
+            let click_hint = language.localized(copy::activity::CLICK_TO_CREATE_RULE);
             row = row
                 .cursor_pointer()
                 .hover(move |style| style.bg(theme.surface_low))
@@ -897,19 +882,13 @@ impl ManisApp {
                         .text_size(px(11.0))
                         .line_height(px(15.0))
                         .text_color(theme.text_tertiary)
-                        .child(match language {
-                            Language::SimplifiedChinese => "本地直连",
-                            Language::English => "Local direct",
-                        })
+                        .child(language.localized(copy::activity::LOCAL_DIRECT))
                         .into_any_element(),
                 ),
             ),
             Some("REJECT") => (
                 exit_status_pill(
-                    match language {
-                        Language::SimplifiedChinese => "拦截",
-                        Language::English => "Reject",
-                    },
+                    language.localized(copy::activity::FILTER_REJECT),
                     theme.status_error,
                     theme.status_error_soft,
                     None,
@@ -978,10 +957,7 @@ impl ManisApp {
                 None,
             ),
             Some("REJECT") => exit_status_pill(
-                match language {
-                    Language::SimplifiedChinese => "拦截",
-                    Language::English => "Reject",
-                },
+                language.localized(copy::activity::FILTER_REJECT),
                 theme.status_error,
                 theme.status_error_soft,
                 None,
@@ -1020,10 +996,8 @@ impl ManisApp {
 }
 
 fn activity_table_header(language: Language, theme: Theme) -> Div {
-    let (target_label, rule_label, exit_label, traffic_label) = match language {
-        Language::SimplifiedChinese => ("目标 / 进程", "命中规则", "出口", "流量"),
-        Language::English => ("TARGET / PROCESS", "RULE", "EXIT", "TRAFFIC"),
-    };
+    let (target_label, rule_label, exit_label, traffic_label) =
+        copy::activity::table_headers(language);
     let header_cell = |text: &'static str| {
         div()
             .text_size(px(11.0))
@@ -1412,29 +1386,9 @@ fn display_rule_parts(connection: &Connection, language: Language) -> (String, O
 pub(super) fn format_rule_kind(kind: &str, language: Language) -> String {
     let normalized = kind.to_ascii_lowercase();
     let compact = normalized.replace(['-', '_'], "");
-    match (language, compact.as_str()) {
-        (Language::SimplifiedChinese, "domain" | "domainsuffix") => "域名".to_owned(),
-        (Language::SimplifiedChinese, "domainkeyword") => "关键词".to_owned(),
-        (Language::SimplifiedChinese, "domainregex") => "正则".to_owned(),
-        (Language::SimplifiedChinese, "processname") => "进程".to_owned(),
-        (Language::SimplifiedChinese, "processpath") => "路径".to_owned(),
-        (Language::SimplifiedChinese, "geoip") => "地区".to_owned(),
-        (Language::SimplifiedChinese, "geosite" | "ruleset") => "规则集".to_owned(),
-        (Language::SimplifiedChinese | Language::English, "ipcidr" | "ipcidr6" | "srcipcidr") => {
-            "IP".to_owned()
-        }
-        (Language::SimplifiedChinese, "match") => "兜底".to_owned(),
-        (Language::English, "domain" | "domainsuffix") => "Domain".to_owned(),
-        (Language::English, "domainkeyword") => "Keyword".to_owned(),
-        (Language::English, "domainregex") => "Regex".to_owned(),
-        (Language::English, "processname") => "Process".to_owned(),
-        (Language::English, "processpath") => "Path".to_owned(),
-        (Language::English, "geoip") => "GeoIP".to_owned(),
-        (Language::English, "geosite") => "GeoSite".to_owned(),
-        (Language::English, "ruleset") => "RuleSet".to_owned(),
-        (Language::English, "match") => "Match".to_owned(),
-        _ => kind.to_owned(),
-    }
+    copy::activity::rule_kind_label(language, &compact)
+        .unwrap_or(kind)
+        .to_owned()
 }
 
 /// Reads the observed chain in display order, hiding the runtime groups the kernel adds.

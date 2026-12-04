@@ -419,3 +419,35 @@ pub(crate) fn policy_identity(language: Language, kind: &str, target: &str) -> S
         Language::SimplifiedChinese => format!("{kind} · 当前 {target}"),
     }
 }
+
+pub(crate) fn memory_columns(
+    language: Language,
+    ui_compact: Option<String>,
+    kernel_compact: Option<String>,
+) -> (String, Option<String>) {
+    let ui_prefix = language.select("RAM", "内存");
+    let kernel_prefix = language.select("Core", "内核");
+    match (ui_compact, kernel_compact) {
+        (Some(ui), Some(kernel)) => (
+            format!("{ui_prefix} {ui}"),
+            Some(format!("{kernel_prefix} {kernel}")),
+        ),
+        (Some(ui), None) => (format!("{ui_prefix} {ui}"), None),
+        (None, Some(kernel)) => (format!("{kernel_prefix} {kernel}"), None),
+        (None, None) => (String::new(), None),
+    }
+}
+
+pub(crate) fn memory_ui_tooltip(language: Language, formatted: &str) -> String {
+    match language {
+        Language::SimplifiedChinese => format!("Manis 物理内存：{formatted}（与系统监视器一致）"),
+        Language::English => format!("Manis physical footprint: {formatted}"),
+    }
+}
+
+pub(crate) fn memory_kernel_tooltip(language: Language, formatted: &str) -> String {
+    match language {
+        Language::SimplifiedChinese => format!("Mihomo 堆内存：{formatted}（/memory）"),
+        Language::English => format!("Mihomo Go heap in-use: {formatted}"),
+    }
+}

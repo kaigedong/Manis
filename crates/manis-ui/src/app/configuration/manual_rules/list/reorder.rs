@@ -10,7 +10,7 @@ use super::{
     AnyElement, Context, Div, FluentBuilder, InteractiveElement, IntoElement, Language, ManisApp,
     ParentElement, Radius, Role, StatefulInteractiveElement, Styled, Theme, div, mihomo, px,
 };
-use crate::app::topology::RuleGroupDragPreview;
+use crate::{app::topology::RuleGroupDragPreview, localization::copy};
 
 /// Live metadata for an in-flight routing-rule group drag.
 #[derive(Clone)]
@@ -294,14 +294,7 @@ impl ManisApp {
         let enabled = group_count > 1
             && !self.busy.routing_apply.is_busy()
             && !self.configuration_transfer.active;
-        let label = match language {
-            Language::English => {
-                format!("Drag to reorder {group_name}. Alt+Up/Down also moves it.")
-            }
-            Language::SimplifiedChinese => {
-                format!("拖动调整{group_name}的顺序，也可按 Alt+上下方向键")
-            }
-        };
+        let label = copy::configuration::drag_to_reorder_group(language, group_name);
         let keyboard_id = group_id.to_owned();
         div()
             .id(format!("drag-rule-group-{group_id}"))

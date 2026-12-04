@@ -112,6 +112,11 @@ impl LocalizedText {
     pub(crate) const fn new(english: &'static str, chinese: &'static str) -> Self {
         Self { english, chinese }
     }
+
+    #[must_use]
+    pub(crate) fn matches(self, value: &str) -> bool {
+        value == self.english || value == self.chinese
+    }
 }
 
 impl Language {
@@ -133,7 +138,7 @@ impl Language {
     }
 
     #[must_use]
-    const fn select(self, english: &'static str, chinese: &'static str) -> &'static str {
+    pub(crate) const fn select(self, english: &'static str, chinese: &'static str) -> &'static str {
         match self {
             Self::English => english,
             Self::SimplifiedChinese => chinese,

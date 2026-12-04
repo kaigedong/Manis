@@ -108,13 +108,10 @@ impl LogSourceFilter {
     }
 
     const fn label(self, language: Language) -> &'static str {
-        match (language, self) {
-            (Language::SimplifiedChinese, Self::All) => "全部",
-            (Language::SimplifiedChinese, Self::Kernel) => "内核",
-            (Language::SimplifiedChinese, Self::App) => "应用",
-            (Language::English, Self::All) => "All",
-            (Language::English, Self::Kernel) => "Kernel",
-            (Language::English, Self::App) => "App",
+        match self {
+            Self::All => language.localized(copy::logs::SOURCE_ALL),
+            Self::Kernel => language.localized(copy::logs::SOURCE_KERNEL),
+            Self::App => language.localized(copy::logs::SOURCE_APP),
         }
     }
 
@@ -322,10 +319,7 @@ impl ManisApp {
         let pause_action = pause_resume_button(paused, pending_while_paused, language, theme, cx);
         let clear_action = action_button(
             "clear-logs",
-            match language {
-                Language::SimplifiedChinese => "清空",
-                Language::English => "Clear",
-            },
+            language.localized(copy::logs::CLEAR),
             ActionRole::Secondary,
             ControlSize::Compact,
         )
@@ -1012,13 +1006,12 @@ impl LogLevelFilter {
     }
 
     const fn label(self, language: Language) -> &'static str {
-        match (language, self) {
-            (Language::SimplifiedChinese, Self::All) => "全部",
-            (Language::English, Self::All) => "All",
-            (_, Self::Error) => "ERROR",
-            (_, Self::Warn) => "WARN",
-            (_, Self::Info) => "INFO",
-            (_, Self::Debug) => "DEBUG",
+        match self {
+            Self::All => language.localized(copy::logs::SOURCE_ALL),
+            Self::Error => "ERROR",
+            Self::Warn => "WARN",
+            Self::Info => "INFO",
+            Self::Debug => "DEBUG",
         }
     }
 
@@ -1178,14 +1171,7 @@ fn pause_resume_button(
     theme: Theme,
     cx: &mut gpui::Context<ManisApp>,
 ) -> Button {
-    let label = match (language, paused, pending_while_paused) {
-        (Language::SimplifiedChinese, false, _) => "暂停".to_owned(),
-        (Language::SimplifiedChinese, true, 0) => "继续".to_owned(),
-        (Language::SimplifiedChinese, true, n) => format!("继续 +{n}"),
-        (Language::English, false, _) => "Pause".to_owned(),
-        (Language::English, true, 0) => "Resume".to_owned(),
-        (Language::English, true, n) => format!("Resume +{n}"),
-    };
+    let label = copy::logs::pause_resume_label(language, paused, pending_while_paused);
     let button = action_button(
         "toggle-pause-logs",
         label,
@@ -1204,10 +1190,8 @@ fn pause_resume_button(
 }
 
 fn logs_table_header(language: Language, theme: Theme) -> Div {
-    let (time_label, level_label, content_label, rule_label, exit_label) = match language {
-        Language::SimplifiedChinese => ("时间", "级别", "目标 / 内容", "规则", "出口"),
-        Language::English => ("TIME", "LEVEL", "TARGET / MESSAGE", "RULE", "EXIT"),
-    };
+    let (time_label, level_label, content_label, rule_label, exit_label) =
+        copy::logs::table_headers(language);
     let cell = |text: &'static str| {
         div()
             .text_size(px(11.0))
@@ -1357,10 +1341,7 @@ fn render_ui_row(
         ),
         _ => display_log_text(&entry.event, ctx.language).into_owned(),
     };
-    let app_tag = match ctx.language {
-        Language::SimplifiedChinese => "应用",
-        Language::English => "APP",
-    };
+    let app_tag = ctx.language.localized(copy::logs::APP_TAG);
     let columns = plain_log_columns(Some(app_tag), summary, reference, ctx);
     log_row_shell(
         id,
@@ -1572,10 +1553,7 @@ fn traffic_exit_cell(parsed: &ParsedTrafficLog<'_>, language: Language, theme: T
         .overflow_hidden();
 
     if parsed.exit.eq_ignore_ascii_case("DIRECT") {
-        let label = match language {
-            Language::SimplifiedChinese => "直连",
-            Language::English => "DIRECT",
-        };
+        let label = language.localized(copy::logs::EXIT_DIRECT);
         return cell.child(
             div()
                 .px(px(7.0))
@@ -1591,10 +1569,7 @@ fn traffic_exit_cell(parsed: &ParsedTrafficLog<'_>, language: Language, theme: T
     }
 
     if parsed.exit.to_ascii_uppercase().starts_with("REJECT") {
-        let label = match language {
-            Language::SimplifiedChinese => "拦截",
-            Language::English => "REJECT",
-        };
+        let label = language.localized(copy::logs::EXIT_REJECT);
         return cell.child(
             div()
                 .px(px(7.0))
@@ -1801,14 +1776,8 @@ pub(super) fn display_log_text(text: &str, language: Language) -> Cow<'_, str> {
     if !text.contains(MANIS_GLOBAL_GROUP_NAME) && !text.contains(MANIS_EXIT_IP_PROBE_GROUP_NAME) {
         return Cow::Borrowed(text);
     }
-    let global_label = match language {
-        Language::English => "Global",
-        Language::SimplifiedChinese => "全局",
-    };
-    let exit_ip_probe_label = match language {
-        Language::English => "Exit IP probe",
-        Language::SimplifiedChinese => "出口探测",
-    };
+    let global_label = language.localized(copy::logs::GLOBAL_GROUP_LABEL);
+    let exit_ip_probe_label = language.localized(copy::logs::EXIT_IP_PROBE_LABEL);
     Cow::Owned(
         text.replace(MANIS_GLOBAL_GROUP_NAME, global_label)
             .replace(MANIS_EXIT_IP_PROBE_GROUP_NAME, exit_ip_probe_label),
@@ -1871,17 +1840,11 @@ fn logs_summary(language: Language) -> String {
 }
 
 fn logs_copied(language: Language) -> &'static str {
-    match language {
-        Language::English => "Visible logs copied.",
-        Language::SimplifiedChinese => "已复制当前可见日志。",
-    }
+    language.localized(copy::logs::VISIBLE_LOGS_COPIED)
 }
 
 fn logs_copy_label(language: Language) -> &'static str {
-    match language {
-        Language::English => "Copy the visible logs",
-        Language::SimplifiedChinese => "复制当前可见的日志",
-    }
+    language.localized(copy::logs::COPY_VISIBLE_LOGS)
 }
 
 fn local_utc_offset_seconds() -> i32 {

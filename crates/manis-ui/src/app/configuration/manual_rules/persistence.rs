@@ -174,10 +174,10 @@ impl ManisApp {
         if let Some(rule) = next_final {
             self.manual_rules.push(rule);
         }
-        let completion = match self.language() {
-            crate::localization::Language::English => "Fallback rule updated".to_owned(),
-            crate::localization::Language::SimplifiedChinese => "兜底规则已更新".to_owned(),
-        };
+        let completion = self
+            .language()
+            .localized(copy::configuration::FALLBACK_RULE_UPDATED)
+            .to_owned();
         self.persist_routing_rules(completion, previous, cx)
     }
 

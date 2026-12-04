@@ -26,7 +26,7 @@ use crate::{
         RouteSegmentKind, StatusTone, card_surface, compact_latency_badge, region_code_badge,
         route_segment, status_badge,
     },
-    localization::{CountNoun, Language},
+    localization::{Language, copy},
     mihomo::ControllerState,
     theme::{MONO_FAMILY, Space, Theme},
 };
@@ -217,10 +217,7 @@ impl ManisApp {
                         .border_b_1()
                         .border_color(theme.outline_subtle)
                         .child(col_tag(
-                            match language {
-                                Language::English => "01 · POLICY GROUPS (0)",
-                                Language::SimplifiedChinese => "01 · 策略组（0）",
-                            },
+                            copy::topology::policy_groups_column(language, 1, 0),
                             theme.action_primary,
                             theme.action_soft,
                         )),
@@ -241,44 +238,27 @@ impl ManisApp {
                 let col_number = layer_idx + 1;
                 let (col_label, tag_text, tag_fill) = if policy_layer_count == 1 {
                     (
-                        match language {
-                            Language::English => {
-                                format!("01 · POLICY GROUPS ({})", policies.len())
-                            }
-                            Language::SimplifiedChinese => {
-                                format!("01 · 策略组（{}）", policies.len())
-                            }
-                        },
+                        copy::topology::policy_groups_column(language, 1, policies.len()),
                         theme.action_primary,
                         theme.action_soft,
                     )
                 } else if layer_idx + 1 < policy_layer_count {
                     (
-                        match language {
-                            Language::English => format!(
-                                "{col_number:02} · COMPOSITE POLICIES ({})",
-                                policy_indices.len()
-                            ),
-                            Language::SimplifiedChinese => {
-                                format!("{col_number:02} · 复合策略组（{}）", policy_indices.len())
-                            }
-                        },
+                        copy::topology::composite_policies_column(
+                            language,
+                            col_number,
+                            policy_indices.len(),
+                        ),
                         theme.route_trace,
                         theme.route_soft,
                     )
                 } else {
                     (
-                        match language {
-                            Language::English => {
-                                format!(
-                                    "{col_number:02} · POLICY GROUPS ({})",
-                                    policy_indices.len()
-                                )
-                            }
-                            Language::SimplifiedChinese => {
-                                format!("{col_number:02} · 策略组（{}）", policy_indices.len())
-                            }
-                        },
+                        copy::topology::policy_groups_column(
+                            language,
+                            col_number,
+                            policy_indices.len(),
+                        ),
                         theme.action_primary,
                         theme.action_soft,
                     )
@@ -902,10 +882,7 @@ impl ManisApp {
                         summary = summary
                             .child(topology_arrow_sep(theme))
                             .child(route_segment(
-                                match language {
-                                    Language::English => "No exit",
-                                    Language::SimplifiedChinese => "无可用出口",
-                                },
+                                language.localized(copy::topology::NO_EXIT),
                                 RouteSegmentKind::Exit,
                                 None,
                                 theme,
@@ -923,57 +900,30 @@ impl ManisApp {
                         {
                             let (badge_text, tone) = match pending.op {
                                 PolicyMemberEditOp::Add => (
-                                    match language {
-                                        Language::English => format!(
-                                            "Confirm add “{}” to “{}”",
-                                            pending.target_label, pending.parent_policy_name
-                                        ),
-                                        Language::SimplifiedChinese => format!(
-                                            "二次确认：将「{}」添加到「{}」",
-                                            pending.target_label, pending.parent_policy_name
-                                        ),
-                                    },
+                                    copy::topology::confirm_add_member_banner(
+                                        language,
+                                        &pending.target_label,
+                                        &pending.parent_policy_name,
+                                    ),
                                     StatusTone::Success,
                                 ),
                                 PolicyMemberEditOp::Remove => (
-                                    match language {
-                                        Language::English => format!(
-                                            "Confirm remove “{}” from “{}”",
-                                            pending.target_label, pending.parent_policy_name
-                                        ),
-                                        Language::SimplifiedChinese => format!(
-                                            "二次确认：从「{}」移除「{}」",
-                                            pending.parent_policy_name, pending.target_label
-                                        ),
-                                    },
+                                    copy::topology::confirm_remove_member_banner(
+                                        language,
+                                        &pending.target_label,
+                                        &pending.parent_policy_name,
+                                    ),
                                     StatusTone::Danger,
                                 ),
                             };
                             summary = summary.child(status_badge(badge_text, tone, theme));
                         } else {
                             let pin_hint = if policy.managed_id.is_some() {
-                                match language {
-                                    Language::English => {
-                                        "Pinned · Hover right tiers to + / − members"
-                                    }
-                                    Language::SimplifiedChinese => {
-                                        "已锁定 · 悬停右侧层级可 + 添加或 − 移除成员"
-                                    }
-                                }
+                                language.localized(copy::topology::PINNED_EDIT_MEMBERS_HINT)
                             } else if policy.allows_manual_selection {
-                                match language {
-                                    Language::English => {
-                                        "Pinned · Click a highlighted group or node to switch"
-                                    }
-                                    Language::SimplifiedChinese => {
-                                        "已锁定 · 点击高亮策略组或节点即可切换出口"
-                                    }
-                                }
+                                language.localized(copy::topology::PINNED_SWITCH_EXIT_HINT)
                             } else {
-                                match language {
-                                    Language::English => "Pinned · Automatic policy (read-only)",
-                                    Language::SimplifiedChinese => "已锁定 · 自动策略（只读）",
-                                }
+                                language.localized(copy::topology::PINNED_AUTO_POLICY_HINT)
                             };
                             summary =
                                 summary.child(status_badge(pin_hint, StatusTone::Route, theme));
@@ -1004,21 +954,13 @@ impl ManisApp {
                             .child(Self::policy_candidate_display_name(node_name).to_owned()),
                     )
                     .child(status_badge(
-                        match language {
-                            Language::English => format!("In {belong_count} policy groups"),
-                            Language::SimplifiedChinese => format!("属于 {belong_count} 个策略组"),
-                        },
+                        copy::topology::in_policy_groups_count(language, belong_count),
                         StatusTone::Neutral,
                         theme,
                     ))
                     .when(active_count > 0, |row| {
                         row.child(status_badge(
-                            match language {
-                                Language::English => format!("Active in {active_count}"),
-                                Language::SimplifiedChinese => {
-                                    format!("其中 {active_count} 组当前激活")
-                                }
-                            },
+                            copy::topology::active_in_groups_count(language, active_count),
                             StatusTone::Success,
                             theme,
                         ))
@@ -1033,18 +975,12 @@ impl ManisApp {
             .flex_shrink_0()
             .child(legend_entry(
                 theme.status_success,
-                match language {
-                    Language::English => "Active exit",
-                    Language::SimplifiedChinese => "当前激活出口",
-                },
+                language.localized(copy::topology::NODES_LEGEND_ACTIVE_EXIT),
                 theme.text_tertiary,
             ))
             .child(legend_entry(
                 theme.action_primary,
-                match language {
-                    Language::English => "Group member",
-                    Language::SimplifiedChinese => "策略组成员节点",
-                },
+                language.localized(copy::topology::NODES_LEGEND_GROUP_MEMBER),
                 theme.text_tertiary,
             ));
 
@@ -1212,28 +1148,19 @@ impl ManisApp {
         } else {
             match role {
                 Some(PolicyHighlightRole::ActiveChild) => Some((
-                    match language {
-                        Language::English => "Active",
-                        Language::SimplifiedChinese => "当前出口",
-                    },
+                    language.localized(copy::topology::BADGE_ACTIVE_EXIT),
                     theme.action_on_primary,
                     theme.status_success,
                 )),
                 Some(PolicyHighlightRole::CandidateChild) if pinned_parent_switch.is_some() => {
                     Some((
-                        match language {
-                            Language::English => "Switch",
-                            Language::SimplifiedChinese => "点击切换",
-                        },
+                        language.localized(copy::topology::BADGE_SWITCH),
                         theme.action_on_primary,
                         theme.action_primary,
                     ))
                 }
                 Some(PolicyHighlightRole::Parent) => Some((
-                    match language {
-                        Language::English => "Parent",
-                        Language::SimplifiedChinese => "上级策略组",
-                    },
+                    language.localized(copy::topology::BADGE_PARENT),
                     theme.route_trace,
                     theme.surface_elevated,
                 )),
@@ -1330,10 +1257,7 @@ impl ManisApp {
             // Title + optional pinned / role badge
             .child({
                 let benchmark_group_id = policy.group_id.clone();
-                let dblclick_hint = match language {
-                    Language::English => "Double-click name to test latency",
-                    Language::SimplifiedChinese => "双击名称测速",
-                };
+                let dblclick_hint = language.localized(copy::topology::DOUBLE_CLICK_TEST_LATENCY);
                 div()
                     .flex()
                     .items_center()
@@ -1385,10 +1309,7 @@ impl ManisApp {
                                         .size(px(10.0))
                                         .text_color(theme.action_on_primary),
                                 )
-                                .child(match language {
-                                    Language::English => "Pinned",
-                                    Language::SimplifiedChinese => "已锁定",
-                                }),
+                                .child(language.localized(copy::topology::PINNED)),
                         )
                     })
                     .when_some(role_badge, |row, (label, fg, bg)| {
@@ -1573,10 +1494,7 @@ impl ManisApp {
                         (
                             true,
                             false,
-                            Some(match language {
-                                Language::English => "Active",
-                                Language::SimplifiedChinese => "当前出口",
-                            }),
+                            Some(language.localized(copy::topology::BADGE_ACTIVE_EXIT)),
                         )
                     } else if policy.members.iter().any(|(_, name)| name == &node.name) {
                         let can_click_switch = pinned_policy_id == Some(policy.id.as_str())
@@ -1584,17 +1502,11 @@ impl ManisApp {
                         (
                             false,
                             true,
-                            Some(if can_click_switch {
-                                match language {
-                                    Language::English => "Switch",
-                                    Language::SimplifiedChinese => "点击切换",
-                                }
+                            Some(language.localized(if can_click_switch {
+                                copy::topology::BADGE_SWITCH
                             } else {
-                                match language {
-                                    Language::English => "Candidate",
-                                    Language::SimplifiedChinese => "候选成员",
-                                }
-                            }),
+                                copy::topology::BADGE_CANDIDATE
+                            })),
                         )
                     } else {
                         (false, false, None)
@@ -1608,17 +1520,11 @@ impl ManisApp {
                     (
                         active_anywhere,
                         !active_anywhere,
-                        Some(if active_anywhere {
-                            match language {
-                                Language::English => "Active",
-                                Language::SimplifiedChinese => "已激活",
-                            }
+                        Some(language.localized(if active_anywhere {
+                            copy::topology::BADGE_ACTIVE_NODE
                         } else {
-                            match language {
-                                Language::English => "Standby",
-                                Language::SimplifiedChinese => "备用",
-                            }
-                        }),
+                            copy::topology::BADGE_STANDBY
+                        })),
                     )
                 } else {
                     (false, false, None)
@@ -1737,24 +1643,20 @@ impl ManisApp {
         let is_builtin_node =
             node.name.eq_ignore_ascii_case("DIRECT") || node.name.eq_ignore_ascii_case("REJECT");
         let ip_label = if node.name.eq_ignore_ascii_case("DIRECT") {
-            match language {
-                Language::English => "Direct".to_owned(),
-                Language::SimplifiedChinese => "本地直连".to_owned(),
-            }
+            language
+                .localized(copy::topology::BUILTIN_DIRECT_LABEL)
+                .to_owned()
         } else if node.name.eq_ignore_ascii_case("REJECT") {
-            match language {
-                Language::English => "Reject".to_owned(),
-                Language::SimplifiedChinese => "拒绝连接".to_owned(),
-            }
+            language
+                .localized(copy::topology::BUILTIN_REJECT_LABEL)
+                .to_owned()
         } else {
             node.exit_ip
                 .as_deref()
                 .map_or_else(|| "IP —".to_owned(), |ip| format!("IP {ip}"))
         };
-        let dblclick_node_hint = match language {
-            Language::English => "Double-click name to test latency & IP",
-            Language::SimplifiedChinese => "双击名称测速并检测 IP",
-        };
+        let dblclick_node_hint =
+            language.localized(copy::topology::DOUBLE_CLICK_TEST_LATENCY_AND_IP);
         let hover_target_key = target_key.clone();
         let fallback_identity = node.identity.clone();
         let selector = format!("tree-node-{index}");
@@ -2004,20 +1906,14 @@ impl ManisApp {
             let (confirm_label, confirm_fill, confirm_hover, confirm_text, border_color) =
                 match action.op {
                     PolicyMemberEditOp::Add => (
-                        match language {
-                            Language::English => "Confirm add",
-                            Language::SimplifiedChinese => "确认添加",
-                        },
+                        language.localized(copy::topology::CONFIRM_ADD),
                         theme.status_success,
                         with_alpha(theme.status_success, 0.86),
                         theme.action_on_primary,
                         theme.status_success,
                     ),
                     PolicyMemberEditOp::Remove => (
-                        match language {
-                            Language::English => "Confirm",
-                            Language::SimplifiedChinese => "确认移除",
-                        },
+                        language.localized(copy::topology::CONFIRM_REMOVE),
                         theme.danger_fill,
                         theme.danger_hover,
                         theme.danger_on,
@@ -2185,7 +2081,6 @@ impl ManisApp {
 
     #[expect(
         clippy::too_many_arguments,
-        clippy::too_many_lines,
         reason = "Renders the pinned physical nodes column header and source filter chips"
     )]
     fn nodes_tree_nodes_col_header(
@@ -2199,14 +2094,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut header = div().flex().flex_col().gap(px(6.0)).child(col_tag(
-            match language {
-                Language::English => {
-                    format!("{col_number:02} · ALL NODES ({visible_count})")
-                }
-                Language::SimplifiedChinese => {
-                    format!("{col_number:02} · 全部节点（{visible_count}）")
-                }
-            },
+            copy::topology::all_nodes_column(language, col_number, visible_count),
             theme.status_success,
             theme.status_success_soft,
         ));
@@ -2251,10 +2139,7 @@ impl ManisApp {
                         this.topology.node_source_filter = None;
                         cx.notify();
                     }))
-                    .child(match language {
-                        Language::English => format!("All ({total_count})"),
-                        Language::SimplifiedChinese => format!("全部 ({total_count})"),
-                    }),
+                    .child(copy::topology::all_sources_filter(language, total_count)),
             );
 
             for chip in source_chips {
@@ -2591,23 +2476,7 @@ fn policy_member_summary(
         .filter(|(_, name)| policy_names.contains_key(name))
         .count();
     let leaf_nodes = policy.members.len().saturating_sub(sub_groups);
-    match (sub_groups, leaf_nodes) {
-        (0, _) => language.count(CountNoun::Node, policy.members.len()),
-        (groups, 0) => match language {
-            Language::English => {
-                if groups == 1 {
-                    "1 group".to_owned()
-                } else {
-                    format!("{groups} groups")
-                }
-            }
-            Language::SimplifiedChinese => format!("{groups} 个策略组"),
-        },
-        (groups, nodes) => match language {
-            Language::English => format!("{groups} grp · {nodes} node"),
-            Language::SimplifiedChinese => format!("{groups} 组 · {nodes} 节点"),
-        },
-    }
+    copy::topology::policy_member_summary(language, sub_groups, leaf_nodes)
 }
 
 #[expect(

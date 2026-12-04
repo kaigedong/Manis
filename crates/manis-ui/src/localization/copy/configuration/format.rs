@@ -523,3 +523,14 @@ pub(crate) fn subscription_doh_count(language: Language, count: usize) -> String
         Language::SimplifiedChinese => format!("{count} 条 DoH"),
     }
 }
+
+pub(crate) fn drag_to_reorder_group(language: Language, group_name: &str) -> String {
+    match language {
+        Language::English => {
+            format!("Drag to reorder {group_name}. Alt+Up/Down also moves it.")
+        }
+        Language::SimplifiedChinese => {
+            format!("拖动调整{group_name}的顺序，也可按 Alt+上下方向键")
+        }
+    }
+}

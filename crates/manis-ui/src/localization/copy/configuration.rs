@@ -626,3 +626,21 @@ pub(crate) const TAILSCALE_STORE_UNAVAILABLE: LocalizedText = LocalizedText::new
     "Tailscale settings could not be saved because the data directory is unavailable",
     "数据目录不可用，无法保存 Tailscale 设置",
 );
+pub(crate) const FALLBACK_SUBTITLE: LocalizedText = LocalizedText::new(
+    "Traffic that matched no rule above",
+    "未命中以上规则的其余流量",
+);
+pub(crate) const CHANGE_FINAL_FALLBACK_TARGET: LocalizedText = LocalizedText::new(
+    "Change target for FINAL fallback rule",
+    "更改 FINAL 兜底规则目标策略",
+);
+pub(crate) const DEFAULT_GLOBAL_NODE: LocalizedText =
+    LocalizedText::new("Default global node", "跟随当前全局出口节点");
+pub(crate) const FINAL_DEFAULT_FALLBACK: LocalizedText =
+    LocalizedText::new("FINAL · default fallback", "FINAL · 默认兜底");
+pub(crate) const FALLBACK_RULE_UPDATED: LocalizedText =
+    LocalizedText::new("Fallback rule updated", "兜底规则已更新");
+pub(crate) const PRIORITY_PIPELINE_HEADER: LocalizedText = LocalizedText::new(
+    "Priority pipeline · evaluated top to bottom",
+    "优先级管道（自上而下匹配）",
+);
