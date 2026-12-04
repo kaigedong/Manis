@@ -77,6 +77,24 @@ pub(crate) fn entries_from_source(
     entries_from_document(&parse_document(source)?)
 }
 
+pub(crate) fn render_entries_source(
+    entries: &BTreeMap<String, String>,
+) -> Result<String, ConfigTomlError> {
+    let mut document = parse_document(EMPTY_DOCUMENT)?;
+    let table = configuration_table_mut(&mut document)?;
+    for (name, contents) in entries {
+        if !is_config_entry_name(name) {
+            return Err(ConfigTomlError::InvalidFormat);
+        }
+        table.insert(name, value(contents));
+    }
+    let source = document.to_string();
+    if source.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(ConfigTomlError::Oversized);
+    }
+    Ok(source)
+}
+
 pub(crate) fn read_entry(
     directory: &Path,
     name: &str,

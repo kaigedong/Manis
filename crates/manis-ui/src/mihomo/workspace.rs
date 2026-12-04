@@ -332,37 +332,20 @@ pub(super) fn storage_version_supported(
 
 #[cfg_attr(windows, allow(dead_code))]
 pub(super) fn encode_hex(value: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(value.len() * 2);
-    for byte in value.bytes() {
-        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    encoded
+    hex::encode(value.as_bytes())
 }
 
 #[cfg_attr(windows, allow(dead_code))]
 pub(super) fn decode_hex(value: &str) -> Result<String, SubscriptionStoreError> {
-    if !value.len().is_multiple_of(2) {
+    if value
+        .bytes()
+        .any(|byte| !matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(SubscriptionStoreError::StoredSourceUnavailable);
     }
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len() / 2);
-    for index in (0..bytes.len()).step_by(2) {
-        let high = decode_hex_digit(bytes[index])?;
-        let low = decode_hex_digit(bytes[index + 1])?;
-        decoded.push((high << 4) | low);
-    }
+    let decoded =
+        hex::decode(value).map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
     String::from_utf8(decoded).map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)
-}
-
-#[cfg_attr(windows, allow(dead_code))]
-fn decode_hex_digit(value: u8) -> Result<u8, SubscriptionStoreError> {
-    match value {
-        b'0'..=b'9' => Ok(value - b'0'),
-        b'a'..=b'f' => Ok(value - b'a' + 10),
-        _ => Err(SubscriptionStoreError::StoredSourceUnavailable),
-    }
 }
 
 pub(super) fn next_stored_source_id(prefix: &str) -> String {

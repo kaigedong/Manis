@@ -257,17 +257,7 @@ pub(crate) fn validate_managed_policy_references(
 }
 
 fn escape_regex(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        if matches!(
-            character,
-            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
-        ) {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
+    regex::escape(value)
 }
 
 #[cfg(not(windows))]

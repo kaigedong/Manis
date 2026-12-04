@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::SubscriptionStoreError;
 
@@ -33,54 +32,44 @@ impl SubscriptionStoreSnapshot {
 /// Mutations run against a private copy, so a failed multi-file write never
 /// exposes a partially saved source in the live store.
 pub(crate) struct SourceStoreTransaction {
-    staged: PathBuf,
+    staged: tempfile::TempDir,
     before: SubscriptionStoreSnapshot,
 }
 
 impl SourceStoreTransaction {
     pub(crate) fn begin(directory: &Path) -> Result<Self, SubscriptionStoreError> {
         let before = SubscriptionStoreSnapshot::capture(directory)?;
-        for _ in 0..80 {
-            let staged = std::env::temp_dir().join(format!(
-                "manis-source-transaction-{}-{:x}",
-                std::process::id(),
-                super::current_unix_nanos()
-            ));
-            let builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            let builder = {
-                use std::os::unix::fs::DirBuilderExt as _;
-                let mut builder = builder;
-                builder.mode(0o700);
-                builder
-            };
-            match builder.create(&staged) {
-                Ok(()) => {
-                    let transaction = Self { staged, before };
-                    for (name, bytes) in &transaction.before.files {
-                        crate::config_toml::write_entry(
-                            &transaction.staged,
-                            name,
-                            std::str::from_utf8(bytes)
-                                .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?,
-                        )
-                        .map_err(|_| SubscriptionStoreError::StoreUnavailable)?;
-                    }
-                    return Ok(transaction);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Err(SubscriptionStoreError::StoreUnavailable),
-            }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("manis-source-transaction-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        Err(SubscriptionStoreError::StoreUnavailable)
+        let staged = builder
+            .tempdir()
+            .map_err(|_| SubscriptionStoreError::StoreUnavailable)?;
+        let mut entries = std::collections::BTreeMap::new();
+        for (name, bytes) in &before.files {
+            let value = std::str::from_utf8(bytes)
+                .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+            entries.insert(name.clone(), value.to_owned());
+        }
+        if !entries.is_empty() {
+            let source = crate::config_toml::render_entries_source(&entries)
+                .map_err(|_| SubscriptionStoreError::StoreUnavailable)?;
+            crate::config_toml::replace_source(staged.path(), &source)
+                .map_err(|_| SubscriptionStoreError::StoreUnavailable)?;
+        }
+        Ok(Self { staged, before })
     }
 
     pub(crate) fn directory(&self) -> &Path {
-        &self.staged
+        self.staged.path()
     }
 
     pub(crate) fn changes(&self) -> Result<SourceStoreChanges, SubscriptionStoreError> {
-        let after = SubscriptionStoreSnapshot::capture(&self.staged)?;
+        let after = SubscriptionStoreSnapshot::capture(self.staged.path())?;
         let names: BTreeSet<_> = self.before.files.keys().chain(after.files.keys()).collect();
         let changes = names
             .into_iter()
@@ -95,12 +84,6 @@ impl SourceStoreTransaction {
             changes,
             installed: 0,
         })
-    }
-}
-
-impl Drop for SourceStoreTransaction {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.staged);
     }
 }
 
@@ -199,6 +182,9 @@ fn read_file(directory: &Path, name: &str) -> Result<Option<Vec<u8>>, Subscripti
 
 #[cfg(all(test, not(windows)))]
 mod transaction_tests {
+    use std::fs;
+    use std::path::PathBuf;
+
     use super::*;
 
     fn store(name: &str) -> PathBuf {

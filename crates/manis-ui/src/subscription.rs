@@ -34,7 +34,6 @@ pub(crate) enum SourceNodeSecurity {
     Tls,
     Reality,
     None,
-    Custom,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -110,9 +109,9 @@ pub(crate) fn validate_single_node_preview(
 impl SingleNodeSource {
     pub(crate) fn parse(input: &str) -> Result<Self, SubscriptionInputError> {
         let preview = if input.starts_with("vless://") {
-            VlessProxy::parse_share_link(input)
+            let parsed = VlessProxy::parse_share_link(input)
                 .map_err(|_error| SubscriptionInputError::InvalidVless)?;
-            parse_vless_node(input)?
+            preview_from_vless(&parsed)
         } else {
             parse_generic_single_node(input)?
         };
@@ -135,6 +134,11 @@ impl SingleNodeSource {
         input: &str,
         name: &str,
     ) -> Result<String, SubscriptionInputError> {
+        const UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+            .remove(b'-')
+            .remove(b'.')
+            .remove(b'_')
+            .remove(b'~');
         let name = name.trim();
         if name.is_empty() || name.len() > 96 || name.chars().any(char::is_control) {
             return Err(SubscriptionInputError::InvalidVless);
@@ -146,16 +150,7 @@ impl SingleNodeSource {
         let base = input
             .split_once('#')
             .map_or(input, |(base, _fragment)| base);
-        let mut encoded = String::with_capacity(name.len());
-        for byte in name.as_bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'.' | b'_' | b'~') {
-                encoded.push(char::from(*byte));
-            } else {
-                use std::fmt::Write as _;
-                write!(&mut encoded, "%{byte:02X}")
-                    .map_err(|_error| SubscriptionInputError::InvalidVless)?;
-            }
-        }
+        let encoded = percent_encoding::utf8_percent_encode(name, UNRESERVED);
         let renamed = format!("{base}#{encoded}");
         Self::parse(&renamed)?;
         Ok(renamed)
@@ -166,6 +161,38 @@ impl SingleNodeSource {
             kind: SourceKind::SingleNode,
             nodes: vec![self.preview],
         }
+    }
+}
+
+fn preview_from_vless(proxy: &VlessProxy) -> SourceNodePreview {
+    let server = proxy.server();
+    let port = proxy.port();
+    let endpoint = if server.contains(':') {
+        format!("[{server}]:{port}")
+    } else {
+        format!("{server}:{port}")
+    };
+    let security = match proxy.security_label() {
+        "tls" => SourceNodeSecurity::Tls,
+        "reality" => SourceNodeSecurity::Reality,
+        "none" => SourceNodeSecurity::None,
+        _ => SourceNodeSecurity::Unspecified,
+    };
+    let transport = match proxy.transport_label() {
+        "ws" => Some("WebSocket"),
+        "grpc" => Some("gRPC"),
+        "tcp" => Some("TCP"),
+        "h2" => Some("HTTP/2"),
+        _ => None,
+    };
+    SourceNodePreview {
+        name: proxy.name().as_str().to_owned(),
+        protocol: "VLESS",
+        endpoint,
+        detail: SourceNodeDetail::Vless {
+            security,
+            transport,
+        },
     }
 }
 
@@ -220,132 +247,11 @@ fn parse_generic_single_node(input: &str) -> Result<SourceNodePreview, Subscript
     })
 }
 
-fn parse_vless_node(input: &str) -> Result<SourceNodePreview, SubscriptionInputError> {
-    if input.trim() != input || input.chars().any(char::is_control) {
-        return Err(SubscriptionInputError::InvalidVless);
-    }
-    let remainder = input
-        .strip_prefix("vless://")
-        .ok_or(SubscriptionInputError::InvalidVless)?;
-    let (without_fragment, fragment) = remainder
-        .split_once('#')
-        .map_or((remainder, None), |(value, name)| (value, Some(name)));
-    let (authority, query) = without_fragment
-        .split_once('?')
-        .map_or((without_fragment, ""), |(value, query)| (value, query));
-    let (uuid, server) = authority
-        .split_once('@')
-        .ok_or(SubscriptionInputError::InvalidVless)?;
-    if !is_uuid(uuid) {
-        return Err(SubscriptionInputError::InvalidVless);
-    }
-    let (host, port) = parse_server(server).ok_or(SubscriptionInputError::InvalidVless)?;
-    let endpoint = if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
-    let name = fragment
-        .and_then(percent_decode)
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| format!("VLESS · {host}"));
-    let security =
-        query_value(query, "security").map_or(SourceNodeSecurity::Unspecified, |value| {
-            if value.eq_ignore_ascii_case("tls") {
-                SourceNodeSecurity::Tls
-            } else if value.eq_ignore_ascii_case("reality") {
-                SourceNodeSecurity::Reality
-            } else if value.eq_ignore_ascii_case("none") {
-                SourceNodeSecurity::None
-            } else {
-                SourceNodeSecurity::Custom
-            }
-        });
-    let transport = query_value(query, "type").and_then(transport_label);
-
-    Ok(SourceNodePreview {
-        name,
-        protocol: "VLESS",
-        endpoint,
-        detail: SourceNodeDetail::Vless {
-            security,
-            transport,
-        },
-    })
-}
-
-fn is_uuid(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-}
-
-fn parse_server(value: &str) -> Option<(&str, u16)> {
-    let (host, port) = if let Some(ipv6) = value.strip_prefix('[') {
-        let (host, port) = ipv6.split_once("]:")?;
-        (host, port)
-    } else {
-        value.rsplit_once(':')?
-    };
-    let port = port.parse::<u16>().ok().filter(|port| *port > 0)?;
-    (!host.is_empty()).then_some((host, port))
-}
-
-fn query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
-    query.split('&').find_map(|pair| {
-        let (candidate, value) = pair.split_once('=')?;
-        candidate.eq_ignore_ascii_case(key).then_some(value)
-    })
-}
-
-fn transport_label(value: &str) -> Option<&'static str> {
-    if value.eq_ignore_ascii_case("ws") {
-        Some("WebSocket")
-    } else if value.eq_ignore_ascii_case("grpc") {
-        Some("gRPC")
-    } else if value.eq_ignore_ascii_case("tcp") {
-        Some("TCP")
-    } else if value.eq_ignore_ascii_case("h2") {
-        Some("HTTP/2")
-    } else {
-        None
-    }
-}
-
 fn percent_decode(value: &str) -> Option<String> {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let high = *bytes.get(index + 1)?;
-            let low = *bytes.get(index + 2)?;
-            decoded.push((hex_value(high)? << 4) | hex_value(low)?);
-            index += 3;
-        } else {
-            decoded.push(if bytes[index] == b'+' {
-                b' '
-            } else {
-                bytes[index]
-            });
-            index += 1;
-        }
-    }
-    String::from_utf8(decoded).ok()
-}
-
-fn hex_value(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .ok()
+        .map(std::borrow::Cow::into_owned)
 }
 
 #[cfg(test)]

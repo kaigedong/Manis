@@ -221,7 +221,6 @@ const GROUP_DELAY_CONTROLLER_READ_TIMEOUT: Duration = Duration::from_secs(9);
 const GROUP_DELAY_WORKERS: usize = 8;
 const CONFIG_RELOAD_CONFIRM_INTERVAL: Duration = Duration::from_millis(50);
 const CONFIG_RELOAD_CONFIRM_READS: usize = 15;
-static NEXT_PREVIEW_WORKSPACE: AtomicU64 = AtomicU64::new(0);
 static NEXT_STORED_SOURCE: AtomicU64 = AtomicU64::new(0);
 
 const UNSUPPORTED_MIHOMO_RUNTIME_ENV: [&str; 8] = [

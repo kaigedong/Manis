@@ -49,10 +49,8 @@ pub(crate) fn source_node_detail(language: Language, detail: SourceNodeDetail) -
                     "Security layer not specified"
                 }
                 (Language::English, SourceNodeSecurity::None) => "No TLS",
-                (Language::English, SourceNodeSecurity::Custom) => "Custom security layer",
                 (Language::SimplifiedChinese, SourceNodeSecurity::Unspecified) => "未声明安全层",
                 (Language::SimplifiedChinese, SourceNodeSecurity::None) => "无 TLS",
-                (Language::SimplifiedChinese, SourceNodeSecurity::Custom) => "自定义安全层",
             };
             transport.map_or_else(
                 || security.to_owned(),

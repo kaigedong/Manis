@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{BACKUP_DIRECTORY_NAME, BackupError};
 
@@ -23,23 +22,17 @@ pub(super) fn create_backup_dir(directory: &Path) -> Result<PathBuf, BackupError
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
             .map_err(|_| BackupError::Unavailable)?;
     }
-    for _ in 0..80 {
-        let candidate = root.join(format!("backup-{:x}", current_unix_nanos()));
-        match fs::create_dir(&candidate) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt as _;
-                    fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700))
-                        .map_err(|_| BackupError::Unavailable)?;
-                }
-                return Ok(candidate);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(_) => return Err(BackupError::Unavailable),
-        }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("backup-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    Err(BackupError::Unavailable)
+    let dir = builder
+        .tempdir_in(&root)
+        .map_err(|_| BackupError::Unavailable)?;
+    Ok(dir.keep())
 }
 
 pub(super) fn backup_root(configuration_directory: &Path) -> PathBuf {
@@ -70,11 +63,4 @@ pub(super) fn require_clean_absolute_path(path: &Path) -> Result<(), BackupError
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(BackupError::Unavailable),
     }
-}
-
-pub(super) fn current_unix_nanos() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
 }

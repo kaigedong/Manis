@@ -1,60 +1,29 @@
 use super::*;
-use std::fs;
 use std::net::TcpListener;
 
 pub(super) struct PreviewWorkspace {
-    path: PathBuf,
+    dir: tempfile::TempDir,
 }
 
 impl PreviewWorkspace {
     pub(super) fn create() -> Result<Self, std::io::Error> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
         #[cfg(unix)]
-        let temp_root = PathBuf::from("/tmp");
+        let temp_root = Path::new("/tmp");
         #[cfg(not(unix))]
         let temp_root = env::temp_dir();
-        for _ in 0..16 {
-            let sequence = NEXT_PREVIEW_WORKSPACE.fetch_add(1, Ordering::Relaxed);
-            let path = temp_root.join(format!(
-                "manis-p-{:x}-{nonce:x}-{sequence:x}",
-                std::process::id()
-            ));
-            let builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            let builder = {
-                use std::os::unix::fs::DirBuilderExt;
-                let mut builder = builder;
-                builder.mode(0o700);
-                builder
-            };
-            match builder.create(&path) {
-                Ok(()) => return Ok(Self { path }),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("manis-p-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "could not reserve a unique preview workspace",
-        ))
+        let dir = builder.tempdir_in(temp_root)?;
+        Ok(Self { dir })
     }
 
     pub(super) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for PreviewWorkspace {
-    fn drop(&mut self) {
-        if let Ok(metadata) = fs::symlink_metadata(&self.path)
-            && metadata.is_dir()
-            && !metadata.file_type().is_symlink()
-        {
-            let _ = fs::remove_dir_all(&self.path);
-        }
+        self.dir.path()
     }
 }
 
@@ -104,99 +73,37 @@ fn download_subscription_document(source: &SecretUrl) -> Result<String, ()> {
     Ok(document)
 }
 
+#[derive(serde::Deserialize)]
+struct SubscriptionDnsDocument {
+    #[serde(default)]
+    dns: Option<SubscriptionDnsSection>,
+}
+
+#[derive(serde::Deserialize)]
+struct SubscriptionDnsSection {
+    #[serde(rename = "proxy-server-nameserver", default)]
+    proxy_server_nameserver: Vec<String>,
+}
+
 pub(super) fn extract_subscription_proxy_nameservers(document: &str) -> Vec<ProxyDnsServer> {
-    let mut dns_indent = None;
-    let mut list_indent = None;
+    let Ok(parsed) = serde_saphyr::from_str::<SubscriptionDnsDocument>(document) else {
+        return Vec::new();
+    };
+    let Some(dns) = parsed.dns else {
+        return Vec::new();
+    };
     let mut nameservers = Vec::new();
-
-    for line in document.lines() {
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let indent = line
-            .len()
-            .saturating_sub(line.trim_start_matches(' ').len());
-        let trimmed = line.trim();
-        let Some(active_dns_indent) = dns_indent else {
-            if indent == 0 && trimmed == "dns:" {
-                dns_indent = Some(indent);
-            }
-            continue;
-        };
-        if indent <= active_dns_indent {
-            break;
-        }
-
-        if let Some(active_list_indent) = list_indent {
-            if indent <= active_list_indent {
-                break;
-            }
-            let Some(value) = trimmed.strip_prefix('-') else {
-                continue;
-            };
-            push_proxy_dns_scalar(value, &mut nameservers);
+    for raw in dns.proxy_server_nameserver {
+        if let Ok(nameserver) = ProxyDnsServer::parse_https(raw.trim())
+            && !nameservers.contains(&nameserver)
+        {
+            nameservers.push(nameserver);
             if nameservers.len() == MAX_SUBSCRIPTION_PROXY_DNS_SERVERS {
                 break;
             }
-            continue;
-        }
-
-        let Some(value) = trimmed.strip_prefix("proxy-server-nameserver:") else {
-            continue;
-        };
-        list_indent = Some(indent);
-        let value = value.trim();
-        if let Some(inline) = value
-            .strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-        {
-            for scalar in split_inline_yaml_scalars(inline) {
-                push_proxy_dns_scalar(scalar, &mut nameservers);
-                if nameservers.len() == MAX_SUBSCRIPTION_PROXY_DNS_SERVERS {
-                    break;
-                }
-            }
-            break;
         }
     }
     nameservers
-}
-
-fn split_inline_yaml_scalars(value: &str) -> Vec<&str> {
-    let mut values = Vec::new();
-    let mut quote = None;
-    let mut start = 0;
-    for (index, character) in value.char_indices() {
-        match (quote, character) {
-            (None, '\'' | '"') => quote = Some(character),
-            (Some(active), current) if active == current => quote = None,
-            (None, ',') => {
-                values.push(&value[start..index]);
-                start = index + character.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    values.push(&value[start..]);
-    values
-}
-
-fn push_proxy_dns_scalar(value: &str, nameservers: &mut Vec<ProxyDnsServer>) {
-    let value = value.trim();
-    let value = if value.len() >= 2
-        && ((value.starts_with('\'') && value.ends_with('\''))
-            || (value.starts_with('"') && value.ends_with('"')))
-    {
-        &value[1..value.len() - 1]
-    } else {
-        value
-    };
-    let Ok(nameserver) = ProxyDnsServer::parse_https(value) else {
-        return;
-    };
-    if !nameservers.contains(&nameserver) {
-        nameservers.push(nameserver);
-    }
 }
 
 pub(crate) fn preview_subscription(

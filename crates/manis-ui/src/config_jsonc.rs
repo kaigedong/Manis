@@ -534,23 +534,7 @@ fn resolve_source(
 }
 
 fn quoted(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            character if (character as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", character as u32);
-            }
-            character => out.push(character),
-        }
-    }
-    out.push('"');
-    out
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
 fn number_or_string(value: &str) -> String {
@@ -564,15 +548,37 @@ fn number_or_string(value: &str) -> String {
 /// Returns `true` when `text` starts with a JSONC object (`{`), ignoring any leading UTF-8 BOM,
 /// whitespace, or `//` / `/* */` comments.
 pub(super) fn looks_like_jsonc(text: &str) -> bool {
-    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
-    strip_jsonc(trimmed).is_ok_and(|stripped| stripped.trim_start().starts_with('{'))
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("//") {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            let Some((_, tail)) = after.split_once("*/") else {
+                return false;
+            };
+            rest = tail;
+        } else {
+            return rest.starts_with('{');
+        }
+    }
+}
+
+fn parse_jsonc_root(text: &str) -> Result<serde_json::Map<String, serde_json::Value>, BackupError> {
+    let parsed = jsonc_parser::parse_to_serde_value(text, &jsonc_parser::ParseOptions::default())
+        .map_err(|_| BackupError::InvalidFormat)?;
+    match parsed {
+        Some(serde_json::Value::Object(root)) => Ok(root),
+        _ => Err(BackupError::InvalidFormat),
+    }
 }
 
 /// Turns JSONC back into the stored configuration document.
 pub(super) fn from_jsonc(text: &str) -> Result<String, BackupError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let prefetched = prefetch_rule_source_urls(text);
-    from_jsonc_with_download(text, |url| {
+    let root = parse_jsonc_root(text)?;
+    let prefetched = prefetch_rule_source_urls(&root);
+    from_jsonc_root(&root, |url| {
         if let Some(result) = prefetched.get(url) {
             return result.clone();
         }
@@ -581,15 +587,10 @@ pub(super) fn from_jsonc(text: &str) -> Result<String, BackupError> {
     })
 }
 
-fn prefetch_rule_source_urls(text: &str) -> BTreeMap<String, Result<String, BackupError>> {
-    let Ok(stripped) = strip_jsonc(text) else {
-        return BTreeMap::new();
-    };
-    let Ok(serde_json::Value::Object(root)) = serde_json::from_str::<serde_json::Value>(&stripped)
-    else {
-        return BTreeMap::new();
-    };
-    let urls: Vec<String> = array(&root, "ruleSources")
+fn prefetch_rule_source_urls(
+    root: &serde_json::Map<String, serde_json::Value>,
+) -> BTreeMap<String, Result<String, BackupError>> {
+    let urls: Vec<String> = array(root, "ruleSources")
         .into_iter()
         .filter_map(|source| string_field(&source, "url"))
         .collect::<std::collections::BTreeSet<_>>()
@@ -623,14 +624,19 @@ fn prefetch_rule_source_urls(text: &str) -> BTreeMap<String, Result<String, Back
     results
 }
 
+#[cfg(test)]
 fn from_jsonc_with_download(
     text: &str,
     download: impl Fn(&str) -> Result<String, BackupError>,
 ) -> Result<String, BackupError> {
-    let stripped = strip_jsonc(text)?;
-    let document: serde_json::Value =
-        serde_json::from_str(&stripped).map_err(|_| BackupError::InvalidFormat)?;
-    let root = document.as_object().ok_or(BackupError::InvalidFormat)?;
+    let root = parse_jsonc_root(text)?;
+    from_jsonc_root(&root, download)
+}
+
+fn from_jsonc_root(
+    root: &serde_json::Map<String, serde_json::Value>,
+    download: impl Fn(&str) -> Result<String, BackupError>,
+) -> Result<String, BackupError> {
     if root.get("format").and_then(serde_json::Value::as_str) != Some(JSONC_FORMAT) {
         return Err(BackupError::InvalidFormat);
     }
@@ -1020,90 +1026,6 @@ fn scalar_text(value: Option<&serde_json::Value>) -> Option<String> {
         serde_json::Value::String(text) => Some(text.clone()),
         _ => None,
     }
-}
-
-/// Removes `//` and `/* */` comments plus trailing commas, leaving string contents untouched.
-fn strip_jsonc(text: &str) -> Result<String, BackupError> {
-    let characters: Vec<char> = text.chars().collect();
-    let mut without_comments = String::with_capacity(text.len());
-    let mut index = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    while index < characters.len() {
-        let character = characters[index];
-        if in_string {
-            without_comments.push(character);
-            if escaped {
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == '"' {
-                in_string = false;
-            }
-            index += 1;
-            continue;
-        }
-        if character == '"' {
-            in_string = true;
-            without_comments.push(character);
-            index += 1;
-            continue;
-        }
-        if character == '/' && characters.get(index + 1) == Some(&'/') {
-            while index < characters.len() && characters[index] != '\n' {
-                index += 1;
-            }
-            continue;
-        }
-        if character == '/' && characters.get(index + 1) == Some(&'*') {
-            index += 2;
-            while index + 1 < characters.len()
-                && !(characters[index] == '*' && characters[index + 1] == '/')
-            {
-                index += 1;
-            }
-            index = (index + 2).min(characters.len());
-            continue;
-        }
-        without_comments.push(character);
-        index += 1;
-    }
-    if in_string {
-        return Err(BackupError::InvalidFormat);
-    }
-
-    let characters: Vec<char> = without_comments.chars().collect();
-    let mut out = String::with_capacity(without_comments.len());
-    let mut in_string = false;
-    let mut escaped = false;
-    for (index, character) in characters.iter().enumerate() {
-        if in_string {
-            out.push(*character);
-            if escaped {
-                escaped = false;
-            } else if *character == '\\' {
-                escaped = true;
-            } else if *character == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        if *character == '"' {
-            in_string = true;
-            out.push(*character);
-            continue;
-        }
-        if *character == ',' {
-            let next = characters[index + 1..]
-                .iter()
-                .find(|character| !character.is_whitespace());
-            if matches!(next, Some('}' | ']')) {
-                continue;
-            }
-        }
-        out.push(*character);
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

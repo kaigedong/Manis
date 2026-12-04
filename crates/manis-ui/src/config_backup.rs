@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::localization::LanguagePreference;
@@ -15,7 +14,7 @@ mod restore;
 
 use filesystem::{
     backup_current_store, backup_root as backup_storage_root, create_backup_dir,
-    current_unix_nanos, require_clean_absolute_path,
+    require_clean_absolute_path,
 };
 use restore::validate_store;
 pub(crate) use restore::{backup_root, restore};
@@ -183,36 +182,22 @@ pub(crate) fn prepare_import(text: &str) -> Result<PreparedBackup, BackupError> 
 }
 
 struct TempStore {
-    root: PathBuf,
+    _root: tempfile::TempDir,
     store: PathBuf,
 }
 
 impl TempStore {
     fn new() -> Result<Self, BackupError> {
-        for _ in 0..80 {
-            let root = std::env::temp_dir().join(format!(
-                "manis-configuration-{}-{:x}",
-                std::process::id(),
-                current_unix_nanos()
-            ));
-            match fs::create_dir(&root) {
-                Ok(()) => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt as _;
-                        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
-                            .map_err(|_| BackupError::Unavailable)?;
-                    }
-                    return Ok(Self {
-                        store: root.join("config"),
-                        root,
-                    });
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Err(BackupError::Unavailable),
-            }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("manis-configuration-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        Err(BackupError::Unavailable)
+        let root = builder.tempdir().map_err(|_| BackupError::Unavailable)?;
+        let store = root.path().join("config");
+        Ok(Self { _root: root, store })
     }
 
     fn store_dir(&self) -> &Path {
@@ -220,22 +205,18 @@ impl TempStore {
     }
 }
 
-impl Drop for TempStore {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn store(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "manis-config-backup-{name}-{}-{:x}",
-            std::process::id(),
-            current_unix_nanos()
-        ))
+        tempfile::Builder::new()
+            .prefix(&format!("manis-config-backup-{name}-"))
+            .tempdir()
+            .expect("create temp backup store")
+            .keep()
     }
 
     #[test]

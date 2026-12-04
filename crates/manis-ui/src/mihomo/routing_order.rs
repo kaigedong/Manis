@@ -12,15 +12,7 @@ use super::{
 };
 
 #[cfg(not(windows))]
-fn write_config_entry_bytes(
-    directory: &Path,
-    file_name: &str,
-    bytes: &[u8],
-) -> Result<std::path::PathBuf, crate::config_toml::ConfigTomlError> {
-    let contents = std::str::from_utf8(bytes)
-        .map_err(|_error| crate::config_toml::ConfigTomlError::InvalidFormat)?;
-    crate::config_toml::write_entry(directory, file_name, contents)
-}
+use super::workspace::write_config_entry_bytes;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MoveDirection {
