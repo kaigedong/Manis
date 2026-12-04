@@ -9,24 +9,17 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::diagnostics::{LogLevel, record_event};
-
 const PREFERENCE_FILE: &str = "startup.launch_at_login";
-const MAX_PREFERENCE_BYTES: u64 = 16;
 const DEFAULT_LAUNCH_AT_LOGIN: bool = true;
-const ENABLED_VALUE: &str = "enabled";
-const DISABLED_VALUE: &str = "disabled";
 
 #[cfg(target_os = "linux")]
 const LINUX_DESKTOP_FILE: &str = "dev.manis.app.desktop";
 #[cfg(target_os = "macos")]
 const MACOS_LAUNCH_AGENT: &str = "dev.manis.app.plist";
 #[cfg(windows)]
-const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const WINDOWS_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
 const WINDOWS_VALUE_NAME: &str = "Manis";
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug)]
 pub(crate) enum AutostartError {
@@ -37,11 +30,6 @@ pub(crate) enum AutostartError {
     },
     #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     InvalidPath,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    CommandFailed {
-        operation: &'static str,
-        status: std::process::ExitStatus,
-    },
 }
 
 impl AutostartError {
@@ -58,9 +46,6 @@ impl fmt::Display for AutostartError {
                 write!(formatter, "{operation} failed: {source}")
             }
             Self::InvalidPath => formatter.write_str("the login item path cannot be represented"),
-            Self::CommandFailed { operation, status } => {
-                write!(formatter, "{operation} failed ({status})")
-            }
         }
     }
 }
@@ -69,7 +54,7 @@ impl std::error::Error for AutostartError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Unavailable { source, .. } => Some(source),
-            Self::Unsupported | Self::InvalidPath | Self::CommandFailed { .. } => None,
+            Self::Unsupported | Self::InvalidPath => None,
         }
     }
 }
@@ -90,41 +75,20 @@ pub(crate) fn load_preference(directory: Option<&Path>) -> bool {
 }
 
 fn load_preference_in(directory: &Path) -> bool {
-    match crate::config_toml::read_entry(directory, PREFERENCE_FILE, MAX_PREFERENCE_BYTES) {
-        Ok(Some(value)) => match value.trim() {
-            ENABLED_VALUE => true,
-            DISABLED_VALUE => false,
-            _ => {
-                record_event(
-                    LogLevel::Warn,
-                    "autostart.preference.invalid",
-                    "saved startup value is not recognized",
-                );
-                DEFAULT_LAUNCH_AT_LOGIN
-            }
-        },
-        Ok(None) => DEFAULT_LAUNCH_AT_LOGIN,
-        Err(error) => {
-            record_event(
-                LogLevel::Warn,
-                "autostart.preference.read_failed",
-                error.to_string(),
-            );
-            DEFAULT_LAUNCH_AT_LOGIN
-        }
-    }
+    crate::auto_connect::load_bool_preference_in(
+        directory,
+        PREFERENCE_FILE,
+        DEFAULT_LAUNCH_AT_LOGIN,
+        "autostart.preference.invalid",
+        "autostart.preference.read_failed",
+    )
 }
 
 pub(crate) fn save_preference_in(
     directory: &Path,
     enabled: bool,
 ) -> Result<PathBuf, crate::config_toml::ConfigTomlError> {
-    let value = if enabled {
-        ENABLED_VALUE
-    } else {
-        DISABLED_VALUE
-    };
-    crate::config_toml::write_entry(directory, PREFERENCE_FILE, &format!("{value}\n"))
+    crate::auto_connect::save_bool_preference_in(directory, PREFERENCE_FILE, enabled)
 }
 
 /// Applies the current choice to the platform login configuration.
@@ -176,15 +140,7 @@ fn platform_disable() -> Result<(), AutostartError> {
 
 #[cfg(target_os = "linux")]
 fn linux_autostart_path() -> Option<PathBuf> {
-    let config_root = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".config"))
-        })?;
+    let config_root = dirs::config_dir().filter(|path| path.is_absolute())?;
     Some(config_root.join("autostart").join(LINUX_DESKTOP_FILE))
 }
 
@@ -240,8 +196,7 @@ fn platform_disable() -> Result<(), AutostartError> {
 
 #[cfg(target_os = "macos")]
 fn macos_launch_agent_path() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
+    dirs::home_dir()
         .filter(|path| path.is_absolute())
         .map(|home| home.join("Library/LaunchAgents").join(MACOS_LAUNCH_AGENT))
 }
@@ -318,60 +273,40 @@ fn xml_escape(value: &str) -> String {
 
 #[cfg(windows)]
 fn platform_enable(executable: &Path) -> Result<(), AutostartError> {
-    use std::os::windows::process::CommandExt as _;
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
 
     let mut value = std::ffi::OsString::from("\"");
     value.push(executable.as_os_str());
     value.push("\"");
-    let output = std::process::Command::new("reg")
-        .args([
-            "add",
-            WINDOWS_RUN_KEY,
-            "/v",
-            WINDOWS_VALUE_NAME,
-            "/t",
-            "REG_SZ",
-            "/d",
-        ])
-        .arg(&value)
-        .arg("/f")
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|error| AutostartError::unavailable("update login item", error))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(AutostartError::CommandFailed {
-            operation: "update login item",
-            status: output.status,
-        })
-    }
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(WINDOWS_RUN_SUBKEY)
+        .map_err(|error| AutostartError::unavailable("open login item registry key", error))?;
+    key.set_value(WINDOWS_VALUE_NAME, &value)
+        .map_err(|error| AutostartError::unavailable("update login item", error))
 }
 
 #[cfg(windows)]
 fn platform_disable() -> Result<(), AutostartError> {
-    use std::os::windows::process::CommandExt as _;
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
 
-    let query = std::process::Command::new("reg")
-        .args(["query", WINDOWS_RUN_KEY, "/v", WINDOWS_VALUE_NAME])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|error| AutostartError::unavailable("read login item", error))?;
-    if !query.status.success() {
-        return Ok(());
-    }
-    let output = std::process::Command::new("reg")
-        .args(["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_VALUE_NAME, "/f"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|error| AutostartError::unavailable("remove login item", error))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(AutostartError::CommandFailed {
-            operation: "remove login item",
-            status: output.status,
-        })
+    let key = match RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(WINDOWS_RUN_SUBKEY, KEY_SET_VALUE)
+    {
+        Ok(key) => key,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(AutostartError::unavailable(
+                "open login item registry key",
+                error,
+            ));
+        }
+    };
+    match key.delete_value(WINDOWS_VALUE_NAME) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(AutostartError::unavailable("remove login item", error)),
     }
 }
 

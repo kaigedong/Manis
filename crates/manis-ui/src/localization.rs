@@ -1,6 +1,4 @@
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use std::process::Command;
 
 use crate::diagnostics::{LogLevel, record_event};
 
@@ -297,7 +295,9 @@ impl Localizer {
 
 #[must_use]
 pub(crate) fn detect_system_locale() -> Option<String> {
-    platform_locale().or_else(environment_locale)
+    sys_locale::get_locale()
+        .filter(|locale| !locale.trim().is_empty() && !is_neutral_locale(locale))
+        .or_else(environment_locale)
 }
 
 fn environment_locale() -> Option<String> {
@@ -323,57 +323,6 @@ fn is_neutral_locale(locale: &str) -> bool {
             .as_str(),
         "C" | "POSIX"
     )
-}
-
-#[cfg(target_os = "macos")]
-fn platform_locale() -> Option<String> {
-    let output = Command::new("/usr/bin/defaults")
-        .args(["read", "-g", "AppleLanguages"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_apple_languages(&String::from_utf8(output.stdout).ok()?)
-}
-
-#[cfg(target_os = "macos")]
-fn parse_apple_languages(value: &str) -> Option<String> {
-    value
-        .split(|character: char| {
-            character.is_whitespace() || matches!(character, '(' | ')' | ',' | '"' | '\'')
-        })
-        .map(str::trim)
-        .find(|candidate| {
-            !candidate.is_empty()
-                && candidate.chars().any(char::is_alphabetic)
-                && !matches!(*candidate, "(" | ")")
-        })
-        .map(str::to_owned)
-}
-
-#[cfg(target_os = "windows")]
-fn platform_locale() -> Option<String> {
-    use std::os::windows::process::CommandExt as _;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", "(Get-UICulture).Name"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout)
-        .ok()
-        .map(|locale| locale.trim().to_owned())
-        .filter(|locale| !locale.is_empty())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn platform_locale() -> Option<String> {
-    None
 }
 
 pub(crate) fn load_language_preference_in(
@@ -626,15 +575,6 @@ mod tests {
         assert_eq!(
             LanguagePreference::SimplifiedChinese.resolve(Some("en-US")),
             Language::SimplifiedChinese
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn parses_the_first_macos_preferred_language() {
-        assert_eq!(
-            super::parse_apple_languages("(\n    \"zh-Hans-CN\",\n    \"en-US\"\n)"),
-            Some("zh-Hans-CN".to_owned())
         );
     }
 

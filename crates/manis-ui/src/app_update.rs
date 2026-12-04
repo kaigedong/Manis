@@ -1,11 +1,12 @@
 use std::error::Error;
 use std::fmt;
-use std::io::Read;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use semver::Version;
 use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
-use ureq::{Agent, ResponseExt as _};
+
+pub(crate) use crate::update_common::DownloadProgress;
+use crate::update_common::{self, DigestError, GithubRelease, HttpDownloadError};
 
 const RELEASE_API: &str = "https://api.github.com/repos/kaigedong/Manis/releases/tags/latest";
 pub(crate) const REPOSITORY_URL: &str = "https://github.com/kaigedong/Manis";
@@ -16,31 +17,12 @@ const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(600);
-const DOWNLOAD_CHUNK_BYTES: usize = 32 * 1024;
-const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
-const MAX_REDIRECTS: u32 = 5;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct Version([u64; 3]);
+const METADATA_USER_AGENT: &str = concat!("Manis/", env!("CARGO_PKG_VERSION"), " App-Update-Check");
+const PACKAGE_USER_AGENT: &str = concat!("Manis/", env!("CARGO_PKG_VERSION"), " App-Update");
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AvailableUpdate {
     pub(crate) version: String,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct DownloadProgress {
-    pub(crate) downloaded_bytes: u64,
-    pub(crate) total_bytes: Option<u64>,
-    pub(crate) bytes_per_second: u64,
-}
-
-impl DownloadProgress {
-    pub(crate) fn percent(self) -> Option<u8> {
-        let total = self.total_bytes.filter(|total| *total > 0)?;
-        let scaled = u128::from(self.downloaded_bytes.min(total)) * 100 / u128::from(total);
-        u8::try_from(scaled).ok()
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,24 +57,6 @@ impl fmt::Display for AppUpdateError {
 }
 
 impl Error for AppUpdateError {}
-
-#[derive(Debug, Deserialize)]
-struct GithubRelease {
-    tag_name: String,
-    target_commitish: String,
-    draft: bool,
-    prerelease: bool,
-    assets: Vec<GithubAsset>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GithubAsset {
-    name: String,
-    browser_download_url: String,
-    digest: Option<String>,
-    #[serde(default)]
-    size: Option<u64>,
-}
 
 #[derive(Debug, Deserialize)]
 struct UpdateManifest {
@@ -156,8 +120,8 @@ fn select_available_update(
     {
         return Err(AppUpdateError::InvalidMetadata);
     }
-    let fetched = Version::parse(&manifest.version)?;
-    let installed = Version::parse(installed_version)?;
+    let fetched = parse_release_version(&manifest.version)?;
+    let installed = parse_release_version(installed_version)?;
     if fetched <= installed {
         return Ok(None);
     }
@@ -166,26 +130,12 @@ fn select_available_update(
     }))
 }
 
-impl Version {
-    fn parse(value: &str) -> Result<Self, AppUpdateError> {
-        let mut components = value.split('.');
-        let major = parse_version_component(components.next())?;
-        let minor = parse_version_component(components.next())?;
-        let patch = parse_version_component(components.next())?;
-        if components.next().is_some() {
-            return Err(AppUpdateError::InvalidMetadata);
-        }
-        Ok(Self([major, minor, patch]))
+fn parse_release_version(value: &str) -> Result<Version, AppUpdateError> {
+    let version = Version::parse(value).map_err(|_| AppUpdateError::InvalidMetadata)?;
+    if !version.pre.is_empty() || !version.build.is_empty() {
+        return Err(AppUpdateError::InvalidMetadata);
     }
-}
-
-fn parse_version_component(component: Option<&str>) -> Result<u64, AppUpdateError> {
-    component
-        .filter(|component| {
-            !component.is_empty() && component.bytes().all(|byte| byte.is_ascii_digit())
-        })
-        .and_then(|component| component.parse().ok())
-        .ok_or(AppUpdateError::InvalidMetadata)
+    Ok(version)
 }
 
 fn is_git_commit(value: &str) -> bool {
@@ -193,93 +143,35 @@ fn is_git_commit(value: &str) -> bool {
 }
 
 fn download_bytes(url: &str, max_bytes: u64) -> Result<Vec<u8>, AppUpdateError> {
-    let agent = https_agent();
-    let mut response = agent
-        .get(url)
-        .call()
-        .map_err(|error| map_request_error(&error))?;
-    require_https(&response)?;
-    read_limited_body(&mut response, max_bytes)
+    update_common::download_bytes(url, max_bytes, METADATA_TIMEOUT, METADATA_USER_AGENT)
+        .map_err(|error| map_http_error(&error, AppUpdateError::MetadataTooLarge))
 }
 
-fn read_limited_body(
-    response: &mut ureq::http::Response<ureq::Body>,
-    max_bytes: u64,
-) -> Result<Vec<u8>, AppUpdateError> {
-    response
-        .body_mut()
-        .with_config()
-        .limit(max_bytes + 1)
-        .read_to_vec()
-        .map_err(|error| match error {
-            ureq::Error::BodyExceedsLimit(_) => AppUpdateError::MetadataTooLarge,
-            _ => AppUpdateError::NetworkUnavailable,
-        })
-        .and_then(|bytes| enforce_body_limit(bytes, max_bytes))
-}
-
+#[cfg(test)]
 fn enforce_body_limit(bytes: Vec<u8>, max_bytes: u64) -> Result<Vec<u8>, AppUpdateError> {
-    if bytes.len() as u64 > max_bytes {
-        Err(AppUpdateError::MetadataTooLarge)
-    } else {
-        Ok(bytes)
-    }
+    update_common::enforce_body_limit(bytes, max_bytes)
+        .map_err(|error| map_http_error(&error, AppUpdateError::MetadataTooLarge))
 }
 
-fn https_agent() -> Agent {
-    Agent::config_builder()
-        .https_only(true)
-        .max_redirects(MAX_REDIRECTS)
-        .timeout_global(Some(METADATA_TIMEOUT))
-        .user_agent(concat!(
-            "Manis/",
-            env!("CARGO_PKG_VERSION"),
-            " App-Update-Check"
-        ))
-        .build()
-        .into()
-}
-
-fn require_https(response: &ureq::http::Response<ureq::Body>) -> Result<(), AppUpdateError> {
-    if response.get_uri().scheme_str() == Some("https") {
-        Ok(())
-    } else {
-        Err(AppUpdateError::InsecureRedirect)
-    }
-}
-
-fn map_request_error(error: &ureq::Error) -> AppUpdateError {
+fn map_http_error(error: &HttpDownloadError, too_large: AppUpdateError) -> AppUpdateError {
     match error {
-        ureq::Error::RequireHttpsOnly(_) => AppUpdateError::InsecureRedirect,
-        _ => AppUpdateError::NetworkUnavailable,
+        HttpDownloadError::InsecureRedirect => AppUpdateError::InsecureRedirect,
+        HttpDownloadError::BodyTooLarge => too_large,
+        HttpDownloadError::Transport(_) | HttpDownloadError::Read(_) => {
+            AppUpdateError::NetworkUnavailable
+        }
     }
 }
 
 fn parse_github_digest(value: &str) -> Result<String, AppUpdateError> {
-    let digest = value
-        .strip_prefix("sha256:")
-        .ok_or(AppUpdateError::InvalidDigest)?;
-    if is_sha256(digest) {
-        Ok(digest.to_ascii_lowercase())
-    } else {
-        Err(AppUpdateError::InvalidDigest)
-    }
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    update_common::parse_sha256_digest(value).ok_or(AppUpdateError::InvalidDigest)
 }
 
 fn verify_digest(bytes: &[u8], expected: &str) -> Result<(), AppUpdateError> {
-    if !is_sha256(expected) {
-        return Err(AppUpdateError::InvalidDigest);
-    }
-    let actual = hex::encode(Sha256::digest(bytes));
-    if actual.eq_ignore_ascii_case(expected) {
-        Ok(())
-    } else {
-        Err(AppUpdateError::DigestMismatch)
-    }
+    update_common::verify_sha256_digest(bytes, expected).map_err(|error| match error {
+        DigestError::Invalid => AppUpdateError::InvalidDigest,
+        DigestError::Mismatch => AppUpdateError::DigestMismatch,
+    })
 }
 
 /// Whether this build can download and install an update by itself.
@@ -344,8 +236,17 @@ pub(crate) fn download_package_with_progress(
     let bytes = download_package_bytes(&asset.browser_download_url, asset.size, on_progress)?;
     verify_digest(&bytes, &digest)?;
 
-    let directory = std::env::temp_dir().join(format!("manis-app-update-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).map_err(|_error| AppUpdateError::NetworkUnavailable)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("manis-app-update-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let directory = builder
+        .tempdir()
+        .map_err(|_error| AppUpdateError::NetworkUnavailable)?
+        .keep();
     let package = directory.join(&asset_name);
     std::fs::write(&package, bytes).map_err(|_error| AppUpdateError::NetworkUnavailable)?;
     Ok(package)
@@ -356,134 +257,26 @@ fn download_package_bytes(
     fallback_total_bytes: Option<u64>,
     on_progress: impl FnMut(DownloadProgress),
 ) -> Result<Vec<u8>, AppUpdateError> {
-    let agent: Agent = Agent::config_builder()
-        .https_only(true)
-        .max_redirects(MAX_REDIRECTS)
-        .timeout_global(Some(PACKAGE_TIMEOUT))
-        .user_agent(concat!("Manis/", env!("CARGO_PKG_VERSION"), " App-Update"))
-        .build()
-        .into();
-    let mut response = agent
-        .get(url)
-        .call()
-        .map_err(|error| map_request_error(&error))?;
-    require_https(&response)?;
-    let header_total_bytes = response
-        .headers()
-        .get("content-length")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|total| *total > 0);
-    let total_bytes =
-        header_total_bytes.or_else(|| fallback_total_bytes.filter(|total| *total > 0));
-    let mut reader = response.body_mut().as_reader();
-    read_package_stream(&mut reader, total_bytes, MAX_PACKAGE_BYTES, on_progress)
+    update_common::download_bytes_with_progress(
+        url,
+        fallback_total_bytes,
+        MAX_PACKAGE_BYTES,
+        PACKAGE_TIMEOUT,
+        PACKAGE_USER_AGENT,
+        on_progress,
+    )
+    .map_err(|error| map_http_error(&error, AppUpdateError::PackageTooLarge))
 }
 
+#[cfg(test)]
 fn read_package_stream(
-    reader: &mut impl Read,
+    reader: &mut impl std::io::Read,
     total_bytes: Option<u64>,
     max_bytes: u64,
-    mut on_progress: impl FnMut(DownloadProgress),
+    on_progress: impl FnMut(DownloadProgress),
 ) -> Result<Vec<u8>, AppUpdateError> {
-    if total_bytes.is_some_and(|total| total > max_bytes) {
-        return Err(AppUpdateError::PackageTooLarge);
-    }
-    let initial_capacity = total_bytes
-        .and_then(|total| usize::try_from(total.min(max_bytes)).ok())
-        .unwrap_or(0);
-    let mut bytes = Vec::with_capacity(initial_capacity);
-    let mut buffer = vec![0_u8; DOWNLOAD_CHUNK_BYTES];
-    let started_at = Instant::now();
-    let mut last_emit = started_at;
-    let mut last_sample_at = started_at;
-    let mut last_sample_bytes = 0_u64;
-    let mut smoothed_speed = 0_u64;
-
-    on_progress(DownloadProgress {
-        downloaded_bytes: 0,
-        total_bytes,
-        bytes_per_second: 0,
-    });
-
-    loop {
-        let read = reader
-            .read(&mut buffer)
-            .map_err(|_error| AppUpdateError::NetworkUnavailable)?;
-        if read == 0 {
-            break;
-        }
-        let next_len = bytes
-            .len()
-            .checked_add(read)
-            .ok_or(AppUpdateError::PackageTooLarge)?;
-        if next_len as u64 > max_bytes {
-            return Err(AppUpdateError::PackageTooLarge);
-        }
-        bytes.extend_from_slice(&buffer[..read]);
-        let downloaded = bytes.len() as u64;
-        let now = Instant::now();
-        if now.duration_since(last_emit) >= PROGRESS_EMIT_INTERVAL {
-            smoothed_speed = compute_transfer_speed(
-                downloaded,
-                last_sample_bytes,
-                now.duration_since(last_sample_at),
-                now.duration_since(started_at),
-                smoothed_speed,
-            );
-            last_sample_bytes = downloaded;
-            last_sample_at = now;
-            last_emit = now;
-            on_progress(DownloadProgress {
-                downloaded_bytes: downloaded,
-                total_bytes,
-                bytes_per_second: smoothed_speed,
-            });
-        }
-    }
-
-    let downloaded = bytes.len() as u64;
-    let now = Instant::now();
-    let final_speed = compute_transfer_speed(
-        downloaded,
-        last_sample_bytes,
-        now.duration_since(last_sample_at),
-        now.duration_since(started_at),
-        smoothed_speed,
-    );
-    on_progress(DownloadProgress {
-        downloaded_bytes: downloaded,
-        total_bytes: total_bytes.or(Some(downloaded)),
-        bytes_per_second: final_speed,
-    });
-    Ok(bytes)
-}
-
-pub(crate) fn compute_transfer_speed(
-    downloaded_bytes: u64,
-    last_sample_bytes: u64,
-    window_elapsed: Duration,
-    total_elapsed: Duration,
-    previous_speed: u64,
-) -> u64 {
-    let delta = downloaded_bytes.saturating_sub(last_sample_bytes);
-    let instant_speed = rate_bytes_per_second(delta, window_elapsed)
-        .or_else(|| rate_bytes_per_second(downloaded_bytes, total_elapsed))
-        .unwrap_or(previous_speed);
-    if previous_speed == 0 {
-        instant_speed
-    } else {
-        (previous_speed * 2 + instant_speed) / 3
-    }
-}
-
-fn rate_bytes_per_second(bytes: u64, elapsed: Duration) -> Option<u64> {
-    let millis = elapsed.as_millis();
-    if bytes == 0 || millis == 0 {
-        return None;
-    }
-    let scaled = u128::from(bytes) * 1_000 / millis;
-    u64::try_from(scaled).ok()
+    update_common::read_bytes_stream(reader, total_bytes, max_bytes, on_progress)
+        .map_err(|error| map_http_error(&error, AppUpdateError::PackageTooLarge))
 }
 
 /// Installs a downloaded package and restarts the app. Returns only after the swap is scheduled.
@@ -847,6 +640,8 @@ mod tests {
 
     #[test]
     fn verifies_manifest_digest() {
+        use sha2::{Digest as _, Sha256};
+
         let bytes = manifest("0.1.101");
         let digest = hex::encode(Sha256::digest(&bytes));
         assert_eq!(verify_digest(&bytes, &digest), Ok(()));

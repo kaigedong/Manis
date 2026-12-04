@@ -111,62 +111,19 @@ fn migrate_legacy_artifacts(root: &Path) {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn platform_data_dirs() -> Option<(PathBuf, PathBuf)> {
-    std::env::var_os("HOME").map(PathBuf::from).map(|home| {
-        (
-            home.join("Library/Application Support/Manis"),
-            home.join("Library/Application Support/Relay"),
-        )
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn platform_config_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|home| home.join("Library/Application Support/Manis"))
-}
-
-#[cfg(windows)]
-fn platform_data_dirs() -> Option<(PathBuf, PathBuf)> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .map(|root| (root.join("Manis"), root.join("Relay")))
-}
-
-#[cfg(windows)]
-fn platform_config_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .map(|root| root.join("Manis"))
-}
-
+#[cfg(any(target_os = "macos", windows))]
+const DATA_DIR_NAMES: (&str, &str) = ("Manis", "Relay");
 #[cfg(all(unix, not(target_os = "macos")))]
+const DATA_DIR_NAMES: (&str, &str) = ("manis", "relay");
+
+#[cfg(any(target_os = "macos", windows, all(unix, not(target_os = "macos"))))]
 fn platform_data_dirs() -> Option<(PathBuf, PathBuf)> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .map(|root| (root.join("manis"), root.join("relay")))
-        .or_else(|| {
-            std::env::var_os("HOME").map(PathBuf::from).map(|home| {
-                (
-                    home.join(".local/share/manis"),
-                    home.join(".local/share/relay"),
-                )
-            })
-        })
+    dirs::data_local_dir().map(|root| (root.join(DATA_DIR_NAMES.0), root.join(DATA_DIR_NAMES.1)))
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(target_os = "macos", windows, all(unix, not(target_os = "macos"))))]
 fn platform_config_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .map(|root| root.join("manis"))
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".config/manis"))
-        })
+    dirs::config_dir().map(|root| root.join(DATA_DIR_NAMES.0))
 }
 
 #[cfg(not(any(unix, windows)))]

@@ -21,33 +21,53 @@ pub(crate) fn load_preference(directory: Option<&Path>) -> bool {
 }
 
 fn load_preference_in(directory: &Path) -> bool {
-    match crate::config_toml::read_entry(directory, PREFERENCE_FILE, MAX_PREFERENCE_BYTES) {
+    load_bool_preference_in(
+        directory,
+        PREFERENCE_FILE,
+        DEFAULT_AUTO_CONNECT,
+        "auto_connect.preference.invalid",
+        "auto_connect.preference.read_failed",
+    )
+}
+
+pub(crate) fn save_preference_in(
+    directory: &Path,
+    enabled: bool,
+) -> Result<PathBuf, crate::config_toml::ConfigTomlError> {
+    save_bool_preference_in(directory, PREFERENCE_FILE, enabled)
+}
+
+pub(crate) fn load_bool_preference_in(
+    directory: &Path,
+    entry: &str,
+    default: bool,
+    invalid_event: &'static str,
+    read_failed_event: &'static str,
+) -> bool {
+    match crate::config_toml::read_entry(directory, entry, MAX_PREFERENCE_BYTES) {
         Ok(Some(value)) => match value.trim() {
             ENABLED_VALUE => true,
             DISABLED_VALUE => false,
             _ => {
                 record_event(
                     LogLevel::Warn,
-                    "auto_connect.preference.invalid",
+                    invalid_event,
                     "saved startup value is not recognized",
                 );
-                DEFAULT_AUTO_CONNECT
+                default
             }
         },
-        Ok(None) => DEFAULT_AUTO_CONNECT,
+        Ok(None) => default,
         Err(error) => {
-            record_event(
-                LogLevel::Warn,
-                "auto_connect.preference.read_failed",
-                error.to_string(),
-            );
-            DEFAULT_AUTO_CONNECT
+            record_event(LogLevel::Warn, read_failed_event, error.to_string());
+            default
         }
     }
 }
 
-pub(crate) fn save_preference_in(
+pub(crate) fn save_bool_preference_in(
     directory: &Path,
+    entry: &str,
     enabled: bool,
 ) -> Result<PathBuf, crate::config_toml::ConfigTomlError> {
     let value = if enabled {
@@ -55,7 +75,7 @@ pub(crate) fn save_preference_in(
     } else {
         DISABLED_VALUE
     };
-    crate::config_toml::write_entry(directory, PREFERENCE_FILE, &format!("{value}\n"))
+    crate::config_toml::write_entry(directory, entry, &format!("{value}\n"))
 }
 
 #[cfg(test)]

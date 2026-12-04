@@ -2,9 +2,9 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 
 use flate2::read::GzDecoder;
-use sha2::Digest as _;
-use sha2::Sha256;
 use zip::ZipArchive;
+
+use crate::update_common::{self, DigestError};
 
 use super::{
     ArchiveKind, CoreUpdateError, CoreUpdateFailureKind, MAX_CORE_BINARY_BYTES, ReleaseAsset,
@@ -25,19 +25,7 @@ impl ArchiveKind {
 }
 
 pub(super) fn parse_sha256_digest(value: &str) -> Result<String, CoreUpdateError> {
-    let digest = value
-        .trim()
-        .strip_prefix("sha256:")
-        .ok_or(CoreUpdateError::InvalidDigest)?;
-    if is_valid_sha256_hex(digest) {
-        Ok(digest.to_ascii_lowercase())
-    } else {
-        Err(CoreUpdateError::InvalidDigest)
-    }
-}
-
-pub(super) fn is_valid_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    update_common::parse_sha256_digest(value).ok_or(CoreUpdateError::InvalidDigest)
 }
 
 pub(super) fn unpack_zip_core_binary(package: &[u8]) -> Result<Vec<u8>, CoreUpdateError> {
@@ -99,18 +87,10 @@ pub(crate) fn verify_asset_digest(
     asset: &ReleaseAsset,
     package: &[u8],
 ) -> Result<(), CoreUpdateError> {
-    if !is_valid_sha256_hex(&asset.sha256) {
-        return Err(CoreUpdateError::InvalidDigest);
-    }
-
-    let mut hasher = Sha256::new();
-    hasher.update(package);
-    let actual = hex::encode(hasher.finalize());
-    if actual.eq_ignore_ascii_case(&asset.sha256) {
-        Ok(())
-    } else {
-        Err(CoreUpdateError::DigestMismatch)
-    }
+    update_common::verify_sha256_digest(package, &asset.sha256).map_err(|error| match error {
+        DigestError::Invalid => CoreUpdateError::InvalidDigest,
+        DigestError::Mismatch => CoreUpdateError::DigestMismatch,
+    })
 }
 
 pub(crate) fn unpack_core_binary(

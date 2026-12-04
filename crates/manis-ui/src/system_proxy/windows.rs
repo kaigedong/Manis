@@ -1,6 +1,9 @@
 use std::os::windows::process::CommandExt as _;
 use std::process::Command;
 
+use winreg::RegKey;
+use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+
 use crate::localization::{Language, copy};
 
 use super::{
@@ -11,7 +14,8 @@ use super::{
 use super::{decode_string, read_recovery_snapshot};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const INTERNET_SETTINGS: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+const INTERNET_SETTINGS_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct WinInetSnapshot {
@@ -24,20 +28,19 @@ pub(super) fn enable(
     language: Language,
 ) -> Result<WinInetSnapshot, SystemProxyError> {
     let snapshot = WinInetSnapshot {
-        enabled: query("ProxyEnable", language)?,
-        server: query("ProxyServer", language)?,
+        enabled: query_dword("ProxyEnable", language)?,
+        server: query_string("ProxyServer", language)?,
     };
     write_recovery_snapshot(&encode_snapshot(&snapshot), language)?;
     let http = ports.http.or(ports.socks).expect("ports were validated");
     let socks = ports.socks.or(ports.http).expect("ports were validated");
     let apply_result = (|| {
-        add(
+        set_string(
             "ProxyServer",
-            "REG_SZ",
             &format!("http=127.0.0.1:{http};https=127.0.0.1:{http};socks=127.0.0.1:{socks}"),
             language,
         )?;
-        add("ProxyEnable", "REG_DWORD", "1", language)?;
+        set_dword("ProxyEnable", 1, language)?;
         notify(language)
     })();
     if let Err(error) = apply_result {
@@ -55,11 +58,22 @@ pub(super) fn restore(
     language: Language,
 ) -> Result<(), SystemProxyError> {
     match snapshot.server.as_deref() {
-        Some(value) => add("ProxyServer", "REG_SZ", value, language)?,
+        Some(value) => set_string("ProxyServer", value, language)?,
         None => delete("ProxyServer", language)?,
     }
     match snapshot.enabled.as_deref() {
-        Some(value) => add("ProxyEnable", "REG_DWORD", value, language)?,
+        Some(value) => {
+            let parsed = parse_dword(value).ok_or_else(|| {
+                SystemProxyError::CommandFailed(
+                    language
+                        .localized(
+                            copy::system_proxy::COULD_NOT_RESTORE_WINDOWS_SYSTEM_PROXY_SETTINGS,
+                        )
+                        .to_owned(),
+                )
+            })?;
+            set_dword("ProxyEnable", parsed, language)?;
+        }
         None => delete("ProxyEnable", language)?,
     }
     notify(language)
@@ -133,96 +147,116 @@ fn decode_optional(value: &str) -> Option<DecodedOptional> {
     }
 }
 
-fn query(name: &str, language: Language) -> Result<Option<String>, SystemProxyError> {
-    let output = Command::new("reg")
-        .args(["query", INTERNET_SETTINGS, "/v", name])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|_| {
-            SystemProxyError::Unavailable(
-                language
-                    .localized(copy::system_proxy::COULD_NOT_START_WINDOWS_REG)
-                    .to_owned(),
-            )
-        })?;
-    if !output.status.success() {
-        if output.status.code() == Some(1) {
-            return Ok(None);
-        }
-        return Err(SystemProxyError::CommandFailed(
-            "could not read Windows system proxy status".to_owned(),
-        ));
-    }
-    let value = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find(|line| line.contains(name))
-        .and_then(|line| line.split_whitespace().last())
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            SystemProxyError::CommandFailed("could not read Windows system proxy status".to_owned())
-        })?;
-    Ok(Some(value))
-}
-
-fn add(name: &str, kind: &str, value: &str, language: Language) -> Result<(), SystemProxyError> {
-    run_reg(
-        [
-            "add",
-            INTERNET_SETTINGS,
-            "/v",
-            name,
-            "/t",
-            kind,
-            "/d",
-            value,
-            "/f",
-        ],
-        language,
-    )
-}
-
-fn delete(name: &str, language: Language) -> Result<(), SystemProxyError> {
-    let status = Command::new("reg")
-        .args(["delete", INTERNET_SETTINGS, "/v", name, "/f"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map_err(|_| {
-            SystemProxyError::Unavailable(
-                language
-                    .localized(copy::system_proxy::COULD_NOT_START_WINDOWS_REG)
-                    .to_owned(),
-            )
-        })?;
-    if status.success() || status.code() == Some(1) {
-        Ok(())
-    } else {
-        Err(SystemProxyError::CommandFailed(
+fn open_internet_settings_read(language: Language) -> Result<Option<RegKey>, SystemProxyError> {
+    match RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(INTERNET_SETTINGS_SUBKEY, KEY_READ)
+    {
+        Ok(key) => Ok(Some(key)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(SystemProxyError::Unavailable(
             language
-                .localized(copy::system_proxy::COULD_NOT_RESTORE_WINDOWS_SYSTEM_PROXY_SETTINGS)
+                .localized(copy::system_proxy::COULD_NOT_START_WINDOWS_REG)
                 .to_owned(),
-        ))
+        )),
     }
 }
 
-fn run_reg<const N: usize>(args: [&str; N], language: Language) -> Result<(), SystemProxyError> {
-    let status = Command::new("reg")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
+fn open_internet_settings_write(language: Language) -> Result<RegKey, SystemProxyError> {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(INTERNET_SETTINGS_SUBKEY)
+        .map(|(key, _)| key)
         .map_err(|_| {
             SystemProxyError::Unavailable(
                 language
                     .localized(copy::system_proxy::COULD_NOT_START_WINDOWS_REG)
                     .to_owned(),
             )
-        })?;
-    status.success().then_some(()).ok_or_else(|| {
+        })
+}
+
+fn query_dword(name: &str, language: Language) -> Result<Option<String>, SystemProxyError> {
+    let Some(key) = open_internet_settings_read(language)? else {
+        return Ok(None);
+    };
+    match key.get_value::<u32, _>(name) {
+        Ok(value) => Ok(Some(value.to_string())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(SystemProxyError::CommandFailed(
+            "could not read Windows system proxy status".to_owned(),
+        )),
+    }
+}
+
+fn query_string(name: &str, language: Language) -> Result<Option<String>, SystemProxyError> {
+    let Some(key) = open_internet_settings_read(language)? else {
+        return Ok(None);
+    };
+    match key.get_value::<String, _>(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(SystemProxyError::CommandFailed(
+            "could not read Windows system proxy status".to_owned(),
+        )),
+    }
+}
+
+fn set_string(name: &str, value: &str, language: Language) -> Result<(), SystemProxyError> {
+    let key = open_internet_settings_write(language)?;
+    key.set_value(name, &value).map_err(|_| {
         SystemProxyError::CommandFailed(
             language
                 .localized(copy::system_proxy::COULD_NOT_WRITE_WINDOWS_SYSTEM_PROXY_SETTINGS)
                 .to_owned(),
         )
     })
+}
+
+fn set_dword(name: &str, value: u32, language: Language) -> Result<(), SystemProxyError> {
+    let key = open_internet_settings_write(language)?;
+    key.set_value(name, &value).map_err(|_| {
+        SystemProxyError::CommandFailed(
+            language
+                .localized(copy::system_proxy::COULD_NOT_WRITE_WINDOWS_SYSTEM_PROXY_SETTINGS)
+                .to_owned(),
+        )
+    })
+}
+
+fn parse_dword(value: &str) -> Option<u32> {
+    let trimmed = value.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        trimmed.parse::<u32>().ok()
+    }
+}
+
+fn delete(name: &str, language: Language) -> Result<(), SystemProxyError> {
+    let key = match RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(INTERNET_SETTINGS_SUBKEY, KEY_SET_VALUE)
+    {
+        Ok(key) => key,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            return Err(SystemProxyError::Unavailable(
+                language
+                    .localized(copy::system_proxy::COULD_NOT_START_WINDOWS_REG)
+                    .to_owned(),
+            ));
+        }
+    };
+    match key.delete_value(name) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(SystemProxyError::CommandFailed(
+            language
+                .localized(copy::system_proxy::COULD_NOT_RESTORE_WINDOWS_SYSTEM_PROXY_SETTINGS)
+                .to_owned(),
+        )),
+    }
 }
 
 fn notify(language: Language) -> Result<(), SystemProxyError> {

@@ -36,6 +36,7 @@ mod system_proxy;
 mod telemetry;
 mod theme;
 mod tray;
+mod update_common;
 
 pub use app::ManisApp;
 #[cfg(feature = "snapshot-fixtures")]

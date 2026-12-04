@@ -1,7 +1,9 @@
-use crate::app_update::DownloadProgress;
+use semver::Version;
+
+use crate::update_common::{DownloadProgress, GithubRelease};
 
 use super::{
-    ArchiveKind, CoreUpdateError, CoreUpdateFailureKind, Deserialize, LATEST_STABLE_RELEASE_API,
+    ArchiveKind, CoreUpdateError, CoreUpdateFailureKind, LATEST_STABLE_RELEASE_API,
     MAX_CORE_PACKAGE_BYTES, MAX_RELEASE_METADATA_BYTES, PathBuf, Platform, ReleaseAsset,
     download_bytes_with_progress, download_text, parse_sha256_digest, verify_asset_digest,
 };
@@ -31,23 +33,16 @@ pub(crate) fn is_newer_core_version(current: Option<&str>, candidate: &str) -> b
     if candidate_trimmed.is_empty() {
         return false;
     }
-    match (
-        parse_numeric_triplet(current),
-        parse_numeric_triplet(candidate_trimmed),
-    ) {
+    match (parse_semver(current), parse_semver(candidate_trimmed)) {
         (Some(current_ver), Some(candidate_ver)) => candidate_ver > current_ver,
         _ => normalize_core_version(current) != normalize_core_version(candidate_trimmed),
     }
 }
 
-fn parse_numeric_triplet(version: &str) -> Option<(u64, u64, u64)> {
-    let stripped = version.trim().strip_prefix('v').unwrap_or(version.trim());
-    let core = stripped.split('-').next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next()?.parse::<u64>().ok()?;
-    let patch = parts.next()?.parse::<u64>().ok()?;
-    Some((major, minor, patch))
+fn parse_semver(version: &str) -> Option<Version> {
+    let trimmed = version.trim();
+    let stripped = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    Version::parse(stripped).ok()
 }
 
 pub(crate) fn select_release_asset(
@@ -117,22 +112,6 @@ impl Platform {
             Self::WindowsX64 => &["mihomo-windows-amd64-v2", "mihomo-windows-amd64"],
         }
     }
-}
-
-#[derive(Debug, Deserialize)]
-struct GithubRelease {
-    tag_name: String,
-    prerelease: bool,
-    assets: Vec<GithubAsset>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GithubAsset {
-    name: String,
-    browser_download_url: String,
-    digest: Option<String>,
-    #[serde(default)]
-    size: Option<u64>,
 }
 
 pub(crate) fn fetch_current_release_asset() -> Result<ReleaseAsset, CoreUpdateError> {

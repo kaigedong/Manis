@@ -38,7 +38,7 @@ pub(crate) struct MacosPrivilegedProcessSpawner {
 }
 
 impl MacosPrivilegedProcessSpawner {
-    pub(crate) fn recover_if_available() -> io::Result<Option<Self>> {
+    fn current_helper_status() -> io::Result<Option<(PathBuf, Output)>> {
         let control = match helper_control_path() {
             Ok(control) => control,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -48,6 +48,13 @@ impl MacosPrivilegedProcessSpawner {
         if !status.status.success() || !is_current_status(&status.stdout) {
             return Ok(None);
         }
+        Ok(Some((control, status)))
+    }
+
+    pub(crate) fn recover_if_available() -> io::Result<Option<Self>> {
+        let Some((control, status)) = Self::current_helper_status()? else {
+            return Ok(None);
+        };
         if let HelperStatus::Running { pid } = parse_helper_status(&status.stdout)? {
             let stopped = run_stop_control(&control, pid)?;
             if !stopped.status.success() {
@@ -134,15 +141,9 @@ impl MacosPrivilegedProcessSpawner {
     /// An unavailable or outdated helper is not an update failure: the next TUN enable action will
     /// register the current helper and stage the same Manis-managed core before it starts.
     pub(crate) fn sync_managed_core_if_available() -> io::Result<bool> {
-        let control = match helper_control_path() {
-            Ok(control) => control,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        let status = run_control(&control, [OsStr::new("status")])?;
-        if !status.status.success() || !is_current_status(&status.stdout) {
+        let Some((control, _status)) = Self::current_helper_status()? else {
             return Ok(false);
-        }
+        };
         stage_managed_core(&control, ManagedCoreStage::ExplicitUpdate)?;
         Ok(true)
     }
@@ -150,15 +151,9 @@ impl MacosPrivilegedProcessSpawner {
     /// Clears persisted root-owned Tailscale device state when the current privileged helper is
     /// available so resetting device identity works cleanly across TUN and non-TUN modes.
     pub(crate) fn clear_tailscale_state_if_available() -> io::Result<bool> {
-        let control = match helper_control_path() {
-            Ok(control) => control,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        let status = run_control(&control, [OsStr::new("status")])?;
-        if !status.status.success() || !is_current_status(&status.stdout) {
+        let Some((control, _status)) = Self::current_helper_status()? else {
             return Ok(false);
-        }
+        };
         let cleared = run_control(&control, [OsStr::new("clear-tailscale-state")])?;
         if !cleared.status.success() {
             return Err(control_error("clear privileged Tailscale state", &cleared));

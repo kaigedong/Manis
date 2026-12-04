@@ -155,17 +155,21 @@ impl ksni::Tray for LinuxTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let mut data = manis_icon_rgba();
-        for pixel in data.as_chunks_mut::<4>().0 {
-            // SNI requires ARGB in network byte order, not RGBA or native-endian u32s.
-            pixel.rotate_right(1);
-        }
-        let size = i32::try_from(TRAY_ICON_SIZE).expect("tray icon size fits in i32");
-        vec![ksni::Icon {
-            width: size,
-            height: size,
-            data,
-        }]
+        static CACHED_ICON: std::sync::OnceLock<ksni::Icon> = std::sync::OnceLock::new();
+        let icon = CACHED_ICON.get_or_init(|| {
+            let mut data = manis_icon_rgba();
+            for pixel in data.as_chunks_mut::<4>().0 {
+                // SNI requires ARGB in network byte order, not RGBA or native-endian u32s.
+                pixel.rotate_right(1);
+            }
+            let size = i32::try_from(TRAY_ICON_SIZE).expect("tray icon size fits in i32");
+            ksni::Icon {
+                width: size,
+                height: size,
+                data,
+            }
+        });
+        vec![icon.clone()]
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {

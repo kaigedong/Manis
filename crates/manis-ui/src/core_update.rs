@@ -7,8 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
-
 use crate::localization::{Language, LocalizedText, copy};
 
 pub(crate) const LATEST_STABLE_RELEASE_API: &str =
@@ -20,7 +18,6 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const VERSION_PROBE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_VERSION_OUTPUT_BYTES: u64 = 64 * 1024;
-const MAX_REDIRECTS: u32 = 5;
 static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod archive;
@@ -404,6 +401,8 @@ mod tests {
         assert!(is_newer_core_version(None, "v1.19.30"));
         assert!(is_newer_core_version(Some(""), "v1.19.30"));
         assert!(is_newer_core_version(Some("v1.19.22"), "v1.19.30"));
+        assert!(is_newer_core_version(Some("v1.19.30-alpha.1"), "v1.19.30"));
+        assert!(!is_newer_core_version(Some("v1.19.30"), "v1.19.30-alpha.1"));
         assert!(is_newer_core_version(Some("1.19.9"), "v1.19.10"));
         assert!(!is_newer_core_version(Some("v1.19.30"), "v1.19.30"));
         assert!(!is_newer_core_version(Some("1.19.30"), "v1.19.22"));

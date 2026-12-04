@@ -142,27 +142,13 @@ pub(super) fn read_bounded_version_output(path: &Path) -> Result<String, CoreUpd
 }
 
 pub(super) fn parse_reported_version(reported: &str) -> Option<String> {
-    reported
-        .split_whitespace()
-        .find(|field| {
-            let version = field.strip_prefix('v').unwrap_or(field);
-            let mut parts = version.split('.');
-            parts.next().is_some_and(|part| part.parse::<u64>().is_ok())
-                && parts.next().is_some_and(|part| part.parse::<u64>().is_ok())
-                && parts.next().is_some_and(|part| {
-                    part.trim_end_matches(|character: char| !character.is_ascii_digit())
-                        .parse::<u64>()
-                        .is_ok()
-                })
-        })
-        .map(|field| {
-            let trimmed = field.trim_end_matches(|character: char| {
-                !character.is_ascii_alphanumeric() && character != '.' && character != '-'
-            });
-            if trimmed.starts_with('v') {
-                trimmed.to_owned()
-            } else {
-                format!("v{trimmed}")
-            }
-        })
+    reported.split_whitespace().find_map(|field| {
+        let trimmed = field.trim_end_matches(|character: char| {
+            !character.is_ascii_alphanumeric() && character != '.' && character != '-'
+        });
+        let candidate = trimmed.strip_prefix('v').unwrap_or(trimmed);
+        semver::Version::parse(candidate)
+            .ok()
+            .map(|_| format!("v{candidate}"))
+    })
 }
