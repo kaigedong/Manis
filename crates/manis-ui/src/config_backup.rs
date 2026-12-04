@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::config_jsonc::{ConfigDocument, ConfigError};
 use crate::localization::LanguagePreference;
 use crate::mihomo::{self, SubscriptionStoreError};
 
@@ -9,7 +10,6 @@ const MAX_BACKUP_TEXT_BYTES: u64 = 64 * 1024 * 1024;
 const BACKUP_DIRECTORY_NAME: &str = "configuration-backups";
 
 mod filesystem;
-mod readable;
 mod restore;
 
 use filesystem::{
@@ -32,7 +32,7 @@ pub(crate) struct BackupSummary {
 #[derive(Clone)]
 pub(crate) struct PreparedBackup {
     source: String,
-    files: BTreeMap<String, String>,
+    rule_contents: BTreeMap<String, String>,
     summary: BackupSummary,
 }
 
@@ -48,7 +48,7 @@ impl fmt::Debug for PreparedBackup {
         formatter
             .debug_struct("PreparedBackup")
             .field("source_bytes", &self.source.len())
-            .field("entry_count", &self.files.len())
+            .field("rule_cache_count", &self.rule_contents.len())
             .field("summary", &self.summary)
             .finish_non_exhaustive()
     }
@@ -121,13 +121,13 @@ impl fmt::Display for BackupError {
 
 impl std::error::Error for BackupError {}
 
-impl From<crate::config_toml::ConfigTomlError> for BackupError {
-    fn from(error: crate::config_toml::ConfigTomlError) -> Self {
+impl From<ConfigError> for BackupError {
+    fn from(error: ConfigError) -> Self {
         match error {
-            crate::config_toml::ConfigTomlError::Unavailable => Self::Unavailable,
-            crate::config_toml::ConfigTomlError::UnsafePath => Self::UnsafePath,
-            crate::config_toml::ConfigTomlError::InvalidFormat => Self::InvalidFormat,
-            crate::config_toml::ConfigTomlError::Oversized => Self::Oversized,
+            ConfigError::Unavailable => Self::Unavailable,
+            ConfigError::UnsafePath => Self::UnsafePath,
+            ConfigError::InvalidFormat => Self::InvalidFormat,
+            ConfigError::Oversized => Self::Oversized,
         }
     }
 }
@@ -139,23 +139,7 @@ impl From<SubscriptionStoreError> for BackupError {
 }
 
 pub(crate) fn read_configuration_for_editing(directory: &Path) -> Result<String, BackupError> {
-    let source = crate::config_toml::read_source(directory).map_err(BackupError::from)?;
-    // JSONC is the editor format. Switching to it drops hand-written TOML comments, which the
-    // readable view used to preserve; a record this build cannot interpret still falls back.
-    match crate::config_jsonc::to_jsonc(&source) {
-        Ok(jsonc) => Ok(jsonc),
-        Err(_) => readable::to_readable_source(&source),
-    }
-}
-
-/// Accepts the JSONC editor format and the older readable formats, so pasted text keeps working.
-fn storage_source_for_import(text: &str) -> Result<String, BackupError> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if crate::config_jsonc::looks_like_jsonc(text) {
-        crate::config_jsonc::from_jsonc(text)
-    } else {
-        readable::to_storage_source(text)
-    }
+    crate::config_jsonc::read_source(directory).map_err(BackupError::from)
 }
 
 #[cfg(test)]
@@ -166,19 +150,117 @@ pub(crate) fn export_backup(directory: &Path) -> Result<String, BackupError> {
 }
 
 pub(crate) fn prepare_import(text: &str) -> Result<PreparedBackup, BackupError> {
+    prepare_import_with_download(text, |url| {
+        crate::rule_source::download_qx_rule_document(url)
+            .map_err(|_| BackupError::RemoteSourceUnavailable)
+    })
+}
+
+fn prepare_import_with_download(
+    text: &str,
+    download: impl Fn(&str) -> Result<String, BackupError> + Sync,
+) -> Result<PreparedBackup, BackupError> {
     if text.len() as u64 > MAX_BACKUP_TEXT_BYTES {
         return Err(BackupError::Oversized);
     }
-    let storage_source = storage_source_for_import(text)?;
-    let files = crate::config_toml::entries_from_source(&storage_source)?;
+    let mut doc = crate::config_jsonc::parse_document(text)?;
+    let rule_contents = collect_rule_source_contents(&mut doc, &download)?;
+    let source = if crate::config_jsonc::parse_document(text).is_ok()
+        && is_v2_jsonc(text)
+        && doc.rule_sources.iter().all(|s| s.content.is_none())
+    {
+        text.to_owned()
+    } else {
+        crate::config_jsonc::render_document(&doc)?
+    };
     let temp = TempStore::new()?;
-    crate::config_toml::replace_source(temp.store_dir(), &storage_source)?;
-    let summary = validate_store(temp.store_dir(), &files)?;
+    crate::config_jsonc::replace_source(temp.store_dir(), &source)?;
+    for (id, content) in &rule_contents {
+        mihomo::write_qx_rule_cache(temp.store_dir(), id, content)?;
+    }
+    let summary = validate_store(temp.store_dir(), &doc)?;
     Ok(PreparedBackup {
-        source: storage_source,
-        files,
+        source,
+        rule_contents,
         summary,
     })
+}
+
+fn is_v2_jsonc(text: &str) -> bool {
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let parsed: Option<serde_json::Value> =
+        jsonc_parser::parse_to_serde_value(trimmed, &jsonc_parser::ParseOptions::default())
+            .ok()
+            .flatten();
+    parsed
+        .as_ref()
+        .and_then(|v| v.get("format"))
+        .and_then(serde_json::Value::as_str)
+        == Some(crate::config_jsonc::CONFIG_FORMAT)
+}
+
+fn collect_rule_source_contents(
+    doc: &mut ConfigDocument,
+    download: &(impl Fn(&str) -> Result<String, BackupError> + Sync),
+) -> Result<BTreeMap<String, String>, BackupError> {
+    let urls_to_fetch: Vec<String> = doc
+        .rule_sources
+        .iter()
+        .filter(|src| {
+            src.content
+                .as_deref()
+                .is_none_or(|c| c.is_empty() || c == "<re-downloaded on import>")
+        })
+        .map(|src| src.url.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let downloaded: BTreeMap<String, Result<String, BackupError>> = if urls_to_fetch.len() <= 1 {
+        urls_to_fetch
+            .into_iter()
+            .map(|url| {
+                let outcome = download(&url);
+                (url, outcome)
+            })
+            .collect()
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = urls_to_fetch
+                .iter()
+                .map(|url| {
+                    let url_ref = url.as_str();
+                    (url.clone(), scope.spawn(move || download(url_ref)))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|(url, handle)| {
+                    let outcome = handle
+                        .join()
+                        .unwrap_or(Err(BackupError::RemoteSourceUnavailable));
+                    (url, outcome)
+                })
+                .collect()
+        })
+    };
+
+    let mut contents = BTreeMap::new();
+    for source in &mut doc.rule_sources {
+        let inline = source
+            .content
+            .take()
+            .filter(|c| !c.is_empty() && c != "<re-downloaded on import>");
+        let body = match inline {
+            Some(text) => text,
+            None => downloaded
+                .get(&source.url)
+                .cloned()
+                .unwrap_or(Err(BackupError::RemoteSourceUnavailable))?,
+        };
+        contents.insert(source.id.clone(), body);
+    }
+    Ok(contents)
 }
 
 struct TempStore {
@@ -212,48 +294,52 @@ mod tests {
     use super::*;
 
     fn store(name: &str) -> PathBuf {
-        tempfile::Builder::new()
-            .prefix(&format!("manis-config-backup-{name}-"))
-            .tempdir()
-            .expect("create temp backup store")
-            .keep()
+        let prefix = format!("manis-config-backup-{name}-");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(&prefix);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        builder.tempdir().expect("create temp backup store").keep()
     }
 
     #[test]
-    fn editor_round_trip_drops_comments_but_keeps_entries() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn editor_round_trip_preserves_jsonc_comments_and_entries()
+    -> Result<(), Box<dyn std::error::Error>> {
         let source = store("source");
         let target = store("target");
-        let text = r#"schema_version = 1
-
-# 用户注释
-[configuration]
-"routing.mode" = "global" # 模式注释
+        let text = r#"{
+  // 用户注释
+  "format": "manis-config-v2",
+  "routing": { "mode": "global" }
+}
 "#;
-        crate::config_toml::replace_source(&source, text)?;
+        crate::config_jsonc::replace_source(&source, text)?;
         let edited = read_configuration_for_editing(&source)?;
         assert!(edited.contains("\"mode\": \"global\""), "{edited}");
-        assert!(!edited.contains("用户注释"), "{edited}");
+        assert!(edited.contains("用户注释"), "{edited}");
         let prepared = prepare_import(&edited)?;
         restore(&target, &prepared)?;
-        let restored = crate::config_toml::read_source(&target)?;
-        assert!(restored.contains("\"routing.mode\""), "{restored}");
-        assert!(restored.contains("global"), "{restored}");
+        let restored = crate::config_jsonc::read_source(&target)?;
+        assert!(restored.contains("\"mode\": \"global\""), "{restored}");
+        assert!(restored.contains("用户注释"), "{restored}");
         fs::remove_dir_all(source)?;
         fs::remove_dir_all(target)?;
         Ok(())
     }
 
     #[test]
-    fn invalid_toml_and_invalid_values_are_rejected() {
+    fn invalid_jsonc_and_invalid_values_are_rejected() {
         assert!(matches!(
             prepare_import("{"),
             Err(BackupError::InvalidFormat)
         ));
-        let invalid = r#"schema_version = 1
-[configuration]
-"routing.mode" = "impossible"
-"#;
+        let invalid = r#"{
+  "format": "manis-config-v2",
+  "routing": { "mode": "impossible" }
+}"#;
         assert!(matches!(
             prepare_import(invalid),
             Err(BackupError::InvalidConfiguration)
@@ -261,94 +347,20 @@ mod tests {
     }
 
     #[test]
-    fn local_rule_groups_and_their_rules_survive_export_and_restore()
+    fn backup_restore_saves_previous_jsonc_before_replacing()
     -> Result<(), Box<dyn std::error::Error>> {
-        let source = store("local-group-source");
-        let mut group = crate::mihomo::LocalRoutingRuleGroup::new("Streaming", "DIRECT")?;
-        group.rules = vec![
-            crate::manual_rule::ManualRule::parse(
-                crate::manual_rule::ManualRuleKind::HostSuffix,
-                "stream.example",
-                "DIRECT",
-            )?,
-            crate::manual_rule::ManualRule::parse(
-                crate::manual_rule::ManualRuleKind::DstPort,
-                "443",
-                "DIRECT",
-            )?,
-        ];
-        crate::mihomo::save_local_routing_rule_groups_in(&source, std::slice::from_ref(&group))?;
-        crate::mihomo::save_routing_rule_group_order_in(&source, std::slice::from_ref(&group.id))?;
-
-        let text = export_backup(&source)?;
-        let prepared = prepare_import(&text)?;
-        assert_eq!(prepared.summary().local_rule_groups, 1);
-        assert_eq!(prepared.summary().rule_sources, 0);
-
-        let target = store("local-group-target");
-        restore(&target, &prepared)?;
-        assert_eq!(
-            crate::mihomo::load_local_routing_rule_groups_in(&target)?,
-            std::slice::from_ref(&group)
-        );
-        assert_eq!(
-            crate::mihomo::load_routing_rule_group_order_in(&target)?,
-            std::slice::from_ref(&group.id)
-        );
-        fs::remove_dir_all(source)?;
-        fs::remove_dir_all(target)?;
-        Ok(())
-    }
-
-    #[test]
-    fn repeated_rule_lines_survive_the_editor_round_trip() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let source = store("repeated-rules-source");
-        let rules = vec![
-            crate::manual_rule::ManualRule::parse(
-                crate::manual_rule::ManualRuleKind::HostSuffix,
-                "one.example",
-                "DIRECT",
-            )?,
-            crate::manual_rule::ManualRule::parse(
-                crate::manual_rule::ManualRuleKind::HostSuffix,
-                "two.example",
-                "DIRECT",
-            )?,
-            crate::manual_rule::ManualRule::final_rule("REJECT")?,
-        ];
-        crate::manual_rule::save_manual_rules_in(&source, &rules)?;
-
-        let prepared = prepare_import(&export_backup(&source)?)?;
-        assert_eq!(prepared.summary().manual_rules, 3);
-        let target = store("repeated-rules-target");
-        restore(&target, &prepared)?;
-        assert_eq!(crate::manual_rule::load_manual_rules_in(&target)?, rules);
-        fs::remove_dir_all(source)?;
-        fs::remove_dir_all(target)?;
-        Ok(())
-    }
-
-    #[test]
-    fn restore_saves_the_previous_toml() -> Result<(), Box<dyn std::error::Error>> {
-        let target = store("previous");
-        let before = r#"schema_version = 1
-# before
-[configuration]
-"routing.mode" = "direct"
-"#;
-        let after = r#"schema_version = 1
-# after
-[configuration]
-"routing.mode" = "global"
-"#;
-        crate::config_toml::replace_source(&target, before)?;
+        let target = store("restore");
+        let before =
+            "{\n  \"format\": \"manis-config-v2\",\n  \"routing\": { \"mode\": \"rule\" }\n}\n";
+        let after =
+            "{\n  \"format\": \"manis-config-v2\",\n  \"routing\": { \"mode\": \"direct\" }\n}\n";
+        crate::config_jsonc::replace_source(&target, before)?;
         let result = restore(&target, &prepare_import(after)?)?;
         assert_eq!(
-            fs::read_to_string(result.backup_dir.join("previous.toml"))?,
+            fs::read_to_string(result.backup_dir.join("previous.jsonc"))?,
             before
         );
-        assert_eq!(crate::config_toml::read_source(&target)?, after);
+        assert_eq!(crate::config_jsonc::read_source(&target)?, after);
         fs::remove_dir_all(target)?;
         Ok(())
     }

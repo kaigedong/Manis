@@ -6,8 +6,8 @@ use super::{BACKUP_DIRECTORY_NAME, BackupError};
 pub(super) fn backup_current_store(directory: &Path, backup_dir: &Path) -> Result<(), BackupError> {
     require_clean_absolute_path(directory)?;
     require_clean_absolute_path(backup_dir)?;
-    let source = crate::config_toml::read_source(directory)?;
-    manis_profile::write_private_atomic(backup_dir, "previous.toml", source.as_bytes())
+    let source = crate::config_jsonc::read_source(directory)?;
+    manis_profile::write_private_atomic(backup_dir, "previous.jsonc", source.as_bytes())
         .map(|_| ())
         .map_err(|_| BackupError::Unavailable)
 }

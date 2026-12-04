@@ -1,6 +1,6 @@
 //! Login-item integration for the three supported desktop platforms.
 //!
-//! Manis keeps the user's choice in `config.toml`. The platform artifact is
+//! Manis keeps the user's choice in `config.jsonc`. The platform artifact is
 //! derived from that choice on every launch, so moving the executable or
 //! repairing a missing login item does not require a second preference file.
 
@@ -9,7 +9,6 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const PREFERENCE_FILE: &str = "startup.launch_at_login";
 const DEFAULT_LAUNCH_AT_LOGIN: bool = true;
 
 #[cfg(target_os = "linux")]
@@ -77,18 +76,19 @@ pub(crate) fn load_preference(directory: Option<&Path>) -> bool {
 fn load_preference_in(directory: &Path) -> bool {
     crate::auto_connect::load_bool_preference_in(
         directory,
-        PREFERENCE_FILE,
         DEFAULT_LAUNCH_AT_LOGIN,
-        "autostart.preference.invalid",
         "autostart.preference.read_failed",
+        |doc| doc.startup.launch_at_login,
     )
 }
 
 pub(crate) fn save_preference_in(
     directory: &Path,
     enabled: bool,
-) -> Result<PathBuf, crate::config_toml::ConfigTomlError> {
-    crate::auto_connect::save_bool_preference_in(directory, PREFERENCE_FILE, enabled)
+) -> Result<PathBuf, crate::config_jsonc::ConfigError> {
+    crate::auto_connect::save_bool_preference_in(directory, |doc| {
+        doc.startup.launch_at_login = Some(enabled);
+    })
 }
 
 /// Applies the current choice to the platform login configuration.

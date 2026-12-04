@@ -4,9 +4,6 @@ use crate::diagnostics::{LogLevel, record_event};
 
 pub(crate) mod copy;
 
-const LANGUAGE_PREFERENCE_FILE: &str = "language.preference";
-const MAX_LANGUAGE_PREFERENCE_BYTES: u64 = 32;
-
 /// Stable product vocabulary shared by navigation, page headings, and actions.
 ///
 /// Protocol names and user-provided values intentionally stay outside this
@@ -328,32 +325,33 @@ fn is_neutral_locale(locale: &str) -> bool {
 pub(crate) fn load_language_preference_in(
     directory: &Path,
 ) -> Result<LanguagePreference, LanguagePreferenceError> {
-    let Some(value) = crate::config_toml::read_entry(
-        directory,
-        LANGUAGE_PREFERENCE_FILE,
-        MAX_LANGUAGE_PREFERENCE_BYTES,
-    )
-    .map_err(|error| match error {
-        crate::config_toml::ConfigTomlError::UnsafePath
-        | crate::config_toml::ConfigTomlError::Oversized => LanguagePreferenceError::UnsafeFile,
-        crate::config_toml::ConfigTomlError::Unavailable
-        | crate::config_toml::ConfigTomlError::InvalidFormat => {
+    let doc = crate::config_jsonc::load(directory).map_err(|error| match error {
+        crate::config_jsonc::ConfigError::UnsafePath
+        | crate::config_jsonc::ConfigError::Oversized => LanguagePreferenceError::UnsafeFile,
+        crate::config_jsonc::ConfigError::Unavailable
+        | crate::config_jsonc::ConfigError::InvalidFormat => {
             LanguagePreferenceError::unavailable("read language preference", error)
         }
-    })?
-    else {
+    })?;
+    let Some(value) = doc.language.as_deref() else {
         return Ok(LanguagePreference::FollowSystem);
     };
-    LanguagePreference::parse(value.trim_end_matches(['\r', '\n']))
-        .ok_or(LanguagePreferenceError::InvalidValue)
+    LanguagePreference::parse(value.trim()).ok_or(LanguagePreferenceError::InvalidValue)
 }
 
 pub(crate) fn save_language_preference_in(
     directory: &Path,
     preference: LanguagePreference,
 ) -> Result<PathBuf, LanguagePreferenceError> {
-    let contents = format!("{}\n", preference.persistence_key());
-    crate::config_toml::write_entry(directory, LANGUAGE_PREFERENCE_FILE, &contents)
+    crate::config_jsonc::update(
+        directory,
+        |error| LanguagePreferenceError::unavailable("save language preference", error),
+        |doc| {
+            doc.language = Some(preference.persistence_key().to_owned());
+            Ok(())
+        },
+    )?;
+    crate::config_jsonc::config_path(directory)
         .map_err(|error| LanguagePreferenceError::unavailable("save language preference", error))
 }
 

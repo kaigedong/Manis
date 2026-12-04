@@ -1,51 +1,41 @@
-#[cfg(not(windows))]
-use super::{
-    CUSTOM_PROXY_DNS_FILE, CUSTOM_PROXY_DNS_VERSION, MAX_CUSTOM_PROXY_DNS_FILE_BYTES,
-    MAX_SUBSCRIPTION_PROXY_DNS_SERVERS, ROUTING_MODE_FILE, WORKSPACE_STATE_FILE, decode_hex,
-    encode_hex, require_clean_absolute_store, valid_workspace_group_id, write_config_entry_bytes,
-};
-use super::{Path, ProfileMode, ProxyDnsServer, RoutingMode, SubscriptionStoreError};
+use crate::config_jsonc::ProxyDnsRecord;
 
-#[cfg(not(windows))]
+use super::{
+    MAX_SUBSCRIPTION_PROXY_DNS_SERVERS, Path, ProfileMode, ProxyDnsServer, RoutingMode,
+    SubscriptionStoreError, require_clean_absolute_store, valid_workspace_group_id,
+};
+
 pub(crate) fn save_collapsed_groups_in<'a>(
     directory: &Path,
     group_ids: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), SubscriptionStoreError> {
-    let mut ids: Vec<_> = group_ids
+    require_clean_absolute_store(directory)?;
+    let mut ids: Vec<String> = group_ids
         .into_iter()
         .filter(|id| valid_workspace_group_id(id))
+        .map(str::to_owned)
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    let contents = ids.join("\n");
-    write_config_entry_bytes(directory, WORKSPACE_STATE_FILE, contents.as_bytes())
-        .map(|_path| ())
-        .map_err(|_error| SubscriptionStoreError::StoreUnavailable)
+    crate::config_jsonc::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            doc.workspace.collapsed_groups = ids;
+            Ok(())
+        },
+    )
 }
 
-#[cfg(windows)]
-pub(crate) fn save_collapsed_groups_in<'a>(
-    _directory: &Path,
-    _group_ids: impl IntoIterator<Item = &'a str>,
-) -> Result<(), SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(not(windows))]
 pub(crate) fn load_collapsed_groups_in(
     directory: &Path,
 ) -> Result<Vec<String>, SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
-    let contents = crate::config_toml::read_entry(
-        directory,
-        WORKSPACE_STATE_FILE,
-        super::MAX_SUBSCRIPTION_FILE_BYTES,
-    )
-    .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?
-    .unwrap_or_default();
-    contents
-        .lines()
-        .map(str::to_owned)
+    let doc = crate::config_jsonc::load(directory)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    doc.workspace
+        .collapsed_groups
+        .into_iter()
         .map(|id| {
             valid_workspace_group_id(&id)
                 .then_some(id)
@@ -54,56 +44,32 @@ pub(crate) fn load_collapsed_groups_in(
         .collect()
 }
 
-#[cfg(windows)]
-#[allow(clippy::unnecessary_wraps)]
-pub(crate) fn load_collapsed_groups_in(
-    _directory: &Path,
-) -> Result<Vec<String>, SubscriptionStoreError> {
-    Ok(Vec::new())
-}
-
-#[cfg(not(windows))]
 pub(crate) fn save_routing_mode_in(
     directory: &Path,
     mode: RoutingMode,
 ) -> Result<(), SubscriptionStoreError> {
-    write_config_entry_bytes(directory, ROUTING_MODE_FILE, mode.wire_value().as_bytes())
-        .map(|_path| ())
-        .map_err(|_error| SubscriptionStoreError::StoreUnavailable)
+    require_clean_absolute_store(directory)?;
+    crate::config_jsonc::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            doc.routing.mode = Some(mode.wire_value().to_owned());
+            Ok(())
+        },
+    )
 }
 
-#[cfg(windows)]
-pub(crate) fn save_routing_mode_in(
-    _directory: &Path,
-    _mode: RoutingMode,
-) -> Result<(), SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(not(windows))]
 pub(crate) fn load_routing_mode_in(
     directory: &Path,
 ) -> Result<RoutingMode, SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
-    let Some(contents) = crate::config_toml::read_entry(
-        directory,
-        ROUTING_MODE_FILE,
-        super::MAX_SUBSCRIPTION_FILE_BYTES,
-    )
-    .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?
-    else {
+    let doc = crate::config_jsonc::load(directory)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    let Some(mode) = doc.routing.mode.as_deref() else {
         return Ok(RoutingMode::Rule);
     };
-    RoutingMode::parse_wire_value(contents.trim())
+    RoutingMode::parse_wire_value(mode.trim())
         .ok_or(SubscriptionStoreError::StoredSourceUnavailable)
-}
-
-#[cfg(windows)]
-#[allow(clippy::unnecessary_wraps)]
-pub(crate) fn load_routing_mode_in(
-    _directory: &Path,
-) -> Result<RoutingMode, SubscriptionStoreError> {
-    Ok(RoutingMode::Rule)
 }
 
 pub(crate) fn profile_mode(mode: RoutingMode) -> ProfileMode {
@@ -120,7 +86,6 @@ pub(crate) struct StoredProxyDnsEntry {
     pub(crate) enabled: bool,
 }
 
-#[cfg(not(windows))]
 pub(crate) fn save_custom_proxy_dns_entries_in(
     directory: &Path,
     entries: &[StoredProxyDnsEntry],
@@ -129,93 +94,50 @@ pub(crate) fn save_custom_proxy_dns_entries_in(
     if entries.len() > MAX_SUBSCRIPTION_PROXY_DNS_SERVERS {
         return Err(SubscriptionStoreError::InvalidSource);
     }
-    let mut deduplicated: Vec<&StoredProxyDnsEntry> = Vec::with_capacity(entries.len());
+    let mut deduplicated: Vec<ProxyDnsRecord> = Vec::with_capacity(entries.len());
     for entry in entries {
+        let server = entry.server.as_str().to_owned();
         if !deduplicated
             .iter()
-            .any(|existing| existing.server == entry.server)
+            .any(|existing| existing.server == server)
         {
-            deduplicated.push(entry);
+            deduplicated.push(ProxyDnsRecord {
+                server,
+                enabled: entry.enabled,
+            });
         }
     }
-    if deduplicated.is_empty() {
-        return crate::config_toml::remove_entry(directory, CUSTOM_PROXY_DNS_FILE)
-            .map_err(|_error| SubscriptionStoreError::StoreUnavailable);
-    }
-    let mut lines = Vec::with_capacity(deduplicated.len() + 1);
-    lines.push(CUSTOM_PROXY_DNS_VERSION.to_owned());
-    for entry in deduplicated {
-        let key = if entry.enabled {
-            "proxy-dns"
-        } else {
-            "proxy-dns-disabled"
-        };
-        lines.push(format!("{key}\t{}", encode_hex(entry.server.as_str())));
-    }
-    let contents = format!("{}\n", lines.join("\n"));
-    write_config_entry_bytes(directory, CUSTOM_PROXY_DNS_FILE, contents.as_bytes())
-        .map(|_path| ())
-        .map_err(|_error| SubscriptionStoreError::StoreUnavailable)
+    crate::config_jsonc::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            doc.proxy_dns = deduplicated;
+            Ok(())
+        },
+    )
 }
 
-#[cfg(windows)]
-pub(crate) fn save_custom_proxy_dns_entries_in(
-    _directory: &Path,
-    _entries: &[StoredProxyDnsEntry],
-) -> Result<(), SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(not(windows))]
 pub(crate) fn load_custom_proxy_dns_entries_in(
     directory: &Path,
 ) -> Result<Vec<StoredProxyDnsEntry>, SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
-    let Some(contents) = crate::config_toml::read_entry(
-        directory,
-        CUSTOM_PROXY_DNS_FILE,
-        MAX_CUSTOM_PROXY_DNS_FILE_BYTES,
-    )
-    .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?
-    else {
-        return Ok(Vec::new());
-    };
-    let mut lines = contents.lines().filter(|line| !line.trim().is_empty());
-    let Some(version) = lines.next() else {
-        return Ok(Vec::new());
-    };
-    if version != CUSTOM_PROXY_DNS_VERSION {
-        return Err(SubscriptionStoreError::StoredSourceUnavailable);
-    }
+    let doc = crate::config_jsonc::load(directory)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
     let mut entries: Vec<StoredProxyDnsEntry> = Vec::new();
-    for line in lines {
-        let Some((key, encoded)) = line.split_once('\t') else {
-            return Err(SubscriptionStoreError::StoredSourceUnavailable);
-        };
-        let enabled = match key {
-            "proxy-dns" => true,
-            "proxy-dns-disabled" => false,
-            _ => return Err(SubscriptionStoreError::StoredSourceUnavailable),
-        };
-        let decoded = decode_hex(encoded)?;
-        let server = ProxyDnsServer::parse_https(&decoded)
-            .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?;
-        if entries.len() >= MAX_SUBSCRIPTION_PROXY_DNS_SERVERS {
-            return Err(SubscriptionStoreError::StoredSourceUnavailable);
-        }
+    for record in doc.proxy_dns {
+        let server = ProxyDnsServer::parse_any(&record.server)
+            .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
         if !entries.iter().any(|existing| existing.server == server) {
-            entries.push(StoredProxyDnsEntry { server, enabled });
+            if entries.len() >= MAX_SUBSCRIPTION_PROXY_DNS_SERVERS {
+                return Err(SubscriptionStoreError::StoredSourceUnavailable);
+            }
+            entries.push(StoredProxyDnsEntry {
+                server,
+                enabled: record.enabled,
+            });
         }
     }
     Ok(entries)
-}
-
-#[cfg(windows)]
-#[allow(clippy::unnecessary_wraps)]
-pub(crate) fn load_custom_proxy_dns_entries_in(
-    _directory: &Path,
-) -> Result<Vec<StoredProxyDnsEntry>, SubscriptionStoreError> {
-    Ok(Vec::new())
 }
 
 #[cfg(test)]
@@ -223,7 +145,7 @@ pub(crate) fn save_custom_proxy_dns_servers_in(
     directory: &Path,
     servers: &[ProxyDnsServer],
 ) -> Result<(), SubscriptionStoreError> {
-    let entries: Vec<_> = servers
+    let entries: Vec<StoredProxyDnsEntry> = servers
         .iter()
         .cloned()
         .map(|server| StoredProxyDnsEntry {

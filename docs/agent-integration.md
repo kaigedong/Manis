@@ -3,7 +3,7 @@
 Manis ships a built-in headless CLI and a stdio Model Context Protocol (MCP) server inside the same `manis` / `manis-ui` binary.
 
 - With **no arguments**, `manis` launches the GPUI desktop application and starts a same-user (`0o600`) local Unix domain socket at `<data_dir>/control.sock`.
-- With a **subcommand**, `manis` talks directly to the running desktop app over `control.sock` (reflecting changes in the GUI immediately) and falls back cleanly to the local `config.toml` store when the desktop app is offline.
+- With a **subcommand**, `manis` talks directly to the running desktop app over `control.sock` (reflecting changes in the GUI immediately) and falls back cleanly to the local `config.jsonc` store when the desktop app is offline.
 - **Secret redaction by default**: all CLI summaries, Control API responses, and MCP tools omit raw subscription URLs/tokens, node passwords/UUIDs, and Mihomo controller secrets.
 
 ## CLI Quick Reference
@@ -38,7 +38,7 @@ manis rules --json
 # Route trace expanding manual, local, and cached remote rule sources + live DNS & logs
 manis explain clientservices.googleapis.com --process Chrome --port 443 --json
 
-# Switch a manual policy group (persisted to config.toml + applied live)
+# Switch a manual policy group (persisted to config.jsonc + applied live)
 manis select "🤖 AI Platforms" "233boy-tcp-66.98.118.202" --json
 
 # Switch routing mode (rule | global | direct)

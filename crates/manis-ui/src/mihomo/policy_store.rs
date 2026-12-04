@@ -11,21 +11,11 @@ pub(crate) use node_selection::{
     save_node_selection_preferences_in,
 };
 
-#[cfg(not(windows))]
 use super::{
-    BTreeMap, LEGACY_MANAGED_POLICY_SUFFIX, MANAGED_POLICY_SUFFIX, MAX_MANAGED_POLICIES,
-    private_store_entries, read_private_source_allow_empty, remove_private_source,
-    require_clean_absolute_store,
-};
-use super::{
-    BTreeSet, HashMap, LEGACY_MANAGED_POLICY_PREFIX, LEGACY_MANIS_MANAGED_POLICY_VERSION,
-    LEGACY_RELAY_MANAGED_POLICY_VERSION, LoadError, MANAGED_POLICY_PREFIX, MANAGED_POLICY_VERSION,
-    MANIS_GLOBAL_GROUP_NAME, MAX_SUBSCRIPTION_FILE_BYTES, Name, NodeIdentity, Path,
+    BTreeMap, BTreeSet, HashMap, LEGACY_MANAGED_POLICY_PREFIX, LoadError, MANAGED_POLICY_PREFIX,
+    MANIS_GLOBAL_GROUP_NAME, MAX_MANAGED_POLICIES, Name, NodeIdentity, Path,
     PolicyCandidateMatcher, PolicyRef, StoredSingleNode, SubscriptionStoreError, UserPolicyGroup,
-    UserPolicyGroupKind, VlessProxy, decode_hex, encode_hex, next_stored_source_id,
+    UserPolicyGroupKind, VlessProxy, next_stored_source_id, require_clean_absolute_store,
     valid_stored_id,
 };
 use manis_core::{ManagedPolicyGroup, ManagedPolicyIcon, ManagedPolicyStrategy};
-
-#[cfg(not(windows))]
-use super::workspace::write_config_entry_bytes;

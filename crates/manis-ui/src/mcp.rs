@@ -318,12 +318,12 @@ fn tool_definitions() -> Value {
         ),
         tool_def::<SelectPolicyParams>(
             "manis_select_policy",
-            "Switch a manual-selection policy group to a validated candidate node or sub-group. Persists to config.toml and applies immediately if Manis is running.",
+            "Switch a manual-selection policy group to a validated candidate node or sub-group. Persists to config.jsonc and applies immediately if Manis is running.",
             false,
         ),
         tool_def::<SetRoutingModeParams>(
             "manis_set_routing_mode",
-            "Switch Manis routing mode between 'rule', 'global', and 'direct'. Persists to config.toml and applies live when running.",
+            "Switch Manis routing mode between 'rule', 'global', and 'direct'. Persists to config.jsonc and applies live when running.",
             false,
         ),
         tool_def::<EmptyToolParams>(

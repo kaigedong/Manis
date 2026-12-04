@@ -7,12 +7,12 @@ Concise architectural rules, invariants, and verification commands for AI coding
 | Crate / Path | Responsibility |
 |---|---|
 | `crates/manis-core` | Pure domain model (`PolicyCatalog`, `PolicyGroup`, `PolicyNode`, `RoutingMode`, `ProxyMode`, `PolicyWorkspaceState`). No UI or I/O. |
-| `crates/manis-profile` | Pure Mihomo YAML compiler, VLESS/subscription parsers, rule normalization, and private-file helpers (`write_private_atomic` for **loose runtime/cache files**, NOT `config.toml`). |
+| `crates/manis-profile` | Pure Mihomo YAML compiler, VLESS/subscription parsers, rule normalization, and private-file helpers (`write_private_atomic` for **loose runtime/cache files**, NOT `config.jsonc`). |
 | `crates/manis-mihomo` | Read/write HTTP & Unix-socket Mihomo controller client (`/version`, `/proxies`, `/configs`, `/connections`, delay probes). |
 | `crates/manis-engine` | Managed Mihomo process lifecycle, readiness polling, and safe shutdown. |
 | `crates/manis-linux-helper` | Privileged Linux TUN/DNS helper binary (strict authorization boundaries). |
 | `crates/manis-android` | Android JNI / UniFFI bridge for the Kotlin app under `android/`. |
-| `crates/manis-ui` | GPUI desktop app (`ManisApp`), settings/topology views, `config_toml` / `config_jsonc` persistence, `core_update` / `app_update`, local Control API (`control_api`), Agent CLI (`cli`), and built-in stdio MCP server (`mcp`). |
+| `crates/manis-ui` | GPUI desktop app (`ManisApp`), settings/topology views, `config_jsonc` persistence, `core_update` / `app_update`, local Control API (`control_api`), Agent CLI (`cli`), and built-in stdio MCP server (`mcp`). |
 
 Reference docs:
 - Product contract: `docs/PRODUCT.md`
@@ -23,9 +23,9 @@ Reference docs:
 ## 2. Hard Invariants (Do Not Violate)
 
 1. **`unsafe_code = "forbid"`** workspace-wide, and **`clippy::pedantic` with `-D warnings`** in CI. Always run `cargo clippy --workspace --all-targets -- -D warnings`.
-2. **Persistence rule — `config.toml` vs loose files**:
-   - Every entry listed in `crates/manis-ui/src/config_toml.rs::is_config_entry_name` MUST be written through `crate::config_toml::write_entry` (or the explicitly named `write_config_entry_bytes` helper) and read via `crate::config_toml::read_entry`.
-   - NEVER call `manis_profile::write_private_atomic` for a `config.toml` entry (that writes an orphaned loose file on disk that `config_toml::read_entry` ignores once `config.toml` exists). Reserve `manis_profile::write_private_atomic` strictly for runtime/cache/generated YAML files (`mihomo/`, `cache/`, backups).
+2. **Persistence rule — `config.jsonc` vs loose files**:
+   - All user configuration and workspace state (subscriptions, single nodes, policy groups, rule sources, manual rules, local routing groups, node selections, DNS, Tailscale, routing mode, language, startup/UI preferences) MUST be read and written through `crate::config_jsonc` (`config.jsonc`, `manis-config-v2`).
+   - NEVER call `manis_profile::write_private_atomic` directly for configuration entries. Reserve `manis_profile::write_private_atomic` strictly for runtime/cache/generated YAML files (`mihomo/`, `qx-rule-cache/`, `cache/`, backups).
 3. **Authoritative policy selection**:
    - `PolicyGroup.target` on `self.catalog` is the authoritative runtime/synced target for UI rendering (`selected_node_for_policy`). Always keep `self.workspace` in sync via `PolicyWorkspaceState::set_selection_for`, and re-apply `self.managed_policies.node_selections` during refreshed snapshots (`apply_refreshed_policy_snapshot`).
 4. **Security & redaction**:

@@ -38,7 +38,7 @@ fn imported_subscription_round_trips_privately_and_replaces_atomically()
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&store)?.permissions().mode() & 0o077, 0);
         assert_eq!(
-            fs::metadata(store.join("config.toml"))?
+            fs::metadata(store.join("config.jsonc"))?
                 .permissions()
                 .mode()
                 & 0o077,
@@ -56,11 +56,15 @@ fn imported_subscription_load_rejects_symlinks_and_redacts_corruption()
     let root = test_temp_dir("manis-import-corrupt");
     let store = root.join("subscriptions");
     fs::create_dir(&store)?;
-    let secret_path = store.join("subscription.url");
+    #[cfg(unix)]
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
+    let secret_path = store.join("config.jsonc");
     fs::write(
         &secret_path,
-        "https://example.invalid/?token=private-fixture\nsecond-line",
+        r#"{ "format": "manis-config-v2", "subscriptions": [{ "url": "https://example.invalid/?token=private-fixture\nsecond-line" }] }"#,
     )?;
+    #[cfg(unix)]
+    fs::set_permissions(&secret_path, fs::Permissions::from_mode(0o600))?;
 
     let error = super::load_imported_subscription_in(&store)
         .expect_err("multi-line stored input must fail closed");
@@ -70,8 +74,8 @@ fn imported_subscription_load_rejects_symlinks_and_redacts_corruption()
     #[cfg(unix)]
     {
         fs::remove_file(&secret_path)?;
-        let outside = root.join("outside.url");
-        fs::write(&outside, "https://example.invalid/subscription")?;
+        let outside = root.join("outside.jsonc");
+        fs::write(&outside, r#"{ "format": "manis-config-v2" }"#)?;
         std::os::unix::fs::symlink(&outside, &secret_path)?;
         assert!(super::load_imported_subscription_in(&store).is_err());
     }

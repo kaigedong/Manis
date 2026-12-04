@@ -7,11 +7,9 @@ use manis_profile::{
     normalize_tailscale_exit_node, normalize_tailscale_hostname,
 };
 
-use super::{SubscriptionStoreError, decode_hex, encode_hex};
+use crate::config_jsonc::TailscaleRecord;
 
-const TAILSCALE_CONFIG_FILE: &str = "tailscale.state";
-const TAILSCALE_CONFIG_VERSION: &str = "manis-tailscale-v1";
-const MAX_TAILSCALE_CONFIG_FILE_BYTES: u64 = 32 * 1024;
+use super::SubscriptionStoreError;
 
 #[derive(Clone, Default, Eq, PartialEq)]
 pub(crate) struct StoredTailscaleConfig {
@@ -108,116 +106,56 @@ pub(crate) fn save_tailscale_config_in(
         .clone()
         .normalized()
         .map_err(|_| SubscriptionStoreError::InvalidSource)?;
-    if normalized.is_empty_default() {
-        return crate::config_toml::remove_entry(directory, TAILSCALE_CONFIG_FILE)
-            .map_err(|_| SubscriptionStoreError::StoreUnavailable);
-    }
-    let mut lines = vec![
-        TAILSCALE_CONFIG_VERSION.to_owned(),
-        format!(
-            "enabled\t{}",
-            if normalized.enabled { "true" } else { "false" }
-        ),
-    ];
-    if let Some(hostname) = normalized.hostname.as_deref() {
-        lines.push(format!("hostname\t{}", encode_hex(hostname)));
-    }
-    if let Some(control_url) = normalized.control_url.as_deref() {
-        lines.push(format!("control-url\t{}", encode_hex(control_url)));
-    }
-    if let Some(auth_key) = normalized.auth_key.as_ref() {
-        auth_key.expose_to(|secret| {
-            lines.push(format!("auth-key\t{}", encode_hex(secret)));
-        });
-    }
-    if let Some(exit_node) = normalized.exit_node.as_deref() {
-        lines.push(format!("exit-node\t{}", encode_hex(exit_node)));
-    }
-    for cidr in &normalized.subnet_cidrs {
-        lines.push(format!("subnet\t{cidr}"));
-    }
-    let contents = format!("{}\n", lines.join("\n"));
-    crate::config_toml::write_entry(directory, TAILSCALE_CONFIG_FILE, &contents)
-        .map(|_| ())
-        .map_err(|_| SubscriptionStoreError::StoreUnavailable)
+    let record = if normalized.is_empty_default() {
+        None
+    } else {
+        Some(TailscaleRecord {
+            enabled: normalized.enabled,
+            auth_key: normalized
+                .auth_key
+                .as_ref()
+                .map(|secret| secret.expose_to(str::to_owned)),
+            hostname: normalized.hostname,
+            control_url: normalized.control_url,
+            exit_node: normalized.exit_node,
+            subnets: normalized.subnet_cidrs,
+        })
+    };
+    crate::config_jsonc::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            doc.tailscale = record;
+            Ok(())
+        },
+    )
 }
 
 pub(crate) fn load_tailscale_config_in(
     directory: &Path,
 ) -> Result<StoredTailscaleConfig, SubscriptionStoreError> {
-    let Some(contents) = crate::config_toml::read_entry(
-        directory,
-        TAILSCALE_CONFIG_FILE,
-        MAX_TAILSCALE_CONFIG_FILE_BYTES,
-    )
-    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?
-    else {
+    let doc = crate::config_jsonc::load(directory)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    let Some(record) = doc.tailscale else {
         return Ok(StoredTailscaleConfig::default());
     };
-    parse_tailscale_config(&contents)
-}
-
-fn parse_tailscale_config(contents: &str) -> Result<StoredTailscaleConfig, SubscriptionStoreError> {
-    let mut lines = contents.lines();
-    if lines.next() != Some(TAILSCALE_CONFIG_VERSION) {
-        return Err(SubscriptionStoreError::StoredSourceUnavailable);
+    let auth_key = record
+        .auth_key
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(SecretAuthKey::parse)
+        .transpose()
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    StoredTailscaleConfig {
+        enabled: record.enabled,
+        auth_key,
+        hostname: record.hostname,
+        control_url: record.control_url,
+        subnet_cidrs: record.subnets,
+        exit_node: record.exit_node,
     }
-    let mut config = StoredTailscaleConfig::default();
-    for line in lines {
-        let Some((key, value)) = line.split_once('\t') else {
-            return Err(SubscriptionStoreError::StoredSourceUnavailable);
-        };
-        match key {
-            "enabled" => {
-                config.enabled = match value {
-                    "true" | "1" => true,
-                    "false" | "0" => false,
-                    _ => return Err(SubscriptionStoreError::StoredSourceUnavailable),
-                };
-            }
-            "hostname" => {
-                let decoded = decode_hex(value)?;
-                config.hostname = Some(
-                    normalize_tailscale_hostname(Some(&decoded))
-                        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?,
-                );
-            }
-            "control-url" => {
-                let decoded = decode_hex(value)?;
-                config.control_url = normalize_tailscale_control_url(Some(&decoded))
-                    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-            }
-            "auth-key" => {
-                let decoded = decode_hex(value)?;
-                config.auth_key = Some(
-                    SecretAuthKey::parse(&decoded)
-                        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?,
-                );
-            }
-            "exit-node" => {
-                let decoded = decode_hex(value)?;
-                config.exit_node = normalize_tailscale_exit_node(Some(&decoded))
-                    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-            }
-            "subnet" => {
-                let normalized = normalize_ip_cidr(value)
-                    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-                if config.subnet_cidrs.len() >= MAX_TAILSCALE_SUBNETS {
-                    return Err(SubscriptionStoreError::StoredSourceUnavailable);
-                }
-                if normalized != TAILSCALE_IPV4_CIDR
-                    && normalized != TAILSCALE_IPV6_CIDR
-                    && !config.subnet_cidrs.contains(&normalized)
-                {
-                    config.subnet_cidrs.push(normalized);
-                }
-            }
-            _ => return Err(SubscriptionStoreError::StoredSourceUnavailable),
-        }
-    }
-    config
-        .normalized()
-        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)
+    .normalized()
+    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)
 }
 
 #[cfg(test)]
@@ -240,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn tailscale_config_roundtrips_through_config_toml_and_redacts_debug() {
+    fn tailscale_config_roundtrips_through_config_jsonc_and_redacts_debug() {
         let dir = test_dir("manis-tailscale-store");
         assert_eq!(
             load_tailscale_config_in(&dir).expect("default"),

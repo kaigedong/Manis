@@ -1,49 +1,44 @@
-#[cfg(not(windows))]
-use super::subscription_sources::decode_subscription_source;
-#[cfg(test)]
-use super::write_config_entry_bytes;
-use super::{
-    IMPORTED_SUBSCRIPTION_FILE, MAX_SUBSCRIPTION_FILE_BYTES, Path, SecretUrl,
-    SubscriptionStoreError, require_clean_absolute_store,
-};
+use super::{Path, SecretUrl, SubscriptionStoreError, require_clean_absolute_store};
 
 #[cfg(test)]
 pub(crate) fn save_imported_subscription_in(
     directory: &Path,
     input: &str,
 ) -> Result<SecretUrl, SubscriptionStoreError> {
-    let subscription =
+    require_clean_absolute_store(directory)?;
+    let source =
         SecretUrl::parse_subscription(input).map_err(|_| SubscriptionStoreError::InvalidSource)?;
-    write_config_entry_bytes(directory, IMPORTED_SUBSCRIPTION_FILE, input.as_bytes())
-        .map_err(|_| SubscriptionStoreError::StoreUnavailable)?;
-    Ok(subscription)
+    let id = "source-1".to_owned();
+    let name = source
+        .subscription_name()
+        .unwrap_or_else(|| "Subscription".to_owned());
+    crate::config_jsonc::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            doc.subscriptions = vec![crate::config_jsonc::SubscriptionRecord {
+                id,
+                name,
+                url: input.trim().to_owned(),
+                enabled: true,
+                refresh: Some(super::RemoteSourceRefreshInterval::Manual.key().to_owned()),
+                last_success: None,
+                proxy_dns: Vec::new(),
+            }];
+            Ok(())
+        },
+    )?;
+    Ok(source)
 }
 
 pub(crate) fn load_imported_subscription_in(
     directory: &Path,
 ) -> Result<Option<SecretUrl>, SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
-    let Some(contents) = crate::config_toml::read_entry(
-        directory,
-        IMPORTED_SUBSCRIPTION_FILE,
-        MAX_SUBSCRIPTION_FILE_BYTES,
-    )
-    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?
-    else {
-        return Ok(None);
-    };
-    decode_imported_subscription(&contents).map(Some)
-}
-
-#[cfg(not(windows))]
-fn decode_imported_subscription(contents: &str) -> Result<SecretUrl, SubscriptionStoreError> {
-    decode_subscription_source(contents, "subscription:legacy").map(|decoded| decoded.stored.source)
-}
-
-#[cfg(windows)]
-fn decode_imported_subscription(contents: &str) -> Result<SecretUrl, SubscriptionStoreError> {
-    SecretUrl::parse_subscription(contents)
-        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)
+    Ok(super::load_subscription_sources_in(directory)?
+        .into_iter()
+        .next()
+        .map(|stored| stored.source))
 }
 
 #[cfg(test)]
@@ -51,6 +46,12 @@ pub(crate) fn remove_imported_subscription_in(
     directory: &Path,
 ) -> Result<(), SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
-    crate::config_toml::remove_entry(directory, IMPORTED_SUBSCRIPTION_FILE)
-        .map_err(|_| SubscriptionStoreError::StoreUnavailable)
+    crate::config_jsonc::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            doc.subscriptions.clear();
+            Ok(())
+        },
+    )
 }

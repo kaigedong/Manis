@@ -58,37 +58,20 @@ fn source_store_round_trips_editable_managed_policy_groups()
 
 #[cfg(not(windows))]
 #[test]
-fn legacy_node_group_file_migrates_to_managed_policy_file() -> Result<(), Box<dyn std::error::Error>>
-{
-    use std::os::unix::fs::PermissionsExt;
+fn managed_policy_groups_persist_in_config_jsonc_without_loose_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    use manis_core::ManagedPolicyGroup;
 
-    let root = test_temp_dir("manis-managed-policy-migration");
+    let root = test_temp_dir("manis-managed-policy-jsonc");
     let store = root.join("subscriptions");
-    fs::create_dir_all(&store)?;
-    fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
-    let legacy = store.join("group-deadbeef-1.group");
-    fs::write(
-        &legacy,
-        concat!(
-            "manis-node-group-v1\n",
-            "id\tgroup-deadbeef-1\n",
-            "name\t4c656761637920506f6c696379\n",
-            "icon\tbolt\n",
-            "strategy\tmanual\n",
-            "interval\t600\n",
-            "matcher\tall\n",
-            "filter\t"
-        ),
-    )?;
-    fs::set_permissions(&legacy, fs::Permissions::from_mode(0o600))?;
+    let group = ManagedPolicyGroup::new("group-deadbeef-1", "Stored Policy")?;
+    super::save_managed_policy_in(&store, &group)?;
 
     let policies = super::load_managed_policy_groups_in(&store)?;
     assert_eq!(policies.len(), 1);
-    assert_eq!(policies[0].name, "Legacy Policy");
-    assert!(!legacy.exists());
-    let migrated = crate::config_toml::read_entry(&store, "group-deadbeef-1.policy", 1024 * 1024)?
-        .expect("migrated policy");
-    assert!(migrated.starts_with("manis-policy-group-v1\n"));
+    assert_eq!(policies[0].name, "Stored Policy");
+    assert!(store.join("config.jsonc").is_file());
+    assert!(!store.join("group-deadbeef-1.policy").exists());
 
     fs::remove_dir_all(root)?;
     Ok(())

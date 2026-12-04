@@ -14,25 +14,6 @@ use std::time::Duration;
 use manis_engine::ControllerEndpoint;
 
 #[test]
-fn legacy_relay_storage_versions_remain_readable() {
-    assert!(super::storage_version_supported(
-        Some(super::LEGACY_RELAY_STORED_SUBSCRIPTION_VERSION),
-        super::STORED_SUBSCRIPTION_VERSION,
-        super::LEGACY_RELAY_STORED_SUBSCRIPTION_VERSION,
-    ));
-    assert!(super::storage_version_supported(
-        Some(super::LEGACY_RELAY_QX_RULE_SOURCE_VERSION),
-        super::QX_RULE_SOURCE_VERSION,
-        super::LEGACY_RELAY_QX_RULE_SOURCE_VERSION,
-    ));
-    assert!(super::storage_version_supported(
-        Some(super::LEGACY_RELAY_NODE_SELECTION_PREFERENCES_VERSION),
-        super::NODE_SELECTION_PREFERENCES_VERSION,
-        super::LEGACY_RELAY_NODE_SELECTION_PREFERENCES_VERSION,
-    ));
-}
-
-#[test]
 fn remote_source_refresh_intervals_cycle_and_respect_last_success() {
     use super::RemoteSourceRefreshInterval as Interval;
 

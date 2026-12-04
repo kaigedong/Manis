@@ -162,9 +162,7 @@ fn editor_opens_dangling_policy_references_but_requires_repair_before_preview(
             .collect(),
     );
     crate::mihomo::save_managed_policy_in(&store, &group).unwrap();
-    let original = crate::config_toml::read_entry(&store, "policy-1.policy", 1024 * 1024)
-        .unwrap()
-        .unwrap();
+    let original = crate::config_jsonc::read_source(&store).unwrap();
     assert!(crate::config_backup::export_backup(&store).is_err());
     let mut app = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -188,10 +186,8 @@ fn editor_opens_dangling_policy_references_but_requires_repair_before_preview(
     });
     let draft = editor.read_with(cx, |editor, _| editor.value());
     assert!(draft.contains("\"name\": \"Test group\""), "{draft}");
-    assert!(
-        draft.contains("\"from\": \"policy:policy-2\", \"node\": \"Removed group\""),
-        "{draft}"
-    );
+    assert!(draft.contains("\"from\": \"policy:policy-2\""), "{draft}");
+    assert!(draft.contains("\"node\": \"Removed group\""), "{draft}");
     cx.update(|window, cx| {
         assert!(window.has_active_dialog(cx));
         app.update(cx, ManisApp::preview_configuration_edits);
@@ -203,12 +199,7 @@ fn editor_opens_dangling_policy_references_but_requires_repair_before_preview(
         assert!(app.configuration_transfer.active);
     });
     assert_eq!(editor.read_with(cx, |editor, _| editor.value()), draft);
-    assert_eq!(
-        crate::config_toml::read_entry(&store, "policy-1.policy", 1024 * 1024)
-            .unwrap()
-            .unwrap(),
-        original,
-    );
+    assert_eq!(crate::config_jsonc::read_source(&store).unwrap(), original);
     cx.update(|window, cx| {
         app.update(cx, |app, cx| app.cancel_configuration_transfer(window, cx));
     });
@@ -223,9 +214,7 @@ fn editor_prefills_current_configuration_and_preserves_invalid_edits(
     let store = unique_temp_store("manis-config-editor");
     crate::mihomo::save_routing_mode_in(&store, manis_core::RoutingMode::Direct)
         .expect("fixture routing");
-    let original = crate::config_toml::read_entry(&store, "routing.mode", 32)
-        .unwrap()
-        .unwrap();
+    let original = crate::config_jsonc::read_source(&store).unwrap();
     let mut app = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let entity = cx.new(|_| {
@@ -248,10 +237,8 @@ fn editor_prefills_current_configuration_and_preserves_invalid_edits(
             .expect("prefilled editor")
     });
     let current = editor.read_with(cx, |editor, _| editor.value());
-    assert!(
-        current.contains("\"routing\": { \"mode\": \"direct\" }"),
-        "{current}"
-    );
+    assert!(current.contains("\"routing\""), "{current}");
+    assert!(current.contains("\"mode\": \"direct\""), "{current}");
     cx.update(|window, cx| {
         app.update(cx, ManisApp::copy_configuration_to_clipboard);
         assert_eq!(
@@ -307,12 +294,7 @@ fn editor_prefills_current_configuration_and_preserves_invalid_edits(
         assert!(!app.configuration_transfer.active);
         assert!(app.configuration_transfer.editor.is_none());
     });
-    assert_eq!(
-        crate::config_toml::read_entry(&store, "routing.mode", 32)
-            .unwrap()
-            .unwrap(),
-        original,
-    );
+    assert_eq!(crate::config_jsonc::read_source(&store).unwrap(), original);
     std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 

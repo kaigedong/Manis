@@ -3,16 +3,9 @@ use std::path::Path;
 
 use super::{
     LOCAL_ROUTING_RULE_GROUP_PREFIX, LocalRoutingRuleGroup, MANUAL_ROUTING_RULE_GROUP_ID,
-    QX_RULE_SOURCE_PREFIX, StoredQxRuleSource, SubscriptionStoreError, valid_stored_id,
+    MAX_ROUTING_RULE_GROUPS, QX_RULE_SOURCE_PREFIX, StoredQxRuleSource, SubscriptionStoreError,
+    require_clean_absolute_store, valid_stored_id,
 };
-#[cfg(not(windows))]
-use super::{
-    MAX_ROUTING_RULE_GROUP_ORDER_FILE_BYTES, MAX_ROUTING_RULE_GROUPS,
-    ROUTING_RULE_GROUP_ORDER_FILE, ROUTING_RULE_GROUP_ORDER_VERSION, require_clean_absolute_store,
-};
-
-#[cfg(not(windows))]
-use super::workspace::write_config_entry_bytes;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MoveDirection {
@@ -111,11 +104,11 @@ fn valid_routing_rule_group_id(id: &str) -> bool {
         || valid_stored_id(id, LOCAL_ROUTING_RULE_GROUP_PREFIX)
 }
 
-#[cfg(not(windows))]
 pub(crate) fn save_routing_rule_group_order_in(
     directory: &Path,
     order: &[String],
 ) -> Result<(), SubscriptionStoreError> {
+    require_clean_absolute_store(directory)?;
     if order.len() > MAX_ROUTING_RULE_GROUPS {
         return Err(SubscriptionStoreError::StoreUnavailable);
     }
@@ -126,64 +119,37 @@ pub(crate) fn save_routing_rule_group_order_in(
     {
         return Err(SubscriptionStoreError::StoreUnavailable);
     }
-    let mut contents = ROUTING_RULE_GROUP_ORDER_VERSION.to_owned();
-    for id in order {
-        contents.push('\n');
-        contents.push_str(id);
-    }
-    write_config_entry_bytes(
+    let order_vec = order.to_vec();
+    crate::config_jsonc::update(
         directory,
-        ROUTING_RULE_GROUP_ORDER_FILE,
-        contents.as_bytes(),
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            doc.rule_group_order = order_vec;
+            Ok(())
+        },
     )
-    .map(|_path| ())
-    .map_err(|_error| SubscriptionStoreError::StoreUnavailable)
 }
 
-#[cfg(windows)]
-pub(crate) fn save_routing_rule_group_order_in(
-    _directory: &Path,
-    _order: &[String],
-) -> Result<(), SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(not(windows))]
 pub(crate) fn load_routing_rule_group_order_in(
     directory: &Path,
 ) -> Result<Vec<String>, SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
-    let Some(contents) = crate::config_toml::read_entry(
-        directory,
-        ROUTING_RULE_GROUP_ORDER_FILE,
-        MAX_ROUTING_RULE_GROUP_ORDER_FILE_BYTES,
-    )
-    .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?
-    else {
-        return Ok(Vec::new());
-    };
-    let mut lines = contents.lines();
-    if lines.next() != Some(ROUTING_RULE_GROUP_ORDER_VERSION) {
+    let doc = crate::config_jsonc::load(directory)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    if doc.rule_group_order.len() > MAX_ROUTING_RULE_GROUPS {
         return Err(SubscriptionStoreError::StoredSourceUnavailable);
     }
     let mut seen = BTreeSet::new();
-    lines
+    doc.rule_group_order
+        .into_iter()
         .map(|id| {
-            if valid_routing_rule_group_id(id) && seen.insert(id) {
-                Ok(id.to_owned())
+            if valid_routing_rule_group_id(&id) && seen.insert(id.clone()) {
+                Ok(id)
             } else {
                 Err(SubscriptionStoreError::StoredSourceUnavailable)
             }
         })
         .collect()
-}
-
-#[cfg(windows)]
-#[allow(clippy::unnecessary_wraps)]
-pub(crate) fn load_routing_rule_group_order_in(
-    _directory: &Path,
-) -> Result<Vec<String>, SubscriptionStoreError> {
-    Ok(Vec::new())
 }
 
 #[cfg(test)]

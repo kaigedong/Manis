@@ -1,17 +1,12 @@
+use crate::config_jsonc::{PolicyGroupRecord, PolicyMemberRecord};
+
 use super::{ManagedPolicyGroup, ManagedPolicyIcon, ManagedPolicyStrategy};
 
-#[cfg(not(windows))]
 use super::{
-    BTreeMap, LEGACY_MANAGED_POLICY_SUFFIX, MANAGED_POLICY_SUFFIX, MAX_MANAGED_POLICIES,
-    private_store_entries, read_private_source_allow_empty, remove_private_source,
-    require_clean_absolute_store, write_config_entry_bytes,
-};
-use super::{
-    BTreeSet, HashMap, LEGACY_MANAGED_POLICY_PREFIX, LEGACY_MANIS_MANAGED_POLICY_VERSION,
-    LEGACY_RELAY_MANAGED_POLICY_VERSION, LoadError, MANAGED_POLICY_PREFIX, MANAGED_POLICY_VERSION,
-    MANIS_GLOBAL_GROUP_NAME, MAX_SUBSCRIPTION_FILE_BYTES, Name, NodeIdentity, Path,
+    BTreeMap, BTreeSet, HashMap, LEGACY_MANAGED_POLICY_PREFIX, LoadError, MANAGED_POLICY_PREFIX,
+    MANIS_GLOBAL_GROUP_NAME, MAX_MANAGED_POLICIES, Name, NodeIdentity, Path,
     PolicyCandidateMatcher, PolicyRef, StoredSingleNode, SubscriptionStoreError, UserPolicyGroup,
-    UserPolicyGroupKind, VlessProxy, decode_hex, encode_hex, next_stored_source_id,
+    UserPolicyGroupKind, VlessProxy, next_stored_source_id, require_clean_absolute_store,
     valid_stored_id,
 };
 
@@ -260,90 +255,55 @@ fn escape_regex(value: &str) -> String {
     regex::escape(value)
 }
 
-#[cfg(not(windows))]
 pub(crate) fn save_managed_policy_in(
     directory: &Path,
     group: &ManagedPolicyGroup,
 ) -> Result<(), SubscriptionStoreError> {
+    require_clean_absolute_store(directory)?;
     group
         .validate()
         .map_err(|_error| SubscriptionStoreError::InvalidSource)?;
     if !valid_managed_policy_id(&group.id) {
         return Err(SubscriptionStoreError::InvalidSource);
     }
-    let contents = encode_managed_policy(group)?;
-    let file_name = format!("{}{MANAGED_POLICY_SUFFIX}", group.id);
-    write_config_entry_bytes(directory, &file_name, contents.as_bytes())
-        .map(|_path| ())
-        .map_err(|_error| SubscriptionStoreError::StoreUnavailable)
+    let record = encode_managed_policy_record(group)?;
+    crate::config_jsonc::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            if let Some(slot) = doc.groups.iter_mut().find(|g| g.id == record.id) {
+                *slot = record;
+            } else {
+                if doc.groups.len() >= MAX_MANAGED_POLICIES {
+                    return Err(SubscriptionStoreError::StoreUnavailable);
+                }
+                doc.groups.push(record);
+            }
+            doc.groups.sort_by(|a, b| a.id.cmp(&b.id));
+            Ok(())
+        },
+    )
 }
 
-#[cfg(windows)]
-pub(crate) fn save_managed_policy_in(
-    _directory: &Path,
-    _group: &ManagedPolicyGroup,
-) -> Result<(), SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(not(windows))]
 pub(crate) fn load_managed_policy_groups_in(
     directory: &Path,
 ) -> Result<Vec<ManagedPolicyGroup>, SubscriptionStoreError> {
-    let mut groups = BTreeMap::new();
-    let Some(entries) = private_store_entries(directory)? else {
-        return Ok(Vec::new());
-    };
-    for path in &entries {
-        let Some(file_name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
-            continue;
-        };
-        let Some(id) = file_name.strip_suffix(MANAGED_POLICY_SUFFIX) else {
-            continue;
-        };
-        if !valid_managed_policy_id(id) {
-            continue;
-        }
-        let contents = read_private_source_allow_empty(path)?;
-        let group = decode_managed_policy(&contents, id)?;
-        groups.insert(group.id.clone(), group);
-        if groups.len() > MAX_MANAGED_POLICIES {
-            return Err(SubscriptionStoreError::StoredSourceUnavailable);
-        }
+    require_clean_absolute_store(directory)?;
+    let doc = crate::config_jsonc::load(directory)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    if doc.groups.len() > MAX_MANAGED_POLICIES {
+        return Err(SubscriptionStoreError::StoredSourceUnavailable);
     }
-    for path in entries {
-        let Some(file_name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
-            continue;
-        };
-        let Some(id) = file_name.strip_suffix(LEGACY_MANAGED_POLICY_SUFFIX) else {
-            continue;
-        };
-        if !valid_stored_id(id, LEGACY_MANAGED_POLICY_PREFIX) {
-            continue;
-        }
-        if !groups.contains_key(id) {
-            let contents = read_private_source_allow_empty(&path)?;
-            let group = decode_managed_policy(&contents, id)?;
-            save_managed_policy_in(directory, &group)?;
-            groups.insert(group.id.clone(), group);
-        }
-        remove_private_source(&path)?;
-        if groups.len() > MAX_MANAGED_POLICIES {
+    let mut groups = BTreeMap::new();
+    for record in doc.groups {
+        let group = decode_managed_policy_record(&record)?;
+        if groups.insert(group.id.clone(), group).is_some() {
             return Err(SubscriptionStoreError::StoredSourceUnavailable);
         }
     }
     Ok(groups.into_values().collect())
 }
 
-#[cfg(windows)]
-#[allow(clippy::unnecessary_wraps)]
-pub(crate) fn load_managed_policy_groups_in(
-    _directory: &Path,
-) -> Result<Vec<ManagedPolicyGroup>, SubscriptionStoreError> {
-    Ok(Vec::new())
-}
-
-#[cfg(not(windows))]
 pub(crate) fn remove_managed_policy_in(
     directory: &Path,
     id: &str,
@@ -352,155 +312,101 @@ pub(crate) fn remove_managed_policy_in(
     if !valid_managed_policy_id(id) {
         return Err(SubscriptionStoreError::StoreUnavailable);
     }
-    remove_private_source(&directory.join(format!("{id}{MANAGED_POLICY_SUFFIX}")))?;
-    remove_private_source(&directory.join(format!("{id}{LEGACY_MANAGED_POLICY_SUFFIX}")))
+    crate::config_jsonc::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            doc.groups.retain(|g| g.id != id);
+            Ok(())
+        },
+    )
 }
 
-#[cfg(windows)]
-pub(crate) fn remove_managed_policy_in(
-    _directory: &Path,
-    _id: &str,
-) -> Result<(), SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg_attr(windows, allow(dead_code))]
-fn encode_managed_policy(group: &ManagedPolicyGroup) -> Result<String, SubscriptionStoreError> {
+fn encode_managed_policy_record(
+    group: &ManagedPolicyGroup,
+) -> Result<PolicyGroupRecord, SubscriptionStoreError> {
     group
         .validate()
         .map_err(|_error| SubscriptionStoreError::InvalidSource)?;
-    let (matcher_key, filter, members): (&str, &str, Vec<&NodeIdentity>) = match &group.matcher {
-        PolicyCandidateMatcher::All => ("all", "", Vec::new()),
-        PolicyCandidateMatcher::NameContains(value) => ("name", value, Vec::new()),
-        PolicyCandidateMatcher::Explicit(members) => ("explicit", "", members.iter().collect()),
+    let (matcher, filter, members) = match &group.matcher {
+        PolicyCandidateMatcher::All => (Some("all".to_owned()), None, Vec::new()),
+        PolicyCandidateMatcher::NameContains(value) => {
+            (Some("name".to_owned()), Some(value.clone()), Vec::new())
+        }
+        PolicyCandidateMatcher::Explicit(members) => (
+            None,
+            None,
+            members
+                .iter()
+                .map(|member| PolicyMemberRecord {
+                    from: member.source_id.clone(),
+                    node: member.node_name.clone(),
+                })
+                .collect(),
+        ),
     };
-    let mut lines = vec![
-        MANAGED_POLICY_VERSION.to_owned(),
-        format!("id\t{}", group.id),
-        format!("name\t{}", encode_hex(&group.name)),
-        format!("icon\t{}", group.icon.key()),
-        format!("strategy\t{}", group.strategy.key()),
-        format!("interval\t{}", group.test_interval_secs),
-        format!("tolerance-ms\t{}", group.switch_tolerance_ms),
-        format!("matcher\t{matcher_key}"),
-        format!("filter\t{}", encode_hex(filter)),
-    ];
-    lines.extend(members.into_iter().map(|member| {
-        format!(
-            "member\t{}\t{}",
-            encode_hex(&member.source_id),
-            encode_hex(&member.node_name)
-        )
-    }));
-    let contents = lines.join("\n");
-    if contents.len() as u64 > MAX_SUBSCRIPTION_FILE_BYTES {
-        return Err(SubscriptionStoreError::InvalidSource);
-    }
-    Ok(contents)
+    let icon_key = group.icon.key();
+    Ok(PolicyGroupRecord {
+        id: group.id.clone(),
+        name: group.name.clone(),
+        icon: (icon_key != "none").then(|| icon_key.to_owned()),
+        strategy: group.strategy.key().to_owned(),
+        interval: Some(group.test_interval_secs),
+        tolerance_ms: Some(group.switch_tolerance_ms),
+        matcher,
+        filter,
+        members,
+    })
 }
 
-#[cfg_attr(windows, allow(dead_code))]
-fn decode_managed_policy(
-    contents: &str,
-    expected_id: &str,
+fn decode_managed_policy_record(
+    record: &PolicyGroupRecord,
 ) -> Result<ManagedPolicyGroup, SubscriptionStoreError> {
-    let mut lines = contents.lines();
-    if !lines.next().is_some_and(|version| {
-        matches!(
-            version,
-            MANAGED_POLICY_VERSION
-                | LEGACY_MANIS_MANAGED_POLICY_VERSION
-                | LEGACY_RELAY_MANAGED_POLICY_VERSION
-        )
-    }) {
+    if !valid_managed_policy_id(&record.id) {
         return Err(SubscriptionStoreError::StoredSourceUnavailable);
     }
-    let mut id = None;
-    let mut name = None;
-    let mut icon = None;
-    let mut strategy = None;
-    let mut interval = None;
-    let mut tolerance = None;
-    let mut matcher = None;
-    let mut filter = None;
-    let mut members = BTreeSet::new();
-    for line in lines {
-        let fields = line.split('\t').collect::<Vec<_>>();
-        match fields.as_slice() {
-            ["id", value] if id.is_none() => id = Some((*value).to_owned()),
-            ["name", value] if name.is_none() => name = Some(decode_hex(value)?),
-            ["icon", value] if icon.is_none() => {
-                icon = Some(
-                    ManagedPolicyIcon::parse_key(value)
-                        .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?,
-                );
-            }
-            ["strategy", value] if strategy.is_none() => {
-                strategy = Some(
-                    ManagedPolicyStrategy::parse_key(value)
-                        .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?,
-                );
-            }
-            ["interval", value] if interval.is_none() => {
-                interval = Some(
-                    value
-                        .parse::<u32>()
-                        .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?,
-                );
-            }
-            ["tolerance-ms", value] if tolerance.is_none() => {
-                tolerance = Some(
-                    value
-                        .parse::<u16>()
-                        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?,
-                );
-            }
-            ["matcher", value] if matcher.is_none() => matcher = Some((*value).to_owned()),
-            ["filter", value] if filter.is_none() => filter = Some(decode_hex(value)?),
-            ["member", source, node] => {
-                members.insert(
-                    NodeIdentity::new(&decode_hex(source)?, &decode_hex(node)?)
-                        .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?,
-                );
-            }
-            _ => return Err(SubscriptionStoreError::StoredSourceUnavailable),
-        }
+    let mut group = ManagedPolicyGroup::new(&record.id, &record.name)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    group.icon = match record.icon.as_deref() {
+        Some(key) => ManagedPolicyIcon::parse_key(key)
+            .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?,
+        None => ManagedPolicyIcon::None,
+    };
+    group.strategy = ManagedPolicyStrategy::parse_key(&record.strategy)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    if let Some(tolerance) = record.tolerance_ms {
+        group.switch_tolerance_ms = tolerance;
     }
-    let id = id.ok_or(SubscriptionStoreError::StoredSourceUnavailable)?;
-    if id != expected_id {
-        return Err(SubscriptionStoreError::StoredSourceUnavailable);
-    }
-    let mut group = ManagedPolicyGroup::new(
-        &id,
-        &name.ok_or(SubscriptionStoreError::StoredSourceUnavailable)?,
-    )
-    .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?;
-    group.icon = icon.ok_or(SubscriptionStoreError::StoredSourceUnavailable)?;
-    group.strategy = strategy.ok_or(SubscriptionStoreError::StoredSourceUnavailable)?;
-    group.switch_tolerance_ms = tolerance.unwrap_or(group.switch_tolerance_ms);
     group
-        .set_test_interval_secs(interval.unwrap_or(600))
-        .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?;
-    let filter = filter.ok_or(SubscriptionStoreError::StoredSourceUnavailable)?;
-    let parsed_matcher = match matcher.as_deref() {
-        Some("all") if filter.is_empty() && members.is_empty() => PolicyCandidateMatcher::All,
-        Some("name") if !filter.is_empty() && members.is_empty() => {
-            PolicyCandidateMatcher::name_contains(&filter)
-                .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?
+        .set_test_interval_secs(record.interval.unwrap_or(600))
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    let filter = record.filter.as_deref().unwrap_or("");
+    let mut members = BTreeSet::new();
+    for member in &record.members {
+        members.insert(
+            NodeIdentity::new(&member.from, &member.node)
+                .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?,
+        );
+    }
+    let matcher_key = record.matcher.as_deref().unwrap_or("explicit");
+    let parsed_matcher = match matcher_key {
+        "all" if filter.is_empty() && members.is_empty() => PolicyCandidateMatcher::All,
+        "name" if !filter.is_empty() && members.is_empty() => {
+            PolicyCandidateMatcher::name_contains(filter)
+                .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?
         }
-        Some("explicit") if filter.is_empty() => PolicyCandidateMatcher::Explicit(members),
+        "explicit" if filter.is_empty() => PolicyCandidateMatcher::Explicit(members),
         _ => return Err(SubscriptionStoreError::StoredSourceUnavailable),
     };
     group
         .set_matcher(parsed_matcher)
-        .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?;
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
     group
         .validate()
-        .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?;
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
     Ok(group)
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 fn valid_managed_policy_id(id: &str) -> bool {
     valid_stored_id(id, MANAGED_POLICY_PREFIX) || valid_stored_id(id, LEGACY_MANAGED_POLICY_PREFIX)
 }
@@ -510,36 +416,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_policy_files_gain_tolerance_and_custom_values_round_trip() {
-        let mut group = ManagedPolicyGroup::new("policy-tolerance", "Auto").unwrap();
+    fn policy_records_default_tolerance_and_round_trip() {
+        let mut group = ManagedPolicyGroup::new("policy-a1", "Auto").unwrap();
         group.strategy = ManagedPolicyStrategy::LowestLatency;
-        let legacy = encode_managed_policy(&group)
-            .unwrap()
-            .lines()
-            .filter(|line| !line.starts_with("tolerance-ms\t"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let decoded = decode_managed_policy(&legacy, &group.id).unwrap();
+        let mut record = encode_managed_policy_record(&group).unwrap();
+        record.tolerance_ms = None;
+        let decoded = decode_managed_policy_record(&record).unwrap();
         assert_eq!(decoded.switch_tolerance_ms, 150);
         for tolerance in [0, 50, 150, 275, 500] {
             group.switch_tolerance_ms = tolerance;
-            assert_eq!(
-                decode_managed_policy(&encode_managed_policy(&group).unwrap(), &group.id).unwrap(),
-                group
-            );
+            let encoded = encode_managed_policy_record(&group).unwrap();
+            assert_eq!(decode_managed_policy_record(&encoded).unwrap(), group);
         }
-        for invalid in ["-1", "65536", "20%", "nope"] {
-            assert!(
-                decode_managed_policy(&format!("{legacy}\ntolerance-ms\t{invalid}"), &group.id)
-                    .is_err()
-            );
-        }
-        assert!(
-            decode_managed_policy(
-                &format!("{legacy}\ntolerance-ms\t100\ntolerance-ms\t200"),
-                &group.id
-            )
-            .is_err()
-        );
     }
 }

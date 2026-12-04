@@ -144,42 +144,33 @@ fn single_node_sources_are_protocol_agnostic_editable_and_disableable()
 
 #[cfg(not(windows))]
 #[test]
-fn subscription_sources_support_refresh_metadata_and_legacy_url_files()
+fn subscription_sources_support_refresh_metadata_and_long_urls()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = test_temp_dir("manis-source-refresh-metadata");
     let store = root.join("subscriptions");
-    fs::create_dir(&store)?;
-    fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
-    let legacy_path = store.join("source-feed.url");
-    fs::write(
-        &legacy_path,
+    let initial = super::save_subscription_source_with_options_in(
+        &store,
         "https://legacy.example.invalid/client?token=fixture-legacy",
+        "Feed",
+        super::RemoteSourceRefreshInterval::Manual,
+        true,
     )?;
-    fs::set_permissions(&legacy_path, fs::Permissions::from_mode(0o600))?;
-
-    let legacy = super::load_subscription_sources_in(&store)?
-        .into_iter()
-        .next()
-        .ok_or("legacy source")?;
-    assert_eq!(legacy.id, "source-feed");
     assert_eq!(
-        legacy.refresh_interval,
+        initial.refresh_interval,
         super::RemoteSourceRefreshInterval::Manual
     );
-    assert_eq!(legacy.last_successful_update_unix_secs, 0);
 
     let updated = super::update_subscription_source_refresh_interval_in(
         &store,
-        &legacy.id,
+        &initial.id,
         super::RemoteSourceRefreshInterval::SixHours,
     )?;
     assert_eq!(
         updated.refresh_interval,
         super::RemoteSourceRefreshInterval::SixHours
     );
-    assert_eq!(updated.last_successful_update_unix_secs, 0);
 
-    let refreshed = super::mark_subscription_source_update_success_in(&store, &legacy.id, 42)?;
+    let refreshed = super::mark_subscription_source_update_success_in(&store, &initial.id, 42)?;
     assert_eq!(
         refreshed.refresh_interval,
         super::RemoteSourceRefreshInterval::SixHours
@@ -202,7 +193,7 @@ fn subscription_sources_support_refresh_metadata_and_legacy_url_files()
 
 #[cfg(not(windows))]
 #[test]
-fn subscription_proxy_dns_is_extracted_and_persisted_across_v1_upgrade()
+fn subscription_proxy_dns_is_extracted_and_persisted_in_config_jsonc()
 -> Result<(), Box<dyn std::error::Error>> {
     let document = r#"
 mixed-port: 7890
@@ -226,38 +217,19 @@ proxies: []
 
     let root = test_temp_dir("manis-subscription-proxy-dns");
     let store = root.join("subscriptions");
-    fs::create_dir(&store)?;
-    fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
-    let path = store.join("source-feed.url");
-    let legacy_v1 = [
-        super::LEGACY_RELAY_STORED_SUBSCRIPTION_VERSION.to_owned(),
-        "id\tsource-feed".to_owned(),
-        format!(
-            "url\t{}",
-            super::encode_hex("https://legacy.example.invalid/client?token=fixture")
-        ),
-        "refresh\tmanual".to_owned(),
-        "last-success\t42".to_owned(),
-    ]
-    .join("\n");
-    fs::write(&path, legacy_v1)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-
-    let upgraded = super::update_subscription_source_proxy_nameservers_in(
+    let saved = super::save_subscription_source_in(
         &store,
-        "source-feed",
-        &nameservers,
+        "https://legacy.example.invalid/client?token=fixture",
     )?;
+    super::mark_subscription_source_update_success_in(&store, &saved.id, 42)?;
+
+    let upgraded =
+        super::update_subscription_source_proxy_nameservers_in(&store, &saved.id, &nameservers)?;
     assert_eq!(upgraded.proxy_server_nameservers, nameservers);
     assert_eq!(upgraded.last_successful_update_unix_secs, 42);
 
-    let contents = crate::config_toml::read_entry(
-        &store,
-        "source-feed.url",
-        super::MAX_STORED_SUBSCRIPTION_FILE_BYTES,
-    )?
-    .expect("upgraded subscription");
-    assert!(contents.starts_with(super::STORED_SUBSCRIPTION_VERSION));
+    let contents = crate::config_jsonc::read_source(&store)?;
+    assert!(contents.contains("\"proxyDns\""));
     let reloaded = super::load_subscription_sources_in(&store)?;
     assert_eq!(reloaded, vec![upgraded]);
     assert!(!format!("{:?}", reloaded[0]).contains("192.0.2.10"));

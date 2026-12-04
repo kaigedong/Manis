@@ -12,11 +12,9 @@ mod cli;
 mod components;
 mod config_backup;
 mod config_jsonc;
-mod config_toml;
 mod control_api;
 mod core_update;
 mod diagnostics;
-mod direct_rule;
 mod kernel;
 #[cfg(target_os = "linux")]
 mod linux_privileged;

@@ -20,16 +20,11 @@ pub(crate) use compiler::append_manual_rules;
 pub(crate) use compiler::{
     append_local_routing_group_rules, append_manual_non_final_rules, apply_manual_final_rule,
 };
-#[cfg(all(not(windows), test))]
-pub(super) use store::decode_manual_rules;
-pub(crate) use store::{load_manual_rules_in, save_manual_rules_in};
+pub(crate) use store::{
+    decode_manual_rule_record, encode_manual_rule_record, load_manual_rules_in,
+    save_manual_rules_in,
+};
 
-const MANUAL_RULES_FILE: &str = "manual-routing-rules.state";
-const MANUAL_RULES_VERSION_V1: &str = "manis.manual-routing-rules.v1";
-const MANUAL_RULES_VERSION_V2: &str = "manis.manual-routing-rules.v2";
-const MANUAL_RULES_VERSION_V3: &str = "manis.manual-routing-rules.v3";
-const MANUAL_RULES_VERSION_V4: &str = "manis.manual-routing-rules.v4";
-const MAX_MANUAL_RULES_FILE_BYTES: u64 = 256 * 1024;
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -450,18 +445,13 @@ mod tests {
             loaded[2].conditions()[0].parameter(),
             "/Applications/magpie.app/Contents/MacOS/magpie"
         );
-        let stored = crate::config_toml::read_entry(
-            &root,
-            super::MANUAL_RULES_FILE,
-            super::MAX_MANUAL_RULES_FILE_BYTES,
-        )?
-        .expect("stored rules");
-        assert!(stored.starts_with(super::MANUAL_RULES_VERSION_V4));
+        let stored = crate::config_jsonc::load(&root)?;
+        let records = stored.manual_rules.expect("stored manual rules");
+        assert_eq!(records.len(), 4);
         assert!(
-            stored
-                .lines()
+            records
                 .last()
-                .is_some_and(|line| line == "final\t1\tDIRECT")
+                .is_some_and(|rule| rule.conditions.is_empty() && rule.target == "DIRECT")
         );
         fs::remove_dir_all(root)?;
         Ok(())
@@ -472,6 +462,11 @@ mod tests {
     fn storage_rejects_more_than_one_final_rule() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("manis-manual-final-{}", std::process::id()));
         fs::create_dir_all(&root)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        }
         let rules = [
             ManualRule::final_rule("DIRECT")?,
             ManualRule::final_rule("REJECT")?,
@@ -483,21 +478,6 @@ mod tests {
         );
         fs::remove_dir_all(root)?;
         Ok(())
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn version_two_rules_upgrade_as_enabled() {
-        let contents = format!(
-            "{}\nlegacy-direct-rules-migrated\t1\nrule\tDIRECT\thost\texample.com",
-            super::MANUAL_RULES_VERSION_V2
-        );
-
-        let (rules, migrated) = super::decode_manual_rules(&contents).expect("legacy v2 rules");
-
-        assert!(migrated);
-        assert_eq!(rules.len(), 1);
-        assert!(rules[0].is_enabled());
     }
 
     #[test]
@@ -548,36 +528,25 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn legacy_direct_rules_migrate_once_into_manual_rules() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn empty_saved_manual_rules_stay_empty_while_unset_seeds_ssh_direct()
+    -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
 
-        let root =
-            std::env::temp_dir().join(format!("manis-manual-migration-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("manis-manual-seed-{}", std::process::id()));
         if root.exists() {
             fs::remove_dir_all(&root)?;
         }
         fs::create_dir_all(&root)?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-        let legacy_path = root.join("direct-rules.state");
-        fs::write(
-            &legacy_path,
-            "manis.direct-rules.v1\nport\t22\ndomain-suffix\tgithub.com",
-        )?;
-        fs::set_permissions(&legacy_path, fs::Permissions::from_mode(0o600))?;
 
-        let migrated = load_manual_rules_in(&root)?;
-        assert_eq!(migrated.len(), 2);
-        assert_eq!(migrated[0].conditions()[0].kind(), ManualRuleKind::DstPort);
-        assert_eq!(migrated[0].target(), "DIRECT");
-        assert_eq!(
-            migrated[1].conditions()[0].kind(),
-            ManualRuleKind::HostSuffix
-        );
+        let seeded = load_manual_rules_in(&root)?;
+        assert_eq!(seeded.len(), 1);
+        assert_eq!(seeded[0].conditions()[0].kind(), ManualRuleKind::DstPort);
+        assert_eq!(seeded[0].conditions()[0].parameter(), "22");
+        assert_eq!(seeded[0].target(), "DIRECT");
 
-        save_manual_rules_in(&root, &migrated[1..])?;
-        let reloaded = load_manual_rules_in(&root)?;
-        assert_eq!(reloaded, migrated[1..]);
+        save_manual_rules_in(&root, &[])?;
+        assert!(load_manual_rules_in(&root)?.is_empty());
 
         fs::remove_dir_all(root)?;
         Ok(())

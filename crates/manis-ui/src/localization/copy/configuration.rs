@@ -531,8 +531,8 @@ pub(crate) const TAILSCALE_AUTH_KEY_PLACEHOLDER: LocalizedText = LocalizedText::
     "输入 tskey-auth-…（已认证时留空可复用现有身份）",
 );
 pub(crate) const TAILSCALE_AUTH_KEY_SAVED_HINT: LocalizedText = LocalizedText::new(
-    "Saved privately in config.toml and redacted from logs and exports.",
-    "已私有保存，不会出现在日志或配置导出中；留空保存则保留当前密钥。",
+    "Saved privately in config.jsonc and redacted from logs.",
+    "已私有保存在 config.jsonc 中，不会出现在日志里；留空保存则保留当前密钥。",
 );
 pub(crate) const TAILSCALE_HOSTNAME: LocalizedText = LocalizedText::new("Device name", "设备名称");
 pub(crate) const TAILSCALE_HOSTNAME_PLACEHOLDER: LocalizedText =

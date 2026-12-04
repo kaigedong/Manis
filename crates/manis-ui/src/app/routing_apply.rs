@@ -282,24 +282,23 @@ mod source_transaction_tests {
         resume_tx.send(()).unwrap();
         let result = writer.join().unwrap().unwrap();
         assert!(matches!(result, SourceMutation::RollbackAttempted { .. }));
-        let actual = crate::config_toml::read_entry(&store, "language.preference", 32)
-            .unwrap()
-            .unwrap();
+        let actual = crate::localization::load_language_preference_in(&store).unwrap();
         fs::remove_dir_all(store.parent().unwrap()).unwrap();
         assert_eq!(
-            actual, "en\n",
+            actual,
+            LanguagePreference::English,
             "rollback overwrote a successfully saved preference"
         );
     }
     #[test]
     fn losing_tun_after_activation_keeps_the_committed_source() {
         let store = store("committed-after-tun-loss");
-        crate::config_toml::write_entry(&store, "routing.mode", "rule").unwrap();
+        mihomo::save_routing_mode_in(&store, manis_core::RoutingMode::Rule).unwrap();
         let result = mutate_saved_sources_with_apply(
             &store,
             |staged| {
-                crate::config_toml::write_entry(staged, "routing.mode", "global")
-                    .map(|_| "saved source")
+                mihomo::save_routing_mode_in(staged, manis_core::RoutingMode::Global)
+                    .map(|()| "saved source")
                     .map_err(|_| SubscriptionStoreError::StoreUnavailable)
             },
             || SourceRuntimeApply::ProxyModeLost("injected TUN restore failure".to_owned()),
@@ -314,10 +313,8 @@ mod source_transaction_tests {
         assert!(apply.reconcile_proxy_mode(&mut mode));
         assert_eq!(mode, ProxyMode::Off);
         assert_eq!(
-            crate::config_toml::read_entry(&store, "routing.mode", 32)
-                .unwrap()
-                .as_deref(),
-            Some("global")
+            mihomo::load_routing_mode_in(&store).unwrap(),
+            manis_core::RoutingMode::Global
         );
         fs::remove_dir_all(store.parent().unwrap()).unwrap();
     }
@@ -325,16 +322,15 @@ mod source_transaction_tests {
     #[test]
     fn failed_apply_reports_a_rollback_conflict_without_overwriting_newer_data() {
         let store = store("apply-rollback-conflict");
-        crate::config_toml::write_entry(&store, "routing.mode", "rule").unwrap();
+        mihomo::save_routing_mode_in(&store, manis_core::RoutingMode::Rule).unwrap();
         let result = mutate_saved_sources_with_apply(
             &store,
             |staged| {
-                crate::config_toml::write_entry(staged, "routing.mode", "global")
-                    .map(|_| ())
+                mihomo::save_routing_mode_in(staged, manis_core::RoutingMode::Global)
                     .map_err(|_| SubscriptionStoreError::StoreUnavailable)
             },
             || {
-                crate::config_toml::write_entry(&store, "routing.mode", "direct").unwrap();
+                mihomo::save_routing_mode_in(&store, manis_core::RoutingMode::Direct).unwrap();
                 SourceRuntimeApply::Failed("injected apply failure".to_owned())
             },
         )
@@ -352,10 +348,8 @@ mod source_transaction_tests {
         assert!(status.contains(Language::English.message(Message::StoreRollbackFailed)));
         assert!(!status.contains(Language::English.message(Message::ChangesFailedAndRestored)));
         assert_eq!(
-            crate::config_toml::read_entry(&store, "routing.mode", 32)
-                .unwrap()
-                .as_deref(),
-            Some("direct")
+            mihomo::load_routing_mode_in(&store).unwrap(),
+            manis_core::RoutingMode::Direct
         );
         fs::remove_dir_all(store.parent().unwrap()).unwrap();
     }

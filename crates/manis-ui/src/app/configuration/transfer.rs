@@ -324,7 +324,7 @@ impl ManisApp {
 
     /// Checks whether a write or restart is in progress that should block opening the
     /// configuration editor. Background benchmarks and read-only refreshes do not mutate
-    /// `config.toml` and must never make "Open configuration" feel unresponsive.
+    /// `config.jsonc` and must never make "Open configuration" feel unresponsive.
     pub(super) fn configuration_editor_open_busy(&self) -> bool {
         matches!(
             self.proxy_source_editor.feedback,

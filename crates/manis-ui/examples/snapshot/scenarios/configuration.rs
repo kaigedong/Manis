@@ -371,14 +371,11 @@ pub(crate) fn capture_localization(
     };
     cx.simulate_click(window, language_option, Modifiers::none());
     refresh(cx, window)?;
-    // The store migrates the loose fixture file into config.toml, so the saved value is read
-    // back from the configuration table rather than from the original path.
-    let saved = std::fs::read_to_string(fixture_root.join("config.toml"))?;
-    let persisted = saved.lines().any(|line| line.trim() == preference)
-        || saved.contains(&format!("= \"{preference}\""));
+    let saved = std::fs::read_to_string(fixture_root.join("config.jsonc"))?;
+    let persisted = saved.contains(&format!("\"language\": \"{preference}\""));
     if !persisted {
         return Err(format!(
-            "language selector did not persist {preference}; config.toml is:\n{saved}"
+            "language selector did not persist {preference}; config.jsonc is:\n{saved}"
         )
         .into());
     }

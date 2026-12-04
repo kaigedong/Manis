@@ -1,7 +1,7 @@
 //! Private, atomic file storage for traffic telemetry under `<data_dir>/telemetry/`.
 //!
 //! Traffic telemetry is runtime observation data, never user configuration, so it stays strictly
-//! outside `config.toml` and uses `manis_profile::write_private_atomic`.
+//! outside `config.jsonc` and uses `manis_profile::write_private_atomic`.
 
 use std::fs;
 use std::path::{Path, PathBuf};

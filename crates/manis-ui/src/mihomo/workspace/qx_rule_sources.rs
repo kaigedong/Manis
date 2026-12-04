@@ -1,20 +1,94 @@
+use std::fs;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+use crate::config_jsonc::RuleSourceRecord;
+
 use super::{
     LEGACY_GENERATED_PROXY_GROUP_NAME, LoadError, MANIS_GLOBAL_GROUP_NAME,
-    MAX_QX_RULE_SOURCE_CONTENT_BYTES, Name, Path, PolicyRef, Profile, QxRuleList,
-    RemoteSourceRefreshInterval, Rule, SaveQxRuleSourceOutcome, StoredQxRuleSource,
-    SubscriptionStoreError,
-};
-#[cfg(not(windows))]
-use super::{
-    LEGACY_MANIS_QX_RULE_SOURCE_VERSION, LEGACY_MANIS_QX_RULE_SOURCE_VERSION_V2,
-    LEGACY_RELAY_QX_RULE_SOURCE_VERSION, MAX_QX_RULE_SOURCE_FILE_BYTES, QX_RULE_SOURCE_PREFIX,
-    QX_RULE_SOURCE_SUFFIX, QX_RULE_SOURCE_VERSION, SecretUrl, current_unix_secs, decode_hex,
-    encode_hex, next_stored_source_id, normalize_qx_rule_source_name, private_store_entries,
-    read_private_source_allow_empty_max, remove_private_source, require_clean_absolute_store,
-    valid_stored_id, validate_subscription_source_name, write_config_entry_bytes,
+    MAX_QX_RULE_SOURCE_CONTENT_BYTES, Name, PolicyRef, Profile, QX_RULE_SOURCE_PREFIX, QxRuleList,
+    RemoteSourceRefreshInterval, Rule, SaveQxRuleSourceOutcome, SecretUrl, StoredQxRuleSource,
+    SubscriptionStoreError, current_unix_secs, next_stored_source_id,
+    normalize_qx_rule_source_name, require_clean_absolute_store, valid_stored_id,
+    validate_subscription_source_name,
 };
 
-#[cfg(all(not(windows), test))]
+const QX_RULE_CACHE_DIR_NAME: &str = "qx-rule-cache";
+
+pub(crate) fn qx_rule_cache_dir(directory: &Path) -> PathBuf {
+    if crate::brand::config_dir().as_deref() == Some(directory) {
+        crate::brand::data_dir().map_or_else(
+            || directory.join(QX_RULE_CACHE_DIR_NAME),
+            |data_dir| data_dir.join(QX_RULE_CACHE_DIR_NAME),
+        )
+    } else {
+        directory.join(QX_RULE_CACHE_DIR_NAME)
+    }
+}
+
+pub(crate) fn write_qx_rule_cache(
+    directory: &Path,
+    id: &str,
+    content: &str,
+) -> Result<(), SubscriptionStoreError> {
+    if !valid_stored_id(id, QX_RULE_SOURCE_PREFIX) {
+        return Err(SubscriptionStoreError::InvalidSource);
+    }
+    let cache_dir = qx_rule_cache_dir(directory);
+    manis_profile::write_private_atomic(&cache_dir, &format!("{id}.qxrules"), content.as_bytes())
+        .map(|_| ())
+        .map_err(|_| SubscriptionStoreError::StoreUnavailable)
+}
+
+fn read_qx_rule_cache(
+    directory: &Path,
+    id: &str,
+) -> Result<Option<String>, SubscriptionStoreError> {
+    if !valid_stored_id(id, QX_RULE_SOURCE_PREFIX) {
+        return Err(SubscriptionStoreError::StoredSourceUnavailable);
+    }
+    let path = qx_rule_cache_dir(directory).join(format!("{id}.qxrules"));
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(SubscriptionStoreError::StoredSourceUnavailable),
+    };
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() > MAX_QX_RULE_SOURCE_CONTENT_BYTES as u64
+    {
+        return Err(SubscriptionStoreError::StoredSourceUnavailable);
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options
+        .open(&path)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_QX_RULE_SOURCE_CONTENT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    if bytes.len() > MAX_QX_RULE_SOURCE_CONTENT_BYTES {
+        return Err(SubscriptionStoreError::StoredSourceUnavailable);
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)
+}
+
+fn remove_qx_rule_cache(directory: &Path, id: &str) {
+    if valid_stored_id(id, QX_RULE_SOURCE_PREFIX) {
+        let path = qx_rule_cache_dir(directory).join(format!("{id}.qxrules"));
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn save_qx_rule_source_in(
     directory: &Path,
     url_input: &str,
@@ -24,7 +98,6 @@ pub(crate) fn save_qx_rule_source_in(
     save_named_qx_rule_source_in(directory, url_input, "", target_policy, content)
 }
 
-#[cfg(not(windows))]
 pub(crate) fn save_named_qx_rule_source_in(
     directory: &Path,
     url_input: &str,
@@ -32,6 +105,7 @@ pub(crate) fn save_named_qx_rule_source_in(
     target_policy: &str,
     content: &str,
 ) -> Result<SaveQxRuleSourceOutcome, SubscriptionStoreError> {
+    require_clean_absolute_store(directory)?;
     let source = SecretUrl::parse_https(url_input)
         .map_err(|_error| SubscriptionStoreError::InvalidSource)?;
     let name = normalize_qx_rule_source_name(name)?;
@@ -45,20 +119,19 @@ pub(crate) fn save_named_qx_rule_source_in(
         return Ok(SaveQxRuleSourceOutcome::Existing(existing));
     }
     let id = next_stored_source_id(QX_RULE_SOURCE_PREFIX);
-    let file_name = format!("{id}{QX_RULE_SOURCE_SUFFIX}");
     let last_successful_update_unix_secs = current_unix_secs();
-    let contents = encode_qx_rule_source(QxRuleSourceEncoding {
-        id: &id,
-        url_input,
-        name: name.as_deref(),
-        target_policy: &target_policy,
-        content,
+    write_qx_rule_cache(directory, &id, content)?;
+    let record = RuleSourceRecord {
+        id: id.clone(),
+        name: name.clone(),
+        url: url_input.to_owned(),
+        target: target_policy.as_str().to_owned(),
         enabled: true,
-        refresh_interval: RemoteSourceRefreshInterval::Manual,
-        last_successful_update_unix_secs,
-    })?;
-    write_config_entry_bytes(directory, &file_name, contents.as_bytes())
-        .map_err(|_error| SubscriptionStoreError::StoreUnavailable)?;
+        refresh: Some(RemoteSourceRefreshInterval::Manual.key().to_owned()),
+        content: None,
+        last_success: Some(last_successful_update_unix_secs),
+    };
+    upsert_rule_source_record(directory, record)?;
     Ok(SaveQxRuleSourceOutcome::Created(StoredQxRuleSource {
         id,
         name,
@@ -73,61 +146,20 @@ pub(crate) fn save_named_qx_rule_source_in(
     }))
 }
 
-#[cfg(windows)]
-pub(crate) fn save_named_qx_rule_source_in(
-    _directory: &Path,
-    _url_input: &str,
-    _name: &str,
-    _target_policy: &str,
-    _content: &str,
-) -> Result<SaveQxRuleSourceOutcome, SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(all(windows, test))]
-pub(crate) fn save_qx_rule_source_in(
-    _directory: &Path,
-    _url_input: &str,
-    _target_policy: &str,
-    _content: &str,
-) -> Result<SaveQxRuleSourceOutcome, SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(not(windows))]
 pub(crate) fn load_qx_rule_sources_in(
     directory: &Path,
 ) -> Result<Vec<StoredQxRuleSource>, SubscriptionStoreError> {
-    let mut sources = Vec::new();
-    let Some(entries) = private_store_entries(directory)? else {
-        return Ok(sources);
-    };
-    for path in entries {
-        let Some(file_name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
-            continue;
-        };
-        let Some(id) = file_name.strip_suffix(QX_RULE_SOURCE_SUFFIX) else {
-            continue;
-        };
-        if !valid_stored_id(id, QX_RULE_SOURCE_PREFIX) {
-            continue;
-        }
-        let contents = read_private_source_allow_empty_max(&path, MAX_QX_RULE_SOURCE_FILE_BYTES)?;
-        sources.push(decode_qx_rule_source(&contents, id)?);
+    require_clean_absolute_store(directory)?;
+    let doc = crate::config_jsonc::load(directory)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    let mut sources = Vec::with_capacity(doc.rule_sources.len());
+    for record in doc.rule_sources {
+        sources.push(decode_qx_rule_record(directory, &record)?);
     }
     sources.sort_by(|left, right| left.id.cmp(&right.id));
     Ok(sources)
 }
 
-#[cfg(windows)]
-#[allow(clippy::unnecessary_wraps)]
-pub(crate) fn load_qx_rule_sources_in(
-    _directory: &Path,
-) -> Result<Vec<StoredQxRuleSource>, SubscriptionStoreError> {
-    Ok(Vec::new())
-}
-
-#[cfg(not(windows))]
 pub(crate) fn remove_qx_rule_source_in(
     directory: &Path,
     id: &str,
@@ -136,113 +168,76 @@ pub(crate) fn remove_qx_rule_source_in(
     if !valid_stored_id(id, QX_RULE_SOURCE_PREFIX) {
         return Err(SubscriptionStoreError::StoreUnavailable);
     }
-    remove_private_source(&directory.join(format!("{id}{QX_RULE_SOURCE_SUFFIX}")))
+    crate::config_jsonc::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            doc.rule_sources.retain(|src| src.id != id);
+            Ok(())
+        },
+    )?;
+    remove_qx_rule_cache(directory, id);
+    Ok(())
 }
 
-#[cfg(windows)]
-pub(crate) fn remove_qx_rule_source_in(
-    _directory: &Path,
-    _id: &str,
-) -> Result<(), SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(not(windows))]
 pub(crate) fn update_qx_rule_source_refresh_interval_in(
     directory: &Path,
     id: &str,
     refresh_interval: RemoteSourceRefreshInterval,
 ) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    let decoded = read_qx_rule_source_by_id_in(directory, id)?;
-    write_qx_rule_source_in(
-        directory,
-        QxRuleSourceWrite {
-            id,
-            url_input: &decoded.url_input,
-            name: decoded.stored.name.as_deref(),
-            target_policy: decoded.stored.target_policy.as_str(),
-            content: &decoded.stored.content,
-            enabled: decoded.stored.enabled,
-            refresh_interval,
-            last_successful_update_unix_secs: decoded.stored.last_successful_update_unix_secs,
-        },
-    )
+    let mut record = find_rule_source_record_by_id(directory, id)?;
+    record.refresh = Some(refresh_interval.key().to_owned());
+    let stored = decode_qx_rule_record(directory, &record)
+        .map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    upsert_rule_source_record(directory, record)?;
+    Ok(stored)
 }
 
-#[cfg(windows)]
-pub(crate) fn update_qx_rule_source_refresh_interval_in(
-    _directory: &Path,
-    _id: &str,
-    _refresh_interval: RemoteSourceRefreshInterval,
-) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(not(windows))]
 pub(crate) fn update_qx_rule_source_name_in(
     directory: &Path,
     id: &str,
     name: &str,
 ) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    let name = normalize_qx_rule_source_name(name)?;
-    let decoded = read_qx_rule_source_by_id_in(directory, id)?;
-    write_qx_rule_source_in(
-        directory,
-        QxRuleSourceWrite {
-            id,
-            url_input: &decoded.url_input,
-            name: name.as_deref(),
-            target_policy: decoded.stored.target_policy.as_str(),
-            content: &decoded.stored.content,
-            enabled: decoded.stored.enabled,
-            refresh_interval: decoded.stored.refresh_interval,
-            last_successful_update_unix_secs: decoded.stored.last_successful_update_unix_secs,
-        },
-    )
+    let mut record = find_rule_source_record_by_id(directory, id)?;
+    record.name = normalize_qx_rule_source_name(name)?;
+    let stored = decode_qx_rule_record(directory, &record)
+        .map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    upsert_rule_source_record(directory, record)?;
+    Ok(stored)
 }
 
-#[cfg(windows)]
-pub(crate) fn update_qx_rule_source_name_in(
-    _directory: &Path,
-    _id: &str,
-    _name: &str,
-) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(not(windows))]
 pub(crate) fn update_qx_rule_source_target_in(
     directory: &Path,
     id: &str,
     target_policy: &str,
 ) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    let decoded = read_qx_rule_source_by_id_in(directory, id)?;
-    write_qx_rule_source_in(
-        directory,
-        QxRuleSourceWrite {
-            id,
-            url_input: &decoded.url_input,
-            name: decoded.stored.name.as_deref(),
-            target_policy,
-            content: &decoded.stored.content,
-            enabled: decoded.stored.enabled,
-            refresh_interval: decoded.stored.refresh_interval,
-            last_successful_update_unix_secs: decoded.stored.last_successful_update_unix_secs,
-        },
-    )
+    let target_policy =
+        Name::parse(target_policy).map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    let mut record = find_rule_source_record_by_id(directory, id)?;
+    target_policy.as_str().clone_into(&mut record.target);
+    let stored = decode_qx_rule_record(directory, &record)
+        .map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    upsert_rule_source_record(directory, record)?;
+    Ok(stored)
 }
 
-#[cfg(windows)]
-pub(crate) fn update_qx_rule_source_target_in(
-    _directory: &Path,
-    _id: &str,
-    _target_policy: &str,
+pub(crate) fn update_qx_rule_source_enabled_in(
+    directory: &Path,
+    id: &str,
+    enabled: bool,
 ) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
+    let mut record = find_rule_source_record_by_id(directory, id)?;
+    record.enabled = enabled;
+    let stored = decode_qx_rule_record(directory, &record)
+        .map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    upsert_rule_source_record(directory, record)?;
+    Ok(stored)
 }
 
-#[cfg(not(windows))]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Atomic update of all QX rule source fields"
+)]
 pub(crate) fn replace_qx_rule_source_definition_in(
     directory: &Path,
     id: &str,
@@ -253,101 +248,48 @@ pub(crate) fn replace_qx_rule_source_definition_in(
     refresh_interval: RemoteSourceRefreshInterval,
     last_successful_update_unix_secs: u64,
 ) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    let decoded = read_qx_rule_source_by_id_in(directory, id)?;
-    let name = normalize_qx_rule_source_name(name)?;
-    write_qx_rule_source_in(
-        directory,
-        QxRuleSourceWrite {
-            id,
-            url_input,
-            name: name.as_deref(),
-            target_policy,
-            content,
-            enabled: decoded.stored.enabled,
-            refresh_interval,
-            last_successful_update_unix_secs,
-        },
-    )
+    require_clean_absolute_store(directory)?;
+    let source =
+        SecretUrl::parse_https(url_input).map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    if load_qx_rule_sources_in(directory)?
+        .into_iter()
+        .any(|stored| stored.id != id && stored.source == source)
+    {
+        return Err(SubscriptionStoreError::InvalidSource);
+    }
+    let mut record = find_rule_source_record_by_id(directory, id)?;
+    let validated_name = normalize_qx_rule_source_name(name)?;
+    let validated_target =
+        Name::parse(target_policy).map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    validate_qx_rule_source_content(content)?;
+    write_qx_rule_cache(directory, id, content)?;
+    url_input.clone_into(&mut record.url);
+    record.name = validated_name;
+    validated_target.as_str().clone_into(&mut record.target);
+    record.refresh = Some(refresh_interval.key().to_owned());
+    record.content = None;
+    record.last_success = Some(last_successful_update_unix_secs);
+    let stored = decode_qx_rule_record(directory, &record)
+        .map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    upsert_rule_source_record(directory, record)?;
+    Ok(stored)
 }
 
-#[cfg(not(windows))]
-pub(crate) fn update_qx_rule_source_enabled_in(
-    directory: &Path,
-    id: &str,
-    enabled: bool,
-) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    let decoded = read_qx_rule_source_by_id_in(directory, id)?;
-    write_qx_rule_source_in(
-        directory,
-        QxRuleSourceWrite {
-            id,
-            url_input: &decoded.url_input,
-            name: decoded.stored.name.as_deref(),
-            target_policy: decoded.stored.target_policy.as_str(),
-            content: &decoded.stored.content,
-            enabled,
-            refresh_interval: decoded.stored.refresh_interval,
-            last_successful_update_unix_secs: decoded.stored.last_successful_update_unix_secs,
-        },
-    )
-}
-
-#[cfg(windows)]
-pub(crate) fn update_qx_rule_source_enabled_in(
-    _directory: &Path,
-    _id: &str,
-    _enabled: bool,
-) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn replace_qx_rule_source_definition_in(
-    _directory: &Path,
-    _id: &str,
-    _name: &str,
-    _url_input: &str,
-    _target_policy: &str,
-    _content: &str,
-    _refresh_interval: RemoteSourceRefreshInterval,
-    _last_successful_update_unix_secs: u64,
-) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
-}
-
-#[cfg(not(windows))]
 pub(crate) fn replace_qx_rule_source_content_in(
     directory: &Path,
     id: &str,
     content: &str,
     last_successful_update_unix_secs: u64,
 ) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
+    let mut record = find_rule_source_record_by_id(directory, id)?;
     validate_qx_rule_source_content(content)?;
-    let decoded = read_qx_rule_source_by_id_in(directory, id)?;
-    write_qx_rule_source_in(
-        directory,
-        QxRuleSourceWrite {
-            id,
-            url_input: &decoded.url_input,
-            name: decoded.stored.name.as_deref(),
-            target_policy: decoded.stored.target_policy.as_str(),
-            content,
-            enabled: decoded.stored.enabled,
-            refresh_interval: decoded.stored.refresh_interval,
-            last_successful_update_unix_secs,
-        },
-    )
-}
-
-#[cfg(windows)]
-pub(crate) fn replace_qx_rule_source_content_in(
-    _directory: &Path,
-    _id: &str,
-    _content: &str,
-    _last_successful_update_unix_secs: u64,
-) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    Err(SubscriptionStoreError::StoreUnavailable)
+    write_qx_rule_cache(directory, id, content)?;
+    record.content = None;
+    record.last_success = Some(last_successful_update_unix_secs);
+    let stored = decode_qx_rule_record(directory, &record)
+        .map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    upsert_rule_source_record(directory, record)?;
+    Ok(stored)
 }
 
 pub(crate) fn apply_qx_rule_sources(
@@ -414,240 +356,89 @@ fn qx_rule_target_policy(
     }
 }
 
-#[cfg(not(windows))]
-struct DecodedQxRuleSource {
-    stored: StoredQxRuleSource,
-    url_input: String,
-}
-
-#[cfg(not(windows))]
-fn read_qx_rule_source_by_id_in(
+fn find_rule_source_record_by_id(
     directory: &Path,
     id: &str,
-) -> Result<DecodedQxRuleSource, SubscriptionStoreError> {
+) -> Result<RuleSourceRecord, SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
-    let file_name = qx_rule_source_file_name(id)?;
-    let contents = read_private_source_allow_empty_max(
-        &directory.join(file_name),
-        MAX_QX_RULE_SOURCE_FILE_BYTES,
-    )?;
-    decode_qx_rule_source_with_url(&contents, id)
+    if !valid_stored_id(id, QX_RULE_SOURCE_PREFIX) {
+        return Err(SubscriptionStoreError::StoredSourceUnavailable);
+    }
+    let doc = crate::config_jsonc::load(directory)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    doc.rule_sources
+        .into_iter()
+        .find(|src| src.id == id)
+        .ok_or(SubscriptionStoreError::StoredSourceUnavailable)
 }
 
-#[cfg(not(windows))]
-#[derive(Clone, Copy)]
-struct QxRuleSourceWrite<'a> {
-    id: &'a str,
-    url_input: &'a str,
-    name: Option<&'a str>,
-    target_policy: &'a str,
-    content: &'a str,
-    enabled: bool,
-    refresh_interval: RemoteSourceRefreshInterval,
-    last_successful_update_unix_secs: u64,
-}
-
-#[cfg(not(windows))]
-fn write_qx_rule_source_in(
+fn upsert_rule_source_record(
     directory: &Path,
-    write: QxRuleSourceWrite<'_>,
+    record: RuleSourceRecord,
+) -> Result<(), SubscriptionStoreError> {
+    crate::config_jsonc::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |doc| {
+            if let Some(slot) = doc.rule_sources.iter_mut().find(|s| s.id == record.id) {
+                *slot = record;
+            } else {
+                doc.rule_sources.push(record);
+            }
+            doc.rule_sources.sort_by(|a, b| a.id.cmp(&b.id));
+            Ok(())
+        },
+    )
+}
+
+fn decode_qx_rule_record(
+    directory: &Path,
+    record: &RuleSourceRecord,
 ) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    let source = SecretUrl::parse_https(write.url_input)
-        .map_err(|_error| SubscriptionStoreError::InvalidSource)?;
-    let name = match write.name {
-        Some(name) => normalize_qx_rule_source_name(name)?,
+    if !valid_stored_id(&record.id, QX_RULE_SOURCE_PREFIX) {
+        return Err(SubscriptionStoreError::StoredSourceUnavailable);
+    }
+    let source = SecretUrl::parse_https(&record.url)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    let name = match record.name.as_deref() {
+        Some(raw) => Some(
+            validate_subscription_source_name(raw)
+                .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?,
+        ),
         None => None,
     };
     let target_policy =
-        Name::parse(write.target_policy).map_err(|_error| SubscriptionStoreError::InvalidSource)?;
-    let (rule_count, diagnostic_count) = validate_qx_rule_source_content(write.content)?;
-    let contents = encode_qx_rule_source(QxRuleSourceEncoding {
-        id: write.id,
-        url_input: write.url_input,
-        name: name.as_deref(),
-        target_policy: &target_policy,
-        content: write.content,
-        enabled: write.enabled,
-        refresh_interval: write.refresh_interval,
-        last_successful_update_unix_secs: write.last_successful_update_unix_secs,
-    })?;
-    let file_name = qx_rule_source_file_name(write.id)?;
-    write_config_entry_bytes(directory, &file_name, contents.as_bytes())
-        .map_err(|_error| SubscriptionStoreError::StoreUnavailable)?;
+        Name::parse(&record.target).map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    let refresh_interval = match record.refresh.as_deref() {
+        Some(key) => RemoteSourceRefreshInterval::parse_key(key)
+            .ok_or(SubscriptionStoreError::StoredSourceUnavailable)?,
+        None => RemoteSourceRefreshInterval::default(),
+    };
+    let content = match read_qx_rule_cache(directory, &record.id)? {
+        Some(cached) => cached,
+        None => record
+            .content
+            .as_deref()
+            .filter(|text| !text.is_empty() && *text != "<re-downloaded on import>")
+            .map(str::to_owned)
+            .ok_or(SubscriptionStoreError::StoredSourceUnavailable)?,
+    };
+    let (rule_count, diagnostic_count) = validate_qx_rule_source_content(&content)
+        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
     Ok(StoredQxRuleSource {
-        id: write.id.to_owned(),
+        id: record.id.clone(),
         name,
         source,
-        enabled: write.enabled,
-        target_policy,
-        content: write.content.to_owned(),
-        rule_count,
-        diagnostic_count,
-        refresh_interval: write.refresh_interval,
-        last_successful_update_unix_secs: write.last_successful_update_unix_secs,
-    })
-}
-
-#[cfg(not(windows))]
-fn qx_rule_source_file_name(id: &str) -> Result<String, SubscriptionStoreError> {
-    if valid_stored_id(id, QX_RULE_SOURCE_PREFIX) {
-        Ok(format!("{id}{QX_RULE_SOURCE_SUFFIX}"))
-    } else {
-        Err(SubscriptionStoreError::StoreUnavailable)
-    }
-}
-
-#[derive(Clone, Copy)]
-#[cfg(not(windows))]
-struct QxRuleSourceEncoding<'a> {
-    id: &'a str,
-    url_input: &'a str,
-    name: Option<&'a str>,
-    target_policy: &'a Name,
-    content: &'a str,
-    enabled: bool,
-    refresh_interval: RemoteSourceRefreshInterval,
-    last_successful_update_unix_secs: u64,
-}
-
-#[cfg(not(windows))]
-fn encode_qx_rule_source(
-    write: QxRuleSourceEncoding<'_>,
-) -> Result<String, SubscriptionStoreError> {
-    let QxRuleSourceEncoding {
-        id,
-        url_input,
-        name,
+        enabled: record.enabled,
         target_policy,
         content,
-        enabled,
+        rule_count,
+        diagnostic_count,
         refresh_interval,
-        last_successful_update_unix_secs,
-    } = write;
-    if !valid_stored_id(id, QX_RULE_SOURCE_PREFIX) {
-        return Err(SubscriptionStoreError::InvalidSource);
-    }
-    SecretUrl::parse_https(url_input).map_err(|_error| SubscriptionStoreError::InvalidSource)?;
-    let name = match name {
-        Some(name) => normalize_qx_rule_source_name(name)?,
-        None => None,
-    };
-    validate_qx_rule_source_content(content)?;
-    let mut lines = vec![
-        QX_RULE_SOURCE_VERSION.to_owned(),
-        format!("id\t{id}"),
-        format!("url\t{}", encode_hex(url_input)),
-    ];
-    if let Some(name) = name.as_ref() {
-        lines.push(format!("name\t{}", encode_hex(name)));
-    }
-    lines.extend([
-        format!("target\t{}", encode_hex(target_policy.as_str())),
-        format!("content\t{}", encode_hex(content)),
-        format!("enabled\t{}", u8::from(enabled)),
-        format!("refresh\t{}", refresh_interval.key()),
-        format!("last-success\t{last_successful_update_unix_secs}"),
-    ]);
-    Ok(lines.join("\n"))
-}
-
-#[cfg(not(windows))]
-fn decode_qx_rule_source(
-    contents: &str,
-    expected_id: &str,
-) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
-    decode_qx_rule_source_with_url(contents, expected_id).map(|decoded| decoded.stored)
-}
-
-#[cfg(not(windows))]
-fn decode_qx_rule_source_with_url(
-    contents: &str,
-    expected_id: &str,
-) -> Result<DecodedQxRuleSource, SubscriptionStoreError> {
-    let mut lines = contents.lines();
-    let version = lines.next();
-    if !matches!(
-        version,
-        Some(
-            QX_RULE_SOURCE_VERSION
-                | LEGACY_MANIS_QX_RULE_SOURCE_VERSION_V2
-                | LEGACY_MANIS_QX_RULE_SOURCE_VERSION
-                | LEGACY_RELAY_QX_RULE_SOURCE_VERSION
-        )
-    ) {
-        return Err(SubscriptionStoreError::StoredSourceUnavailable);
-    }
-    let mut id = None;
-    let mut url = None;
-    let mut name = None;
-    let mut target = None;
-    let mut content = None;
-    let mut enabled = None;
-    let mut refresh_interval = None;
-    let mut last_successful_update_unix_secs = None;
-    for line in lines {
-        let fields = line.split('\t').collect::<Vec<_>>();
-        match fields.as_slice() {
-            ["id", value] if id.is_none() => id = Some((*value).to_owned()),
-            ["url", value] if url.is_none() => url = Some(decode_hex(value)?),
-            ["name", value] if version == Some(QX_RULE_SOURCE_VERSION) && name.is_none() => {
-                name = Some(validate_subscription_source_name(&decode_hex(value)?)?);
-            }
-            ["target", value] if target.is_none() => target = Some(decode_hex(value)?),
-            ["content", value] if content.is_none() => content = Some(decode_hex(value)?),
-            ["enabled", value] if enabled.is_none() => {
-                enabled = Some(match *value {
-                    "0" => false,
-                    "1" => true,
-                    _ => return Err(SubscriptionStoreError::StoredSourceUnavailable),
-                });
-            }
-            ["refresh", value] if refresh_interval.is_none() => {
-                refresh_interval = Some(
-                    RemoteSourceRefreshInterval::parse_key(value)
-                        .ok_or(SubscriptionStoreError::StoredSourceUnavailable)?,
-                );
-            }
-            ["last-success", value] if last_successful_update_unix_secs.is_none() => {
-                last_successful_update_unix_secs = Some(
-                    value
-                        .parse::<u64>()
-                        .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?,
-                );
-            }
-            _ => return Err(SubscriptionStoreError::StoredSourceUnavailable),
-        }
-    }
-    let id = id.ok_or(SubscriptionStoreError::StoredSourceUnavailable)?;
-    if id != expected_id || !valid_stored_id(&id, QX_RULE_SOURCE_PREFIX) {
-        return Err(SubscriptionStoreError::StoredSourceUnavailable);
-    }
-    let url_input = url.ok_or(SubscriptionStoreError::StoredSourceUnavailable)?;
-    let source = SecretUrl::parse_https(&url_input)
-        .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?;
-    let target_policy =
-        Name::parse(&target.ok_or(SubscriptionStoreError::StoredSourceUnavailable)?)
-            .map_err(|_error| SubscriptionStoreError::StoredSourceUnavailable)?;
-    let content = content.ok_or(SubscriptionStoreError::StoredSourceUnavailable)?;
-    let (rule_count, diagnostic_count) = validate_qx_rule_source_content(&content)?;
-    Ok(DecodedQxRuleSource {
-        stored: StoredQxRuleSource {
-            id,
-            name,
-            source,
-            enabled: enabled.unwrap_or(true),
-            target_policy,
-            content,
-            rule_count,
-            diagnostic_count,
-            refresh_interval: refresh_interval.unwrap_or_default(),
-            last_successful_update_unix_secs: last_successful_update_unix_secs.unwrap_or_default(),
-        },
-        url_input,
+        last_successful_update_unix_secs: record.last_success.unwrap_or_default(),
     })
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 fn validate_qx_rule_source_content(
     content: &str,
 ) -> Result<(usize, usize), SubscriptionStoreError> {

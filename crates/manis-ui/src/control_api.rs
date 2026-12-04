@@ -300,7 +300,7 @@ mod tests {
             Some("233boy-tcp-66.98.118.202")
         );
 
-        // SelectPolicy persists to config.toml and updates explain immediately
+        // SelectPolicy persists to config.jsonc and updates explain immediately
         let switched = execute_in_store(
             &store,
             &ControlRequest::SelectPolicy(SelectPolicyParams {

@@ -60,11 +60,11 @@ IP-CIDR,192.0.2.0/24,DIRECT
     #[cfg(unix)]
     {
         assert_eq!(fs::metadata(&store)?.permissions().mode() & 0o077, 0);
-        let entry = fs::read_dir(&store)?.next().ok_or("stored QX file")??;
-        assert_eq!(entry.metadata()?.permissions().mode() & 0o077, 0);
-        let stored_bytes = fs::read(entry.path())?;
-        let stored_text = String::from_utf8(stored_bytes)?;
-        assert!(!stored_text.contains("fixture-secret"));
+        let config_path = store.join("config.jsonc");
+        assert_eq!(fs::metadata(&config_path)?.permissions().mode() & 0o077, 0);
+        let stored_text = fs::read_to_string(&config_path)?;
+        assert!(stored_text.contains("\"ruleSources\""));
+        assert!(!stored_text.contains("HOST-KEYWORD,google,PROXY"));
     }
 
     super::remove_qx_rule_source_in(&store, &stored.id)?;
@@ -91,14 +91,8 @@ fn qx_rule_source_custom_name_round_trips_and_can_reset() -> Result<(), Box<dyn 
     assert_eq!(stored.name.as_deref(), Some("机场规则"));
     let loaded = super::load_qx_rule_sources_in(&store)?;
     assert_eq!(loaded, vec![stored.clone()]);
-    let stored_text = crate::config_toml::read_entry(
-        &store,
-        &format!("{}{}", stored.id, super::QX_RULE_SOURCE_SUFFIX),
-        4 * 1024 * 1024,
-    )?
-    .expect("stored QX source");
-    assert!(stored_text.starts_with(super::QX_RULE_SOURCE_VERSION));
-    assert!(stored_text.contains(&format!("name\t{}", super::encode_hex("机场规则"))));
+    let stored_text = crate::config_jsonc::read_source(&store)?;
+    assert!(stored_text.contains("\"name\": \"机场规则\""));
 
     let reset = super::update_qx_rule_source_name_in(&store, &stored.id, "   ")?;
     assert_eq!(reset.name, None);
@@ -189,15 +183,10 @@ fn qx_rule_source_invalid_name_does_not_damage_existing_file()
         "DOMAIN-SUFFIX,example.com,PROXY\n",
     )?
     .into_source();
-    let name = format!("{}{}", stored.id, super::QX_RULE_SOURCE_SUFFIX);
-    let before =
-        crate::config_toml::read_entry(&store, &name, 4 * 1024 * 1024)?.expect("stored QX source");
+    let before = crate::config_jsonc::read_source(&store)?;
 
     assert!(super::update_qx_rule_source_name_in(&store, &stored.id, "bad\nname").is_err());
-    assert_eq!(
-        crate::config_toml::read_entry(&store, &name, 4 * 1024 * 1024)?.expect("stored QX source"),
-        before
-    );
+    assert_eq!(crate::config_jsonc::read_source(&store)?, before);
     assert_eq!(
         super::load_qx_rule_sources_in(&store)?
             .into_iter()
@@ -516,78 +505,38 @@ fn qx_rule_source_target_update_preserves_source_and_refresh_metadata()
 
 #[cfg(not(windows))]
 #[test]
-fn qx_rule_sources_read_legacy_v1_without_refresh_metadata()
+fn qx_rule_sources_support_inline_content_fallback_in_config_jsonc()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = test_temp_dir("manis-qx-rule-legacy-refresh");
+    let root = test_temp_dir("manis-qx-rule-inline-jsonc");
     let store = root.join("subscriptions");
     fs::create_dir(&store)?;
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
     let id = "qx-rule-feed";
     let content = "DOMAIN-KEYWORD,google,PROXY\n";
-    let legacy = [
-        super::LEGACY_MANIS_QX_RULE_SOURCE_VERSION.to_owned(),
-        format!("id\t{id}"),
-        format!(
-            "url\t{}",
-            super::encode_hex("https://rules.example.invalid/list?token=fixture-secret")
-        ),
-        format!("target\t{}", super::encode_hex("Proxy")),
-        format!("content\t{}", super::encode_hex(content)),
-    ]
-    .join("\n");
-    let path = store.join(format!("{id}{}", super::QX_RULE_SOURCE_SUFFIX));
-    fs::write(&path, legacy)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-
-    let loaded = super::load_qx_rule_sources_in(&store)?
-        .into_iter()
-        .next()
-        .ok_or("legacy qx source")?;
-    assert_eq!(loaded.id, id);
-    assert_eq!(loaded.name, None);
-    assert_eq!(loaded.content, content);
-    assert!(loaded.enabled);
-    assert_eq!(
-        loaded.refresh_interval,
-        super::RemoteSourceRefreshInterval::Manual
+    let jsonc = format!(
+        r#"{{
+  "format": "manis-config-v2",
+  "ruleSources": [
+    {{
+      "id": "{id}",
+      "url": "https://rules.example.invalid/list?token=fixture-secret",
+      "target": "Proxy",
+      "enabled": true,
+      "refresh": "1h",
+      "lastSuccess": 123,
+      "content": "DOMAIN-KEYWORD,google,PROXY\n"
+    }}
+  ]
+}}"#
     );
-    assert_eq!(loaded.last_successful_update_unix_secs, 0);
-
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[cfg(not(windows))]
-#[test]
-fn qx_rule_sources_read_legacy_v2_without_custom_name() -> Result<(), Box<dyn std::error::Error>> {
-    let root = test_temp_dir("manis-qx-rule-legacy-v2-name");
-    let store = root.join("subscriptions");
-    fs::create_dir(&store)?;
-    fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
-    let id = "qx-rule-feed";
-    let content = "DOMAIN-KEYWORD,google,PROXY\n";
-    let legacy = [
-        super::LEGACY_MANIS_QX_RULE_SOURCE_VERSION_V2.to_owned(),
-        format!("id\t{id}"),
-        format!(
-            "url\t{}",
-            super::encode_hex("https://rules.example.invalid/list?token=fixture-secret")
-        ),
-        format!("target\t{}", super::encode_hex("Proxy")),
-        format!("content\t{}", super::encode_hex(content)),
-        "enabled\t1".to_owned(),
-        "refresh\t1h".to_owned(),
-        "last-success\t123".to_owned(),
-    ]
-    .join("\n");
-    let path = store.join(format!("{id}{}", super::QX_RULE_SOURCE_SUFFIX));
-    fs::write(&path, legacy)?;
+    let path = store.join("config.jsonc");
+    fs::write(&path, jsonc)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
 
     let loaded = super::load_qx_rule_sources_in(&store)?
         .into_iter()
         .next()
-        .ok_or("legacy v2 qx source")?;
+        .ok_or("inline jsonc qx source")?;
     assert_eq!(loaded.id, id);
     assert_eq!(loaded.name, None);
     assert_eq!(loaded.content, content);
