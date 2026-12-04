@@ -1552,4 +1552,99 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(outer_scroll.offset().y > outer_scrolled_y);
     }
+
+    #[gpui::test]
+    fn nested_uniform_list_coexists_with_outer_smooth_scroll_bounce_viewport(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct SmoothOuterHarness {
+            outer_scroll: gpui::ScrollHandle,
+            inner_scroll: super::NestedUniformListScroll,
+        }
+
+        impl Render for SmoothOuterHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                use gpui::StatefulInteractiveElement as _;
+
+                let list = gpui::uniform_list("nested-smooth-list", 40, |range, _, _| {
+                    range
+                        .map(|index| div().h(px(30.0)).w_full().child(format!("Row {index}")))
+                        .collect()
+                });
+                crate::smooth_scroll::smooth_scroll_viewport(
+                    "outer-smooth-viewport",
+                    &self.outer_scroll,
+                    div()
+                        .id("outer-smooth-scroll")
+                        .debug_selector(|| "outer-smooth-scroll".into())
+                        .size_full()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .child(div().h(px(260.0)).flex_shrink_0().child("Header"))
+                        .child(
+                            super::nested_uniform_list_viewport(
+                                "nested-smooth-viewport",
+                                "nested-smooth-scrollbar",
+                                px(180.0),
+                                list,
+                                &self.inner_scroll,
+                            )
+                            .debug_selector(|| "nested-smooth-viewport".into()),
+                        ),
+                )
+                .w(px(400.0))
+                .h(px(300.0))
+            }
+        }
+
+        cx.update(crate::init);
+        let outer_scroll = gpui::ScrollHandle::new();
+        let inner_scroll = super::NestedUniformListScroll::new();
+        let (_, cx) = cx.add_window_view(|_, _| SmoothOuterHarness {
+            outer_scroll: outer_scroll.clone(),
+            inner_scroll: inner_scroll.clone(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let outer_bounds = cx.debug_bounds("outer-smooth-scroll").unwrap();
+        let outer_top = outer_bounds.origin + gpui::point(px(20.0), px(20.0));
+        cx.simulate_mouse_move(outer_top, None, Modifiers::none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: outer_top,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-200.0))),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let outer_scrolled_y = outer_scroll.offset().y;
+        assert!(outer_scrolled_y < px(-100.0));
+
+        // Pixel scroll inside the nested list scrolls only the inner list, not outer ScrollBounce.
+        let inside_list = cx.debug_bounds("nested-smooth-viewport").unwrap().center();
+        cx.simulate_mouse_move(inside_list, None, Modifiers::none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: inside_list,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-150.0))),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(inner_scroll.base_handle().offset().y < px(-100.0));
+        assert_eq!(outer_scroll.offset().y, outer_scrolled_y);
+
+        // Once back at top of inner list, a fresh upward pixel gesture chains to outer ScrollBounce.
+        inner_scroll
+            .base_handle()
+            .set_offset(gpui::point(px(0.0), px(0.0)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: inside_list,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(60.0))),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(outer_scroll.offset().y > outer_scrolled_y);
+    }
 }

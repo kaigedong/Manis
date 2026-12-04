@@ -461,7 +461,10 @@ internal fun TailscaleSubpage(
                             ) {
                                 ManisMeta(tr("生效分流", "Active routes"))
                                 Text(
-                                    "$TAILSCALE_IPV4_CIDR · $TAILSCALE_IPV6_CIDR · *.ts.net",
+                                    tr(
+                                        "$TAILSCALE_IPV4_CIDR · $TAILSCALE_IPV6_CIDR · 本组网 *.ts.net",
+                                        "$TAILSCALE_IPV4_CIDR · $TAILSCALE_IPV6_CIDR · tailnet *.ts.net",
+                                    ),
                                     style = ManisType.data,
                                     color = colors.textSecondary,
                                 )
@@ -640,8 +643,8 @@ internal fun TailscaleSubpage(
                     SettingsGroup(
                         header = tr("内网网段分流（CIDR）", "LAN Subnet Routes (CIDR)"),
                         footer = tr(
-                            "开启时 $TAILSCALE_IPV4_CIDR、$TAILSCALE_IPV6_CIDR 与 *.ts.net 自动置顶分流；可额外添加家庭或公司子网（如 192.168.1.0/24）。",
-                            "$TAILSCALE_IPV4_CIDR, $TAILSCALE_IPV6_CIDR, and *.ts.net are always routed automatically. Add LAN CIDRs like 192.168.1.0/24 below.",
+                            "开启时 $TAILSCALE_IPV4_CIDR、$TAILSCALE_IPV6_CIDR 及解析到内网 IP 的 *.ts.net 自动置顶分流（外部公网 Funnel 仍走正常分流）；可额外添加家庭或公司子网（如 192.168.1.0/24）。",
+                            "$TAILSCALE_IPV4_CIDR, $TAILSCALE_IPV6_CIDR, and *.ts.net hosts resolving to Tailscale IPs are routed automatically (public Funnel hosts use normal rules). Add LAN CIDRs like 192.168.1.0/24 below.",
                         ),
                     ) {
                         Column(

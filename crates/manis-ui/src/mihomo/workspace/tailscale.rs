@@ -278,9 +278,12 @@ mod tests {
         let idx_ts_v6 = enabled_yaml
             .find("IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve")
             .expect("ts v6 rule");
-        let idx_ts_dns = enabled_yaml
-            .find("DOMAIN-SUFFIX,ts.net,Tailscale")
-            .expect("ts.net rule");
+        let idx_ts_dns_v4 = enabled_yaml
+            .find("AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR,100.64.0.0/10)),Tailscale")
+            .expect("ts.net ipv4 rule");
+        let idx_ts_dns_v6 = enabled_yaml
+            .find("AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR6,fd7a:115c:a1e0::/48)),Tailscale")
+            .expect("ts.net ipv6 rule");
         let idx_home = enabled_yaml
             .find("IP-CIDR,192.168.3.0/24,Tailscale,no-resolve")
             .expect("home subnet rule");
@@ -289,9 +292,11 @@ mod tests {
             .expect("lan cidr rule");
         let idx_lan_geo = enabled_yaml.find("GEOIP,CN,DIRECT").expect("geoip cn rule");
         let idx_match = enabled_yaml.find("MATCH,DIRECT").expect("match direct");
+        assert!(!enabled_yaml.contains("DOMAIN-SUFFIX,ts.net,Tailscale"));
         assert!(idx_ts_v4 < idx_ts_v6);
-        assert!(idx_ts_v6 < idx_ts_dns);
-        assert!(idx_ts_dns < idx_home);
+        assert!(idx_ts_v6 < idx_ts_dns_v4);
+        assert!(idx_ts_dns_v4 < idx_ts_dns_v6);
+        assert!(idx_ts_dns_v6 < idx_home);
         assert!(idx_home < idx_lan_cidr);
         assert!(idx_lan_cidr < idx_lan_geo);
         assert!(idx_lan_geo < idx_match);

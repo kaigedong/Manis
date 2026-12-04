@@ -1477,14 +1477,26 @@ mod tests {
         let ts_v6 = yaml
             .find("IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve")
             .unwrap();
-        let ts_dns = yaml.find("DOMAIN-SUFFIX,ts.net,Tailscale").unwrap();
+        let ts_dns_v4 = yaml
+            .find("AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR,100.64.0.0/10)),Tailscale")
+            .unwrap();
+        let ts_dns_v6 = yaml
+            .find("AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR6,fd7a:115c:a1e0::/48)),Tailscale")
+            .unwrap();
         let home = yaml
             .find("IP-CIDR,192.168.3.0/24,Tailscale,no-resolve")
             .unwrap();
         let lan = yaml
             .find("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve")
             .unwrap();
-        assert!(ts_v4 < ts_v6 && ts_v6 < ts_dns && ts_dns < home && home < lan);
+        assert!(!yaml.contains("DOMAIN-SUFFIX,ts.net,Tailscale"));
+        assert!(
+            ts_v4 < ts_v6
+                && ts_v6 < ts_dns_v4
+                && ts_dns_v4 < ts_dns_v6
+                && ts_dns_v6 < home
+                && home < lan
+        );
     }
 
     #[test]
