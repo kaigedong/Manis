@@ -215,7 +215,8 @@ impl ManisApp {
     pub(in crate::app) fn tree_node_exit_ip(&self, node_name: &str) -> Option<String> {
         if node_name == manis_profile::TAILSCALE_PROXY_NAME {
             return self
-                .tailscale_status
+                .tailscale
+                .status
                 .tailscale_ip
                 .clone()
                 .or_else(|| self.exit_ip_label(node_name).map(str::to_owned));
@@ -235,7 +236,7 @@ impl ManisApp {
 
     pub(in crate::app) fn is_tree_policy_name_benchmarking(&self, policy_name: &str) -> bool {
         if policy_name == manis_profile::TAILSCALE_PROXY_NAME {
-            return self.tailscale_editor.is_probing();
+            return self.tailscale.editor.is_probing();
         }
         let Some(group) = self.find_policy_group_for_tree_target(policy_name) else {
             return self.is_tree_node_benchmarking(policy_name);
@@ -251,7 +252,7 @@ impl ManisApp {
 
     pub(in crate::app) fn is_tree_node_benchmarking(&self, node_name: &str) -> bool {
         if node_name == manis_profile::TAILSCALE_PROXY_NAME {
-            return self.tailscale_editor.is_probing();
+            return self.tailscale.editor.is_probing();
         }
         let single_key = Self::source_group_benchmark_key(&format!("node:{node_name}"));
         if self

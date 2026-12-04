@@ -22,7 +22,7 @@ impl ManisApp {
                 self.runtime.profile_source().diagnostic_key()
             ),
         );
-        if self.global_selection_busy.is_some() {
+        if self.busy.global_selection.is_some() {
             record_operation(
                 operation,
                 LogLevel::Warn,
@@ -76,7 +76,7 @@ impl ManisApp {
             return;
         }
 
-        self.global_selection_busy = Some(selected_name.clone());
+        self.busy.global_selection = Some(selected_name.clone());
         self.status = copy::app::selecting_global_node(language, &selected_name);
         let runtime = self.runtime.clone();
         let executor = cx.background_executor().clone();
@@ -104,7 +104,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) {
         let language = self.language();
-        self.global_selection_busy = None;
+        self.busy.global_selection = None;
         match result {
             Ok(snapshot) => {
                 record_operation(

@@ -353,8 +353,7 @@ impl ManisApp {
             group.enabled,
         );
         let controls = self.local_rule_group_header_controls(group_index, cx);
-        let interactive =
-            !self.routing_apply_state.is_busy() && !self.configuration_transfer.active;
+        let interactive = !self.busy.routing_apply.is_busy() && !self.configuration_transfer.active;
         let enable_switch = rule_group_enable_switch(
             format!("rule-group-local-enabled-{}", group.id),
             format!("local-rule-group-enabled-{}", group.id),
@@ -428,7 +427,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let language = self.language();
-        let busy = self.routing_apply_state.is_busy() || self.configuration_transfer.active;
+        let busy = self.busy.routing_apply.is_busy() || self.configuration_transfer.active;
         let controls_enabled = !busy;
         div()
             .flex()
@@ -517,7 +516,7 @@ impl ManisApp {
         });
         let toggle_key = key.to_owned();
         let drag_enabled = group_count > 1
-            && !self.routing_apply_state.is_busy()
+            && !self.busy.routing_apply.is_busy()
             && !self.configuration_transfer.active;
         let drag = super::reorder::RuleGroupDrag::new(
             group_id,
@@ -854,11 +853,11 @@ impl ManisApp {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let enabled = !self.routing_apply_state.is_busy() && !self.configuration_transfer.active;
+        let enabled = !self.busy.routing_apply.is_busy() && !self.configuration_transfer.active;
         let open = self.rule_sources.target_popover.as_deref() == Some(FINAL_FALLBACK_POPOVER_ID);
         let current_label = self.final_fallback_target_label(language);
         let menu = self.final_fallback_target_menu(id_prefix, language, theme, cx);
-        let label_content: AnyElement = if self.routing_apply_state.is_busy() {
+        let label_content: AnyElement = if self.busy.routing_apply.is_busy() {
             div()
                 .text_size(px(12.0))
                 .line_height(px(16.0))

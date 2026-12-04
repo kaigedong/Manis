@@ -23,14 +23,14 @@ impl ManisApp {
                 self.runtime.profile_source().diagnostic_key()
             ),
         );
-        if self.routing_mode_busy.is_some() || requested == self.routing_mode {
+        if self.busy.routing_mode.is_some() || requested == self.routing_mode {
             record_operation(
                 operation,
                 LogLevel::Warn,
                 "routing.mode.ignored",
                 format!(
                     "busy={} already_selected={}",
-                    self.routing_mode_busy.is_some(),
+                    self.busy.routing_mode.is_some(),
                     requested == self.routing_mode
                 ),
             );
@@ -65,7 +65,7 @@ impl ManisApp {
             return;
         }
 
-        self.routing_mode_busy = Some(requested);
+        self.busy.routing_mode = Some(requested);
         self.status = format!(
             "{}{}…",
             language.localized(copy::app::SWITCHING_TO),
@@ -106,7 +106,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) {
         let language = self.language();
-        self.routing_mode_busy = None;
+        self.busy.routing_mode = None;
         match result {
             Ok(persistence) => {
                 record_operation(

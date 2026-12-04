@@ -82,7 +82,7 @@ impl ManisApp {
                 };
             }
         }
-        self.policy_selection_busy = Some(node_name.clone());
+        self.busy.policy_selection = Some(node_name.clone());
         self.status = copy::app::setting_policy_node(
             language,
             &group_name,
@@ -122,7 +122,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let language = self.language();
-        if self.policy_selection_busy.is_some() {
+        if self.busy.policy_selection.is_some() {
             record_operation(
                 operation,
                 LogLevel::Warn,
@@ -273,7 +273,7 @@ impl ManisApp {
             node_id,
             node_name,
         } = request;
-        self.policy_selection_busy = None;
+        self.busy.policy_selection = None;
         match result {
             Ok(snapshot) => {
                 let current = snapshot

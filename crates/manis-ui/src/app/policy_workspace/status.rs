@@ -16,17 +16,17 @@ impl ManisApp {
                 LiveStreamPhase::Waiting | LiveStreamPhase::Connecting | LiveStreamPhase::Live
             )
         };
-        if self.live_status.activity == self.live_status.logs
-            && is_issue(&self.live_status.activity)
+        if self.live.status.activity == self.live.status.logs
+            && is_issue(&self.live.status.activity)
         {
             return Some(copy::app::live_stream_phase(
                 language,
-                &self.live_status.activity,
+                &self.live.status.activity,
             ));
         }
         let issues = [
-            (Message::NetworkActivity, &self.live_status.activity),
-            (Message::Logs, &self.live_status.logs),
+            (Message::NetworkActivity, &self.live.status.activity),
+            (Message::Logs, &self.live.status.logs),
         ]
         .into_iter()
         .filter(|(_, phase)| is_issue(phase))

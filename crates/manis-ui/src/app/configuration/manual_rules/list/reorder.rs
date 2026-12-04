@@ -124,7 +124,7 @@ impl ManisApp {
         slot_height: Pixels,
         cx: &mut Context<Self>,
     ) {
-        if self.routing_apply_state.is_busy() || self.configuration_transfer.active {
+        if self.busy.routing_apply.is_busy() || self.configuration_transfer.active {
             return;
         }
         let order = self.normalized_rule_group_order();
@@ -147,7 +147,7 @@ impl ManisApp {
         pointer_y: Pixels,
         cx: &mut Context<Self>,
     ) {
-        if self.routing_apply_state.is_busy() || self.configuration_transfer.active {
+        if self.busy.routing_apply.is_busy() || self.configuration_transfer.active {
             return;
         }
         let Some(preview) = self.topology.rule_group_drag_preview.as_mut() else {
@@ -209,7 +209,7 @@ impl ManisApp {
         scroll: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let handle = self.routing_rules_scroll.clone();
+        let handle = self.scrolls.routing_rules.clone();
         Self::rule_group_drag_scroll_target(scroll.track_scroll(&handle), handle, cx)
     }
 
@@ -292,7 +292,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let enabled = group_count > 1
-            && !self.routing_apply_state.is_busy()
+            && !self.busy.routing_apply.is_busy()
             && !self.configuration_transfer.active;
         let label = match language {
             Language::English => {
@@ -416,7 +416,7 @@ impl ManisApp {
                 .inset_0(),
             )
             .when(
-                !self.routing_apply_state.is_busy() && !self.configuration_transfer.active,
+                !self.busy.routing_apply.is_busy() && !self.configuration_transfer.active,
                 |wrapper| {
                     wrapper.on_drop(cx.listener(|this, drag: &RuleGroupDrag, _, cx| {
                         cx.stop_propagation();
@@ -616,7 +616,7 @@ mod tests {
                     .is_group_collapsed(super::super::MANUAL_RULES_EXPANSION_KEY),
                 before.is_group_collapsed(super::super::MANUAL_RULES_EXPANSION_KEY)
             );
-            assert!(!app.manual_rule_editor_state.is_open());
+            assert!(!app.manual_rule_editor.state.is_open());
         });
         // Escape cancels the GPUI drag and restores the pre-drag visual order without saving.
         let status = app.read_with(window, |app, _| app.status.clone());
@@ -643,7 +643,7 @@ mod tests {
                 cx,
             );
         });
-        assert!(!app.read_with(window, |app, _| app.routing_apply_state.is_busy()));
+        assert!(!app.read_with(window, |app, _| app.busy.routing_apply.is_busy()));
         std::fs::remove_dir_all(store).unwrap();
     }
 }

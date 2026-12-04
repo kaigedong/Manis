@@ -2080,7 +2080,7 @@ mod tests {
         let (_, window) = cx.add_window_view(|window, cx| {
             let entity = cx.new(|_| {
                 let mut app = tree_fixture();
-                app.exit_ips.insert(
+                app.exit_ip_probe.cached.insert(
                     "HK 01".to_owned(),
                     (
                         Some("203.0.113.10".to_owned()),

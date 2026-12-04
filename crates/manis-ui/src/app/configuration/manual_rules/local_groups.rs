@@ -20,7 +20,7 @@ impl ManisApp {
         let language = self.language();
         let placeholder =
             language.localized(copy::configuration::LOCAL_RULE_GROUP_NAME_PLACEHOLDER);
-        if let Some(input) = self.local_rule_group_draft.name_input.as_ref() {
+        if let Some(input) = self.local_rule_group_ui.draft.name_input.as_ref() {
             input.update(cx, |input, cx| {
                 input.set_theme(theme, self.dark, cx);
                 input.set_placeholder(placeholder, cx);
@@ -40,7 +40,7 @@ impl ManisApp {
                 cx,
             )
         });
-        self.local_rule_group_draft.name_input = Some(input);
+        self.local_rule_group_ui.draft.name_input = Some(input);
     }
 
     pub(in crate::app) fn open_local_rule_group_editor_new(
@@ -55,18 +55,18 @@ impl ManisApp {
         ) {
             return;
         }
-        if self.local_rule_group_editor.is_open() {
+        if self.local_rule_group_ui.editor.is_open() {
             return;
         }
-        self.local_rule_group_editor = LocalRuleGroupEditorState::Creating;
-        self.local_rule_group_draft.error = None;
-        self.local_rule_group_draft.target_popover_open = false;
-        self.local_rule_group_draft.enabled = true;
-        if let Some(input) = self.local_rule_group_draft.name_input.as_ref() {
+        self.local_rule_group_ui.editor = LocalRuleGroupEditorState::Creating;
+        self.local_rule_group_ui.draft.error = None;
+        self.local_rule_group_ui.draft.target_popover_open = false;
+        self.local_rule_group_ui.draft.enabled = true;
+        if let Some(input) = self.local_rule_group_ui.draft.name_input.as_ref() {
             input.update(cx, SubscriptionTextInput::clear_without_event);
         }
         if let Some(target) = self.local_rule_group_targets().first() {
-            self.local_rule_group_draft.target.clone_from(target);
+            self.local_rule_group_ui.draft.target.clone_from(target);
         }
         self.open_local_rule_group_dialog(window, cx);
     }
@@ -84,7 +84,7 @@ impl ManisApp {
         ) {
             return;
         }
-        if self.local_rule_group_editor.is_open() {
+        if self.local_rule_group_ui.editor.is_open() {
             return;
         }
         let Some(group) = self.local_rule_groups.get(index) else {
@@ -95,12 +95,12 @@ impl ManisApp {
             group.target_policy.as_str().to_owned(),
             group.enabled,
         );
-        self.local_rule_group_editor = LocalRuleGroupEditorState::Editing(index);
-        self.local_rule_group_draft.error = None;
-        self.local_rule_group_draft.target_popover_open = false;
-        self.local_rule_group_draft.enabled = enabled;
-        self.local_rule_group_draft.target = target;
-        if let Some(input) = self.local_rule_group_draft.name_input.as_ref() {
+        self.local_rule_group_ui.editor = LocalRuleGroupEditorState::Editing(index);
+        self.local_rule_group_ui.draft.error = None;
+        self.local_rule_group_ui.draft.target_popover_open = false;
+        self.local_rule_group_ui.draft.enabled = enabled;
+        self.local_rule_group_ui.draft.target = target;
+        if let Some(input) = self.local_rule_group_ui.draft.name_input.as_ref() {
             input.update(cx, |input, cx| input.set_value_without_event(name, cx));
         }
         self.open_local_rule_group_dialog(window, cx);
@@ -123,7 +123,7 @@ impl ManisApp {
                 this.local_rule_group_editor_modal(dialog, theme, this.language(), window, cx)
             })
         });
-        if let Some(input) = self.local_rule_group_draft.name_input.as_ref() {
+        if let Some(input) = self.local_rule_group_ui.draft.name_input.as_ref() {
             input.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
@@ -156,9 +156,9 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn close_local_rule_group_editor(&mut self, cx: &mut Context<Self>) {
-        self.local_rule_group_editor = LocalRuleGroupEditorState::Closed;
-        self.local_rule_group_draft.error = None;
-        self.local_rule_group_draft.target_popover_open = false;
+        self.local_rule_group_ui.editor = LocalRuleGroupEditorState::Closed;
+        self.local_rule_group_ui.draft.error = None;
+        self.local_rule_group_ui.draft.target_popover_open = false;
         cx.notify();
     }
 
@@ -171,29 +171,30 @@ impl ManisApp {
         target: String,
         cx: &mut Context<Self>,
     ) {
-        self.local_rule_group_draft.target = target;
-        self.local_rule_group_draft.error = None;
-        self.local_rule_group_draft.target_popover_open = false;
+        self.local_rule_group_ui.draft.target = target;
+        self.local_rule_group_ui.draft.error = None;
+        self.local_rule_group_ui.draft.target_popover_open = false;
         cx.notify();
     }
 
     pub(in crate::app) fn submit_local_rule_group(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.configuration_transfer.active || !self.local_rule_group_editor.is_open() {
+        if self.configuration_transfer.active || !self.local_rule_group_ui.editor.is_open() {
             return false;
         }
-        let editing = self.local_rule_group_editor.editing_index();
+        let editing = self.local_rule_group_ui.editor.editing_index();
         let name = self
-            .local_rule_group_draft
+            .local_rule_group_ui
+            .draft
             .name_input
             .as_ref()
             .map(|input| input.read(cx).value().trim().to_owned())
             .unwrap_or_default();
-        let target = self.local_rule_group_draft.target.clone();
-        let enabled = self.local_rule_group_draft.enabled;
+        let target = self.local_rule_group_ui.draft.target.clone();
+        let enabled = self.local_rule_group_ui.draft.enabled;
         let previous = self.routing_rollback_snapshot();
         let mut group = if let Some(index) = editing {
             let Some(group) = self.local_rule_groups.get(index).cloned() else {
-                self.local_rule_group_draft.error =
+                self.local_rule_group_ui.draft.error =
                     Some(copy::configuration::LOCAL_RULE_GROUP_SAVE_FAILED);
                 cx.notify();
                 return false;
@@ -201,7 +202,7 @@ impl ManisApp {
             group
         } else {
             let Ok(group) = crate::mihomo::LocalRoutingRuleGroup::new(&name, &target) else {
-                self.local_rule_group_draft.error =
+                self.local_rule_group_ui.draft.error =
                     Some(copy::configuration::LOCAL_RULE_GROUP_NAME_REQUIRED);
                 cx.notify();
                 return false;
@@ -209,13 +210,13 @@ impl ManisApp {
             group
         };
         if group.rename(&name).is_err() {
-            self.local_rule_group_draft.error =
+            self.local_rule_group_ui.draft.error =
                 Some(copy::configuration::LOCAL_RULE_GROUP_NAME_REQUIRED);
             cx.notify();
             return false;
         }
         if group.retarget(&target).is_err() {
-            self.local_rule_group_draft.error =
+            self.local_rule_group_ui.draft.error =
                 Some(copy::configuration::LOCAL_RULE_GROUP_TARGET_REQUIRED);
             cx.notify();
             return false;
@@ -230,8 +231,8 @@ impl ManisApp {
         if !self.persist_routing_rules(completion, previous, cx) {
             return false;
         }
-        self.local_rule_group_editor = LocalRuleGroupEditorState::Closed;
-        self.local_rule_group_draft.error = None;
+        self.local_rule_group_ui.editor = LocalRuleGroupEditorState::Closed;
+        self.local_rule_group_ui.draft.error = None;
         record_event(
             LogLevel::Info,
             "routing.local_group.saved",
@@ -281,13 +282,13 @@ impl ManisApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.configuration_transfer.active || self.routing_apply_state.is_busy() {
+        if self.configuration_transfer.active || self.busy.routing_apply.is_busy() {
             return;
         }
         if self.local_rule_groups.get(index).is_none() {
             return;
         }
-        self.local_rule_group_delete = Some(index);
+        self.local_rule_group_ui.delete = Some(index);
         let app = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             app.update(cx, |this, cx| {
@@ -311,7 +312,7 @@ impl ManisApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Dialog {
-        let Some(index) = self.local_rule_group_delete else {
+        let Some(index) = self.local_rule_group_ui.delete else {
             return surface_dialog(dialog, theme, window);
         };
         let Some(group) = self.local_rule_groups.get(index) else {
@@ -357,7 +358,7 @@ impl ManisApp {
                             ControlSize::Standard,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.local_rule_group_delete = None;
+                            this.local_rule_group_ui.delete = None;
                             crate::app::windows::close_host(window, cx);
                         })),
                     )
@@ -377,7 +378,7 @@ impl ManisApp {
                     ),
             )
             .on_close(move |_, _, cx| {
-                app.update(cx, |this, _cx| this.local_rule_group_delete = None);
+                app.update(cx, |this, _cx| this.local_rule_group_ui.delete = None);
             })
     }
 
@@ -390,9 +391,9 @@ impl ManisApp {
             return;
         }
         let removed = self.local_rule_groups.remove(index);
-        self.local_rule_group_delete = None;
-        if self.local_rule_group_editor.editing_index() == Some(index) {
-            self.local_rule_group_editor = LocalRuleGroupEditorState::Closed;
+        self.local_rule_group_ui.delete = None;
+        if self.local_rule_group_ui.editor.editing_index() == Some(index) {
+            self.local_rule_group_ui.editor = LocalRuleGroupEditorState::Closed;
         }
         let completion = copy::configuration::local_rule_group_removed(
             self.language(),
@@ -424,7 +425,7 @@ impl ManisApp {
     }
 
     fn local_rule_group_editor_header(&self, theme: Theme, language: Language) -> AnyElement {
-        let editing = self.local_rule_group_editor.editing_index().is_some();
+        let editing = self.local_rule_group_ui.editor.editing_index().is_some();
         dialog_header_surface(theme)
             .child(
                 div()
@@ -446,12 +447,13 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name_input = self
-            .local_rule_group_draft
+            .local_rule_group_ui
+            .draft
             .name_input
             .as_ref()
             .expect("local rule group name input is initialized before rendering")
             .clone();
-        let draft = &self.local_rule_group_draft;
+        let draft = &self.local_rule_group_ui.draft;
         let body = div()
             .id("local-rule-group-modal-body")
             .size_full()
@@ -479,8 +481,8 @@ impl ManisApp {
                         .tab_stop(true)
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.local_rule_group_draft.enabled =
-                                !this.local_rule_group_draft.enabled;
+                            this.local_rule_group_ui.draft.enabled =
+                                !this.local_rule_group_ui.draft.enabled;
                             cx.notify();
                         })),
                 ),
@@ -511,8 +513,8 @@ impl ManisApp {
         language: Language,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let editing = self.local_rule_group_editor.editing_index().is_some();
-        let busy = self.routing_apply_state.is_busy();
+        let editing = self.local_rule_group_ui.editor.editing_index().is_some();
+        let busy = self.busy.routing_apply.is_busy();
         dialog_footer_surface(theme)
             .child(
                 style_action_button(
@@ -558,7 +560,7 @@ impl ManisApp {
     ) -> AnyElement {
         let mut menu = crate::components::popover_menu_list("local-rule-group-target-choices");
         for target in self.local_rule_group_targets() {
-            let selected = self.local_rule_group_draft.target == target;
+            let selected = self.local_rule_group_ui.draft.target == target;
             let row_target = target.clone();
             let row_id = format!("local-rule-group-target-{target}");
             menu = menu.child(crate::components::popover_menu_option(
@@ -587,7 +589,7 @@ impl ManisApp {
                         .text_size(TextRole::Label.size())
                         .line_height(TextRole::Label.line_height())
                         .font_weight(TextRole::Label.weight())
-                        .child(self.local_rule_group_draft.target.clone()),
+                        .child(self.local_rule_group_ui.draft.target.clone()),
                 ),
             ControlSize::Standard,
         );
@@ -599,10 +601,10 @@ impl ManisApp {
             280.0,
             320.0,
         )
-        .open(self.local_rule_group_draft.target_popover_open)
+        .open(self.local_rule_group_ui.draft.target_popover_open)
         .on_open_change(move |open, _, cx| {
             app.update(cx, |this, cx| {
-                this.local_rule_group_draft.target_popover_open = *open;
+                this.local_rule_group_ui.draft.target_popover_open = *open;
                 cx.notify();
             });
         })
@@ -629,7 +631,7 @@ impl ManisApp {
                     ControlSize::Compact,
                 )
                 .debug_selector(move || format!("local-rule-group-add-rule-{group_index}"))
-                .disabled(self.routing_apply_state.is_busy())
+                .disabled(self.busy.routing_apply.is_busy())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_local_rule_editor_for_create(group_index, window, cx);
                 })),

@@ -13,7 +13,7 @@ impl ManisApp {
     ) -> bool {
         if self.configuration_transfer.active
             || self.source_refresh_busy()
-            || self.routing_apply_state.is_busy()
+            || self.busy.routing_apply.is_busy()
         {
             return false;
         }
@@ -118,7 +118,7 @@ impl ManisApp {
     ) -> bool {
         if self.configuration_transfer.active
             || self.source_refresh_busy()
-            || self.routing_apply_state.is_busy()
+            || self.busy.routing_apply.is_busy()
         {
             return false;
         }

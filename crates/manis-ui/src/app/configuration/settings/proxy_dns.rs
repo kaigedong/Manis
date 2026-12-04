@@ -107,9 +107,10 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn effective_proxy_dns(&self) -> EffectiveProxyDns {
-        if !self.custom_proxy_dns_entries.is_empty() {
+        if !self.proxy_dns.entries.is_empty() {
             let entries = self
-                .custom_proxy_dns_entries
+                .proxy_dns
+                .entries
                 .iter()
                 .map(|entry| EffectiveProxyDnsEntry {
                     origin: self.subscription_proxy_dns_origin(entry.server.as_str()),
@@ -177,11 +178,11 @@ impl ManisApp {
         let effective = self.effective_proxy_dns();
         let enabled_count = effective.enabled_count();
         let total_count = effective.entries.len();
-        let busy = self.proxy_dns_editor.busy || self.configuration_transfer.active;
+        let busy = self.proxy_dns.editor.busy || self.configuration_transfer.active;
         let can_add = self.subscription_store_dir.is_some()
             && !busy
             && total_count < mihomo::MAX_SUBSCRIPTION_PROXY_DNS_SERVERS
-            && self.proxy_dns_editor.mode != ProxyDnsInlineEdit::Adding;
+            && self.proxy_dns.editor.mode != ProxyDnsInlineEdit::Adding;
 
         let summary =
             copy::configuration::proxy_dns_enabled_summary(language, enabled_count, total_count);
@@ -235,7 +236,7 @@ impl ManisApp {
             if index > 0 {
                 body = body.child(settings_inset_divider(theme, 44.0));
             }
-            if self.proxy_dns_editor.mode == ProxyDnsInlineEdit::Editing(index) {
+            if self.proxy_dns.editor.mode == ProxyDnsInlineEdit::Editing(index) {
                 body = body.child(self.proxy_dns_inline_editor_row(
                     format!("proxy-dns-inline-edit-{index}"),
                     false,
@@ -257,7 +258,7 @@ impl ManisApp {
             }
         }
 
-        if self.proxy_dns_editor.mode == ProxyDnsInlineEdit::Adding {
+        if self.proxy_dns.editor.mode == ProxyDnsInlineEdit::Adding {
             if !effective.entries.is_empty() {
                 body = body.child(settings_inset_divider(theme, 16.0));
             }
@@ -481,7 +482,7 @@ impl ManisApp {
         busy: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let error_text = self.proxy_dns_editor.error.map(|error| match error {
+        let error_text = self.proxy_dns.editor.error.map(|error| match error {
             ProxyDnsEditError::InvalidUrl => language
                 .localized(copy::configuration::PROXY_DNS_INVALID_URL)
                 .to_owned(),
@@ -534,7 +535,7 @@ impl ManisApp {
                     .flex()
                     .items_center()
                     .gap(Space::Xs.px())
-                    .when_some(self.proxy_dns_editor.input.as_ref(), |row, input| {
+                    .when_some(self.proxy_dns.editor.input.as_ref(), |row, input| {
                         row.child(div().flex_1().min_w(px(0.0)).child(input.clone()))
                     })
                     .child(
@@ -572,7 +573,7 @@ impl ManisApp {
         busy: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let has_custom = !self.custom_proxy_dns_entries.is_empty();
+        let has_custom = !self.proxy_dns.entries.is_empty();
         let subtitle = match effective.source {
             ProxyDnsSourceKind::Custom if effective.enabled_count() == 0 => {
                 language.localized(copy::configuration::PROXY_DNS_CUSTOM_FALLBACK_SUBTITLE)
@@ -665,16 +666,16 @@ impl ManisApp {
         });
         input.update(cx, |field, cx| field.set_value_without_event(initial, cx));
         let changed = cx.subscribe(&input, |this, _, _: &SubscriptionInputChanged, cx| {
-            if this.proxy_dns_editor.error.take().is_some() {
+            if this.proxy_dns.editor.error.take().is_some() {
                 cx.notify();
             }
         });
         let submitted = cx.subscribe(&input, |this, _, _: &SubscriptionInputSubmitted, cx| {
             this.submit_proxy_dns_inline_edit(cx);
         });
-        self.proxy_dns_editor.subscriptions = vec![changed, submitted];
+        self.proxy_dns.editor.subscriptions = vec![changed, submitted];
         input.focus_handle(cx).focus(window, cx);
-        self.proxy_dns_editor.input = Some(input);
+        self.proxy_dns.editor.input = Some(input);
     }
 
     pub(in crate::app) fn open_proxy_dns_inline_edit(
@@ -683,7 +684,7 @@ impl ManisApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.proxy_dns_editor.busy
+        if self.proxy_dns.editor.busy
             || self.configuration_transfer.active
             || self.subscription_store_dir.is_none()
         {
@@ -695,8 +696,8 @@ impl ManisApp {
         };
         let initial = entry.server.as_str().to_owned();
         self.expand_settings_disclosure(SettingsDisclosureSection::ProxyDns);
-        self.proxy_dns_editor.mode = ProxyDnsInlineEdit::Editing(index);
-        self.proxy_dns_editor.error = None;
+        self.proxy_dns.editor.mode = ProxyDnsInlineEdit::Editing(index);
+        self.proxy_dns.editor.error = None;
         self.ensure_proxy_dns_inline_input(initial, window, cx);
         cx.notify();
     }
@@ -706,7 +707,7 @@ impl ManisApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.proxy_dns_editor.busy
+        if self.proxy_dns.editor.busy
             || self.configuration_transfer.active
             || self.subscription_store_dir.is_none()
         {
@@ -714,48 +715,48 @@ impl ManisApp {
         }
         let effective = self.effective_proxy_dns();
         if effective.entries.len() >= mihomo::MAX_SUBSCRIPTION_PROXY_DNS_SERVERS {
-            self.proxy_dns_editor.error = Some(ProxyDnsEditError::TooMany(
+            self.proxy_dns.editor.error = Some(ProxyDnsEditError::TooMany(
                 mihomo::MAX_SUBSCRIPTION_PROXY_DNS_SERVERS,
             ));
             cx.notify();
             return;
         }
         self.expand_settings_disclosure(SettingsDisclosureSection::ProxyDns);
-        self.proxy_dns_editor.mode = ProxyDnsInlineEdit::Adding;
-        self.proxy_dns_editor.error = None;
+        self.proxy_dns.editor.mode = ProxyDnsInlineEdit::Adding;
+        self.proxy_dns.editor.error = None;
         self.ensure_proxy_dns_inline_input(String::new(), window, cx);
         cx.notify();
     }
 
     pub(in crate::app) fn cancel_proxy_dns_inline_edit(&mut self, cx: &mut Context<Self>) {
-        if self.proxy_dns_editor.busy {
+        if self.proxy_dns.editor.busy {
             return;
         }
-        self.proxy_dns_editor.mode = ProxyDnsInlineEdit::Idle;
-        self.proxy_dns_editor.input = None;
-        self.proxy_dns_editor.subscriptions.clear();
-        self.proxy_dns_editor.error = None;
+        self.proxy_dns.editor.mode = ProxyDnsInlineEdit::Idle;
+        self.proxy_dns.editor.input = None;
+        self.proxy_dns.editor.subscriptions.clear();
+        self.proxy_dns.editor.error = None;
         cx.notify();
     }
 
     pub(in crate::app) fn submit_proxy_dns_inline_edit(&mut self, cx: &mut Context<Self>) {
-        if self.proxy_dns_editor.busy || self.configuration_transfer.active {
+        if self.proxy_dns.editor.busy || self.configuration_transfer.active {
             return;
         }
-        let Some(input) = self.proxy_dns_editor.input.as_ref() else {
+        let Some(input) = self.proxy_dns.editor.input.as_ref() else {
             return;
         };
         let raw = input.read(cx).value().to_owned();
         let server = match parse_single_proxy_dns(&raw) {
             Ok(server) => server,
             Err(error) => {
-                self.proxy_dns_editor.error = Some(error);
+                self.proxy_dns.editor.error = Some(error);
                 cx.notify();
                 return;
             }
         };
         let mut entries = self.effective_proxy_dns().to_stored_entries();
-        match self.proxy_dns_editor.mode {
+        match self.proxy_dns.editor.mode {
             ProxyDnsInlineEdit::Idle => return,
             ProxyDnsInlineEdit::Editing(index) => {
                 let Some(target) = entries.get(index) else {
@@ -766,11 +767,11 @@ impl ManisApp {
                     .enumerate()
                     .any(|(idx, candidate)| idx != index && candidate.server == server)
                 {
-                    self.proxy_dns_editor.error = Some(ProxyDnsEditError::Duplicate);
+                    self.proxy_dns.editor.error = Some(ProxyDnsEditError::Duplicate);
                     cx.notify();
                     return;
                 }
-                if target.server == server && !self.custom_proxy_dns_entries.is_empty() {
+                if target.server == server && !self.proxy_dns.entries.is_empty() {
                     self.cancel_proxy_dns_inline_edit(cx);
                     return;
                 }
@@ -778,12 +779,12 @@ impl ManisApp {
             }
             ProxyDnsInlineEdit::Adding => {
                 if entries.iter().any(|candidate| candidate.server == server) {
-                    self.proxy_dns_editor.error = Some(ProxyDnsEditError::Duplicate);
+                    self.proxy_dns.editor.error = Some(ProxyDnsEditError::Duplicate);
                     cx.notify();
                     return;
                 }
                 if entries.len() >= mihomo::MAX_SUBSCRIPTION_PROXY_DNS_SERVERS {
-                    self.proxy_dns_editor.error = Some(ProxyDnsEditError::TooMany(
+                    self.proxy_dns.editor.error = Some(ProxyDnsEditError::TooMany(
                         mihomo::MAX_SUBSCRIPTION_PROXY_DNS_SERVERS,
                     ));
                     cx.notify();
@@ -795,12 +796,12 @@ impl ManisApp {
                 });
             }
         }
-        self.proxy_dns_editor.error = None;
+        self.proxy_dns.editor.error = None;
         self.apply_custom_proxy_dns_entries(entries, cx);
     }
 
     pub(in crate::app) fn toggle_proxy_dns_entry(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.proxy_dns_editor.busy || self.configuration_transfer.active {
+        if self.proxy_dns.editor.busy || self.configuration_transfer.active {
             return;
         }
         let mut entries = self.effective_proxy_dns().to_stored_entries();
@@ -812,7 +813,7 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn remove_proxy_dns_entry(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.proxy_dns_editor.busy || self.configuration_transfer.active {
+        if self.proxy_dns.editor.busy || self.configuration_transfer.active {
             return;
         }
         let mut entries = self.effective_proxy_dns().to_stored_entries();
@@ -842,10 +843,10 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn reset_proxy_dns_to_auto(&mut self, cx: &mut Context<Self>) {
-        if self.proxy_dns_editor.busy || self.configuration_transfer.active {
+        if self.proxy_dns.editor.busy || self.configuration_transfer.active {
             return;
         }
-        self.proxy_dns_editor.error = None;
+        self.proxy_dns.editor.error = None;
         self.apply_custom_proxy_dns_entries(Vec::new(), cx);
     }
 
@@ -854,7 +855,7 @@ impl ManisApp {
         entries: Vec<StoredProxyDnsEntry>,
         cx: &mut Context<Self>,
     ) {
-        if self.proxy_dns_editor.busy || self.configuration_transfer.active {
+        if self.proxy_dns.editor.busy || self.configuration_transfer.active {
             return;
         }
         let language = self.language();
@@ -865,7 +866,7 @@ impl ManisApp {
             cx.notify();
             return;
         };
-        self.proxy_dns_editor.busy = true;
+        self.proxy_dns.editor.busy = true;
         language
             .localized(copy::configuration::PROXY_DNS_APPLYING)
             .clone_into(&mut self.status);
@@ -895,22 +896,23 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) {
         let language = self.language();
-        self.proxy_dns_editor.busy = false;
+        self.proxy_dns.editor.busy = false;
         match result {
             Ok(SourceMutation::Committed {
                 value: saved,
                 apply,
             }) => {
-                self.custom_proxy_dns_entries = saved;
-                self.proxy_dns_editor.mode = ProxyDnsInlineEdit::Idle;
-                self.proxy_dns_editor.input = None;
-                self.proxy_dns_editor.subscriptions.clear();
-                self.proxy_dns_editor.error = None;
+                self.proxy_dns.entries = saved;
+                self.proxy_dns.editor.mode = ProxyDnsInlineEdit::Idle;
+                self.proxy_dns.editor.input = None;
+                self.proxy_dns.editor.subscriptions.clear();
+                self.proxy_dns.editor.error = None;
                 apply.reconcile_proxy_mode(&mut self.proxy_mode);
-                let active_count = if self.custom_proxy_dns_entries.is_empty() {
+                let active_count = if self.proxy_dns.entries.is_empty() {
                     0
                 } else {
-                    self.custom_proxy_dns_entries
+                    self.proxy_dns
+                        .entries
                         .iter()
                         .filter(|entry| entry.enabled)
                         .count()
@@ -1041,7 +1043,7 @@ mod tests {
         assert_eq!(from_sub.source, ProxyDnsSourceKind::Subscription);
         assert_eq!(from_sub.enabled_count(), 2);
 
-        app.custom_proxy_dns_entries = vec![
+        app.proxy_dns.entries = vec![
             StoredProxyDnsEntry {
                 server: doh_a,
                 enabled: true,
@@ -1088,16 +1090,16 @@ mod tests {
                         super::SettingsDisclosureSection::ProxyDns
                     )
                 );
-                assert_eq!(this.proxy_dns_editor.mode, ProxyDnsInlineEdit::Editing(0));
+                assert_eq!(this.proxy_dns.editor.mode, ProxyDnsInlineEdit::Editing(0));
 
                 // Duplicate URL is rejected inline without closing the editor.
-                let input = this.proxy_dns_editor.input.as_ref().expect("input").clone();
+                let input = this.proxy_dns.editor.input.as_ref().expect("input").clone();
                 input.update(cx, |field, cx| {
                     field.set_value_without_event(doh_b.to_owned(), cx);
                 });
                 this.submit_proxy_dns_inline_edit(cx);
                 assert_eq!(
-                    this.proxy_dns_editor.error,
+                    this.proxy_dns.editor.error,
                     Some(ProxyDnsEditError::Duplicate)
                 );
 
@@ -1121,7 +1123,7 @@ mod tests {
                     || crate::app::SourceRuntimeApply::MetadataOnly,
                 );
                 this.finish_proxy_dns_save(mutation, cx);
-                assert_eq!(this.proxy_dns_editor.mode, ProxyDnsInlineEdit::Idle);
+                assert_eq!(this.proxy_dns.editor.mode, ProxyDnsInlineEdit::Idle);
                 assert_eq!(this.effective_proxy_dns().enabled_count(), 1);
                 assert_eq!(
                     mihomo::load_custom_proxy_dns_servers_in(&store)

@@ -131,7 +131,7 @@ fn populate_fixture_rules(app: &mut ManisApp) {
 
 fn populate_fixture_activity_and_logs(app: &mut ManisApp, node_count: usize) {
     let denom = node_count.max(1);
-    app.active_connections = (0..200)
+    app.activity.connections = (0..200)
         .map(|idx| Connection {
             id: Some(format!("conn-{idx}")),
             metadata: ConnectionMetadata {
@@ -157,10 +157,10 @@ fn populate_fixture_activity_and_logs(app: &mut ManisApp, node_count: usize) {
         })
         .collect();
 
-    app.kernel_logs.clear();
+    app.telemetry.kernel_logs.clear();
     let denom_u64 = u64::try_from(denom).unwrap_or(1);
     for idx in 0..500_u64 {
-        app.kernel_logs.push_back(KernelLogEntry {
+        app.telemetry.kernel_logs.push_back(KernelLogEntry {
             sequence: idx + 1,
             level: if idx % 10 == 0 { "warning" } else { "info" }.to_owned(),
             payload: format!(
@@ -175,7 +175,7 @@ fn populate_fixture_activity_and_logs(app: &mut ManisApp, node_count: usize) {
     app.controller = ControllerState::Connected {
         endpoint: "http://127.0.0.1:1".to_owned(),
         version: "v1.19.34".to_owned(),
-        active_connections: app.active_connections.len(),
+        active_connections: app.activity.connections.len(),
         download_total: 256 * 1024 * 1024,
         upload_total: 42 * 1024 * 1024,
     };

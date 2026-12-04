@@ -49,7 +49,7 @@ impl ManisApp {
     ) -> Stateful<Div> {
         let mut choices = crate::components::popover_menu_list("manual-rule-target-choices");
         for target in self.manual_rule_targets() {
-            let selected = self.manual_rule_target == target;
+            let selected = self.manual_rule_editor.target == target;
             let row_target = target.clone();
             choices = choices.child(crate::components::popover_menu_option(
                 format!("manual-rule-target-{target}"),
@@ -59,9 +59,9 @@ impl ManisApp {
                 true,
                 theme,
                 cx.listener(move |this, _, _, cx| {
-                    this.manual_rule_target.clone_from(&row_target);
-                    this.manual_rule_error = None;
-                    this.manual_rule_popover = None;
+                    this.manual_rule_editor.target.clone_from(&row_target);
+                    this.manual_rule_editor.error = None;
+                    this.manual_rule_editor.popover = None;
                     cx.notify();
                 }),
             ));
@@ -117,14 +117,15 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let input = self
-            .manual_rule_conditions
+            .manual_rule_editor
+            .conditions
             .get(condition_index)
             .expect("manual rule condition input is initialized")
             .input
             .clone();
         let kind_width = if compact { 260.0 } else { 240.0 };
         let kind_popover = ManualRulePopover::Kind(condition_index);
-        let kind_open = self.manual_rule_popover == Some(kind_popover);
+        let kind_open = self.manual_rule_editor.popover == Some(kind_popover);
         let kind_menu = Self::manual_rule_kind_menu(condition_index, kind, theme, language, cx);
         let select_id = format!("manual-rule-kind-select-{condition_index}");
         let label = language.localized(copy::configuration::CHOOSE_CONDITION_TYPE);
@@ -138,7 +139,7 @@ impl ManisApp {
             kind_width,
             move |open, _, cx| {
                 app.update(cx, |this, cx| {
-                    this.manual_rule_popover = open.then_some(kind_popover);
+                    this.manual_rule_editor.popover = open.then_some(kind_popover);
                     cx.notify();
                 });
             },
@@ -189,7 +190,7 @@ impl ManisApp {
                         }),
                 ),
         );
-        if condition_index == 0 && !is_final && !self.manual_rule_prefills.is_empty() {
+        if condition_index == 0 && !is_final && !self.manual_rule_editor.prefills.is_empty() {
             row = row.child(self.manual_rule_prefill_chips(language, cx));
         }
         if condition_index > 0 {
@@ -216,7 +217,7 @@ impl ManisApp {
     /// localized type it fills in, so clicking the second one turns CONDITION 1 into that type.
     fn manual_rule_prefill_chips(&self, language: Language, cx: &mut Context<Self>) -> Div {
         let mut chips = div().flex().flex_wrap().items_center().gap_2();
-        for (index, prefill) in self.manual_rule_prefills.iter().enumerate() {
+        for (index, prefill) in self.manual_rule_editor.prefills.iter().enumerate() {
             let label = format!(
                 "{} {}",
                 manual_rule_kind_detail(prefill.kind, language),

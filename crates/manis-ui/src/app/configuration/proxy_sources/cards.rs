@@ -506,14 +506,14 @@ impl ManisApp {
     ) {
         if self.configuration_transfer.active
             || self.source_refresh_busy()
-            || self.routing_apply_state.is_busy()
+            || self.busy.routing_apply.is_busy()
         {
             return;
         }
         let Some(store_dir) = self.subscription_store_dir.clone() else {
             return;
         };
-        if !self.routing_apply_state.begin() {
+        if !self.busy.routing_apply.begin() {
             return;
         }
         let runtime = self.runtime.clone();
@@ -527,7 +527,7 @@ impl ManisApp {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.routing_apply_state.finish();
+                this.busy.routing_apply.finish();
                 match result {
                     Ok(SourceMutation::Committed {
                         value: stored,
@@ -582,14 +582,14 @@ impl ManisApp {
     pub(in crate::app) fn remove_saved_single_node(&mut self, id: String, cx: &mut Context<Self>) {
         if self.configuration_transfer.active
             || self.source_refresh_busy()
-            || self.routing_apply_state.is_busy()
+            || self.busy.routing_apply.is_busy()
         {
             return;
         }
         let Some(store_dir) = self.subscription_store_dir.clone() else {
             return;
         };
-        if !self.routing_apply_state.begin() {
+        if !self.busy.routing_apply.begin() {
             return;
         }
         let runtime = self.runtime.clone();
@@ -603,7 +603,7 @@ impl ManisApp {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.routing_apply_state.finish();
+                this.busy.routing_apply.finish();
                 match result {
                     Ok(SourceMutation::Committed {
                         value: deleted_id,

@@ -1292,7 +1292,7 @@ impl ManisApp {
         let enabled_count = children.iter().filter(|rule| rule.enabled).count();
         let selector = format!("tree-rule-{index}");
         let drag_enabled =
-            total > 1 && !self.routing_apply_state.is_busy() && !self.configuration_transfer.active;
+            total > 1 && !self.busy.routing_apply.is_busy() && !self.configuration_transfer.active;
         let drag_handle = (total > 1).then(|| {
             self.rule_group_compact_drag_handle(
                 group_id,
@@ -1611,7 +1611,7 @@ impl ManisApp {
                 let idx = *rule_index;
                 let enabled = item.enabled;
                 let interactive =
-                    !self.routing_apply_state.is_busy() && !self.configuration_transfer.active;
+                    !self.busy.routing_apply.is_busy() && !self.configuration_transfer.active;
                 Some(
                     Switch::new(format!("tree-manual-rule-switch-{child_index}"))
                         .checked(enabled)
@@ -1864,7 +1864,7 @@ impl ManisApp {
                 let idx = *group_index;
                 let enabled = item.enabled;
                 let interactive =
-                    !self.routing_apply_state.is_busy() && !self.configuration_transfer.active;
+                    !self.busy.routing_apply.is_busy() && !self.configuration_transfer.active;
                 Some(
                     Switch::new(format!("tree-rule-local-switch-{index}"))
                         .checked(enabled)
@@ -2084,7 +2084,7 @@ impl ManisApp {
 
         if let Some((group_id, (pos, total))) = reorder_meta {
             let drag_enabled = total > 1
-                && !self.routing_apply_state.is_busy()
+                && !self.busy.routing_apply.is_busy()
                 && !self.configuration_transfer.active;
             let drag = RuleGroupDrag::new(
                 group_id,

@@ -157,7 +157,7 @@ impl ManisApp {
                             node_name: node.name.clone(),
                         },
                         manually_selectable: view.item.kind.allows_manual_selection(),
-                        selection_busy: self.policy_selection_busy.is_some(),
+                        selection_busy: self.busy.policy_selection.is_some(),
                         benchmark_state: benchmark.map_or(GroupBenchmarkNodeState::Idle, |state| {
                             state.node_state(&node.name)
                         }),

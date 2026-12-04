@@ -526,7 +526,7 @@ impl ManisApp {
             self.global_target_identity()
                 .map_or(global_runtime_selected, |selected| selected == identity)
         });
-        let selection_locked = self.global_selection_busy.is_some();
+        let selection_locked = self.busy.global_selection.is_some();
         let selected_name = node.name.clone();
         let row_body = Self::node_row_columns(
             node,

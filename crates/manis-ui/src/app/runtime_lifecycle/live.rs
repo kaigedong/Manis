@@ -28,31 +28,31 @@ impl ManisApp {
         controller_secret: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        self.live_generation = self.live_generation.wrapping_add(1);
-        let generation = self.live_generation;
-        self.managed_health_tick = 0;
-        self.policy_target_sync = crate::app::PolicyTargetSyncState::default();
+        self.live.generation = self.live.generation.wrapping_add(1);
+        let generation = self.live.generation;
+        self.live.managed_health_tick = 0;
+        self.live.policy_target_sync = crate::app::PolicyTargetSyncState::default();
         self.managed_policies.settled_url_test_groups.clear();
         self.managed_policies.live_session_started_at_secs = super::benchmark_timestamp();
-        self.live_runtime = match LiveRuntimeSession::start(
+        self.live.runtime = match LiveRuntimeSession::start(
             endpoint,
             controller_secret,
-            Some(self.traffic_collector.clone()),
+            Some(self.activity.collector.clone()),
         ) {
             Ok(session) => Some(session),
             Err(error) => {
-                self.live_status = LiveStreamStatus {
+                self.live.status = LiveStreamStatus {
                     activity: LiveStreamPhase::StartFailed(error.to_string()),
                     logs: LiveStreamPhase::StartFailed(error.to_string()),
                 };
                 None
             }
         };
-        if self.live_runtime.is_some() {
+        if self.live.runtime.is_some() {
             self.poll_live_runtime(generation, cx);
         }
-        if self.tailscale_config.enabled {
-            self.tailscale_status.reset_for_config(true);
+        if self.tailscale.config.enabled {
+            self.tailscale.status.reset_for_config(true);
             self.schedule_tailscale_status_probe(cx);
         }
         self.retry_incomplete_policy_catalog(
@@ -73,7 +73,7 @@ impl ManisApp {
         remaining: u8,
         cx: &mut Context<Self>,
     ) {
-        if generation != self.live_generation
+        if generation != self.live.generation
             || !matches!(self.controller, ControllerState::Connected { .. })
             || !self.policy_catalog_is_incomplete()
             || remaining == 0
@@ -91,7 +91,7 @@ impl ManisApp {
                 .spawn(async move { mihomo::load(&fetch_endpoint, fetch_secret.as_deref()) })
                 .await;
             this.update(cx, |this, cx| {
-                if generation != this.live_generation
+                if generation != this.live.generation
                     || !matches!(this.controller, ControllerState::Connected { .. })
                     || !this.policy_catalog_is_incomplete()
                 {
@@ -138,27 +138,27 @@ impl ManisApp {
         let mut probe_tailscale = false;
         let mut wake_after_reload = false;
         for entry in logs {
-            if self.tailscale_config.enabled {
+            if self.tailscale.config.enabled {
                 if mihomo::is_tailscale_outbound_closed_log(&entry.payload) {
                     wake_after_reload = true;
                 }
-                if self.tailscale_status.observe_kernel_log(&entry.payload) {
+                if self.tailscale.status.observe_kernel_log(&entry.payload) {
                     changed = true;
-                    if self.tailscale_status.phase == mihomo::TailscaleConnectionPhase::Connected
-                        && self.tailscale_status.tailscale_ip.is_none()
+                    if self.tailscale.status.phase == mihomo::TailscaleConnectionPhase::Connected
+                        && self.tailscale.status.tailscale_ip.is_none()
                     {
                         probe_tailscale = true;
                     }
                 }
             }
-            if self.kernel_logs.len() == 500 {
-                self.kernel_logs.pop_front();
+            if self.telemetry.kernel_logs.len() == 500 {
+                self.telemetry.kernel_logs.pop_front();
             }
-            self.kernel_logs.push_back(entry);
+            self.telemetry.kernel_logs.push_back(entry);
         }
         let should_wake_after_reload = wake_after_reload
             && !matches!(
-                self.tailscale_status.phase,
+                self.tailscale.status.phase,
                 mihomo::TailscaleConnectionPhase::NeedsAuth
                     | mihomo::TailscaleConnectionPhase::Error
             );
@@ -169,32 +169,33 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn poll_live_runtime(&mut self, generation: u64, cx: &mut Context<Self>) {
-        if generation != self.live_generation {
+        if generation != self.live.generation {
             return;
         }
-        self.managed_health_tick = self.managed_health_tick.wrapping_add(1);
-        if self.managed_health_tick >= 10 && !self.configuration_transfer.is_replacing() {
-            self.managed_health_tick = 0;
+        self.live.managed_health_tick = self.live.managed_health_tick.wrapping_add(1);
+        if self.live.managed_health_tick >= 10 && !self.configuration_transfer.is_replacing() {
+            self.live.managed_health_tick = 0;
             if self.fail_safe_stopped_managed_kernel(cx) {
                 return;
             }
         }
-        if let crate::app::PolicyTargetSyncState::Idle { tick } = &mut self.policy_target_sync {
+        if let crate::app::PolicyTargetSyncState::Idle { tick } = &mut self.live.policy_target_sync
+        {
             *tick = tick.wrapping_add(1);
             if *tick >= POLICY_TARGET_SYNC_POLL_TICKS {
                 *tick = 0;
                 self.sync_live_policy_targets(cx);
             }
         }
-        let Some(session) = self.live_runtime.as_ref() else {
+        let Some(session) = self.live.runtime.as_ref() else {
             return;
         };
         let update = session.drain();
-        let logs_recovered = log_stream_recovered(&self.live_status.logs, &update.status.logs);
-        let mut changed = self.live_status != update.status;
-        self.live_status = update.status;
-        if logs_recovered && self.tailscale_config.enabled {
-            self.tailscale_status.reset_for_config(true);
+        let logs_recovered = log_stream_recovered(&self.live.status.logs, &update.status.logs);
+        let mut changed = self.live.status != update.status;
+        self.live.status = update.status;
+        if logs_recovered && self.tailscale.config.enabled {
+            self.tailscale.status.reset_for_config(true);
             self.schedule_tailscale_status_probe(cx);
             changed = true;
         }
@@ -203,13 +204,13 @@ impl ManisApp {
         }
         if let Some(memory) = update.memory {
             let next = crate::memory::MemorySnapshot {
-                ui_bytes: self.memory_usage.ui_bytes,
+                ui_bytes: self.telemetry.memory_usage.ui_bytes,
                 kernel_bytes: (memory.inuse > 0).then_some(memory.inuse),
             };
-            if self.memory_usage.changed_visibly(next) {
+            if self.telemetry.memory_usage.changed_visibly(next) {
                 changed = true;
             }
-            self.memory_usage = next;
+            self.telemetry.memory_usage = next;
         }
         if let Some(connections) = update.connections {
             let previous_snapshot = match &self.controller {
@@ -232,13 +233,14 @@ impl ManisApp {
                 });
             let activity_visible_changed = self.primary_workspace
                 == manis_core::PrimaryWorkspace::Activity
-                && (self.activity_tab == crate::app::activity::ActivityWorkspaceTab::Traffic
-                    || self.active_connections != connections.connections);
+                && (self.activity.tab == crate::app::activity::ActivityWorkspaceTab::Traffic
+                    || self.activity.connections != connections.connections);
             if visible_summary_changed || activity_visible_changed {
                 changed = true;
             }
-            self.active_connections = connections.connections;
-            self.active_connections_generation = self.active_connections_generation.wrapping_add(1);
+            self.activity.connections = connections.connections;
+            self.activity.connections_generation =
+                self.activity.connections_generation.wrapping_add(1);
             if let ControllerState::Connected {
                 active_connections,
                 download_total,
@@ -269,17 +271,17 @@ impl ManisApp {
     /// without blocking the UI thread or overwriting in-flight manual selections.
     pub(in crate::app) fn sync_live_policy_targets(&mut self, cx: &mut Context<Self>) {
         if matches!(
-            self.policy_target_sync,
+            self.live.policy_target_sync,
             crate::app::PolicyTargetSyncState::InFlight
         ) || self.configuration_transfer.active
-            || self.proxy_mode_busy.is_some()
+            || self.busy.proxy_mode.is_some()
             || !matches!(self.controller, ControllerState::Connected { .. })
             || self.catalog.is_none()
         {
             return;
         }
-        self.policy_target_sync = crate::app::PolicyTargetSyncState::InFlight;
-        let generation = self.live_generation;
+        self.live.policy_target_sync = crate::app::PolicyTargetSyncState::InFlight;
+        let generation = self.live.generation;
         let runtime = self.runtime.clone();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -287,8 +289,8 @@ impl ManisApp {
                 .spawn(async move { runtime.fetch_policy_group_targets() })
                 .await;
             this.update(cx, |this, cx| {
-                this.policy_target_sync = crate::app::PolicyTargetSyncState::default();
-                if generation != this.live_generation
+                this.live.policy_target_sync = crate::app::PolicyTargetSyncState::default();
+                if generation != this.live.generation
                     || !matches!(this.controller, ControllerState::Connected { .. })
                 {
                     return;
@@ -324,10 +326,10 @@ impl ManisApp {
     /// Runs only for non-fixture sessions so deterministic GPUI tests do not spawn unbounded
     /// background timers, and only notifies GPUI when displayed memory changes visibly.
     pub(in crate::app) fn ensure_memory_sampler(&mut self, cx: &mut Context<Self>) {
-        if self.memory_sampler.is_some() || self.runtime.is_fixture() {
+        if self.telemetry.memory_sampler.is_some() || self.runtime.is_fixture() {
             return;
         }
-        self.memory_sampler = Some(cx.spawn(async move |this, cx| {
+        self.telemetry.memory_sampler = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let ui_bytes = cx
@@ -340,7 +342,7 @@ impl ManisApp {
                 this.update(cx, |this, cx| {
                     let kernel_bytes =
                         if matches!(this.controller, ControllerState::Connected { .. }) {
-                            this.memory_usage.kernel_bytes
+                            this.telemetry.memory_usage.kernel_bytes
                         } else {
                             None
                         };
@@ -348,11 +350,11 @@ impl ManisApp {
                         ui_bytes,
                         kernel_bytes,
                     };
-                    if this.memory_usage.changed_visibly(next) {
-                        this.memory_usage = next;
+                    if this.telemetry.memory_usage.changed_visibly(next) {
+                        this.telemetry.memory_usage = next;
                         cx.notify();
                     } else {
-                        this.memory_usage = next;
+                        this.telemetry.memory_usage = next;
                     }
                 });
             }
@@ -410,8 +412,8 @@ impl ManisApp {
             }
         }
 
-        self.live_generation = self.live_generation.wrapping_add(1);
-        self.live_runtime = None;
+        self.live.generation = self.live.generation.wrapping_add(1);
+        self.live.runtime = None;
         let endpoint = self.runtime.endpoint_label();
         self.controller = ControllerState::Failed {
             endpoint,
@@ -445,7 +447,7 @@ impl ManisApp {
         true
     }
     pub(in crate::app) fn shutdown_for_quit(&mut self, _cx: &mut Context<Self>) -> Task<()> {
-        self.traffic_collector.flush();
+        self.activity.collector.flush();
         let language = self.language();
         let operation = begin_operation(
             "app.shutdown.requested",
@@ -551,9 +553,9 @@ mod tests {
         cx.update(crate::init);
         let app = cx.new(|_| {
             let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
-            app.tailscale_config.enabled = true;
-            app.tailscale_status.phase = TailscaleConnectionPhase::Connected;
-            app.tailscale_status.tailscale_ip = Some("100.88.1.2".to_owned());
+            app.tailscale.config.enabled = true;
+            app.tailscale.status.phase = TailscaleConnectionPhase::Connected;
+            app.tailscale.status.tailscale_ip = Some("100.88.1.2".to_owned());
             app
         });
 
@@ -571,24 +573,24 @@ mod tests {
         assert!(changed);
         app.read_with(cx, |app, _| {
             assert_eq!(
-                app.tailscale_status.phase,
+                app.tailscale.status.phase,
                 TailscaleConnectionPhase::Connecting
             );
-            assert!(app.tailscale_status.tailscale_ip.is_none());
-            assert!(app.tailscale_status.detail.is_none());
+            assert!(app.tailscale.status.tailscale_ip.is_none());
+            assert!(app.tailscale.status.detail.is_none());
         });
 
         app.update(cx, |app, cx| {
-            app.tailscale_status.phase = TailscaleConnectionPhase::NeedsAuth;
-            app.tailscale_status.detail = Some("stale auth prompt".to_owned());
+            app.tailscale.status.phase = TailscaleConnectionPhase::NeedsAuth;
+            app.tailscale.status.detail = Some("stale auth prompt".to_owned());
             app.maybe_probe_tailscale_status(cx);
         });
         app.read_with(cx, |app, _| {
             assert_eq!(
-                app.tailscale_status.phase,
+                app.tailscale.status.phase,
                 TailscaleConnectionPhase::Connecting
             );
-            assert!(app.tailscale_status.detail.is_none());
+            assert!(app.tailscale.status.detail.is_none());
         });
     }
 }

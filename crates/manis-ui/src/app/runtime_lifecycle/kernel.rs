@@ -78,7 +78,7 @@ impl ManisApp {
         } else {
             AutoConnectGate::Ready
         };
-        let decision = auto_connect_decision(gate, self.mihomo_core_update_state.is_installed());
+        let decision = auto_connect_decision(gate, self.updates.mihomo_core.is_installed());
         match decision {
             AutoConnectDecision::Skip => {}
             AutoConnectDecision::WaitForCore => {
@@ -139,8 +139,8 @@ impl ManisApp {
     #[cfg(not(test))]
     pub(in crate::app) fn probe_mihomo_core_version(&mut self, cx: &mut Context<Self>) {
         if self.runtime.is_fixture()
-            || !self.mihomo_core_update_state.is_installed()
-            || self.mihomo_core_update_state.current_version().is_some()
+            || !self.updates.mihomo_core.is_installed()
+            || self.updates.mihomo_core.current_version().is_some()
         {
             return;
         }
@@ -151,9 +151,8 @@ impl ManisApp {
                 .await;
             if let Some(version) = version {
                 this.update(cx, |this, cx| {
-                    if this.mihomo_core_update_state.is_installed() {
-                        this.mihomo_core_update_state
-                            .record_installed_version(&version);
+                    if this.updates.mihomo_core.is_installed() {
+                        this.updates.mihomo_core.record_installed_version(&version);
                         cx.notify();
                     }
                 })
@@ -165,11 +164,8 @@ impl ManisApp {
 
     /// Automatically checks for a newer Mihomo release once when entering Runtime settings.
     pub(in crate::app) fn maybe_auto_check_mihomo_core_update(&mut self, cx: &mut Context<Self>) {
-        if self.mihomo_core_update_state.is_installed()
-            && matches!(
-                self.mihomo_core_update_state.phase,
-                MihomoCoreUpdatePhase::Idle
-            )
+        if self.updates.mihomo_core.is_installed()
+            && matches!(self.updates.mihomo_core.phase, MihomoCoreUpdatePhase::Idle)
         {
             self.check_for_mihomo_core_update(cx);
         }
@@ -177,20 +173,21 @@ impl ManisApp {
 
     pub(in crate::app) fn check_for_mihomo_core_update(&mut self, cx: &mut Context<Self>) {
         if self.runtime.is_fixture()
-            || self.mihomo_core_update_state.is_checking()
-            || self.mihomo_core_update_state.is_busy()
+            || self.updates.mihomo_core.is_checking()
+            || self.updates.mihomo_core.is_busy()
         {
             return;
         }
         let previous = std::mem::replace(
-            &mut self.mihomo_core_update_state.phase,
+            &mut self.updates.mihomo_core.phase,
             MihomoCoreUpdatePhase::Checking,
         );
         let known_version = self
-            .mihomo_core_update_state
+            .updates
+            .mihomo_core
             .current_version()
             .map(str::to_owned);
-        let is_installed = self.mihomo_core_update_state.is_installed();
+        let is_installed = self.updates.mihomo_core.is_installed();
         cx.notify();
 
         let executor = cx.background_executor().clone();
@@ -209,10 +206,9 @@ impl ManisApp {
                 .await;
             this.update(cx, |this, cx| {
                 if let Some(version) = probed
-                    && this.mihomo_core_update_state.is_installed()
+                    && this.updates.mihomo_core.is_installed()
                 {
-                    this.mihomo_core_update_state
-                        .record_installed_version(&version);
+                    this.updates.mihomo_core.record_installed_version(&version);
                 }
                 this.finish_mihomo_core_update_check(checked, previous);
                 cx.notify();
@@ -227,7 +223,7 @@ impl ManisApp {
         result: Result<core_update::CoreUpdateCheck, core_update::CoreUpdateError>,
         previous: MihomoCoreUpdatePhase,
     ) {
-        self.mihomo_core_update_state.phase = match result {
+        self.updates.mihomo_core.phase = match result {
             Ok(core_update::CoreUpdateCheck::Available(asset)) => match previous {
                 MihomoCoreUpdatePhase::ReadyToInstall {
                     asset: ready,
@@ -271,7 +267,7 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn update_mihomo_core(&mut self, cx: &mut Context<Self>) {
-        if self.configuration_transfer.active || self.mihomo_core_update_state.is_busy() {
+        if self.configuration_transfer.active || self.updates.mihomo_core.is_busy() {
             return;
         }
         if self.subscription_store_dir.is_none() {
@@ -285,7 +281,7 @@ impl ManisApp {
         }
 
         if let MihomoCoreUpdatePhase::ReadyToInstall { asset, package } =
-            self.mihomo_core_update_state.phase.clone()
+            self.updates.mihomo_core.phase.clone()
         {
             if self.proxy_mode != ProxyMode::Off {
                 self.language()
@@ -298,7 +294,7 @@ impl ManisApp {
             return;
         }
 
-        let known_asset = match self.mihomo_core_update_state.phase.clone() {
+        let known_asset = match self.updates.mihomo_core.phase.clone() {
             MihomoCoreUpdatePhase::Available(asset) => Some(asset),
             _ => None,
         };
@@ -311,7 +307,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) {
         let language = self.language();
-        self.mihomo_core_update_state.phase = MihomoCoreUpdatePhase::Downloading {
+        self.updates.mihomo_core.phase = MihomoCoreUpdatePhase::Downloading {
             version: known_asset.as_ref().map(|asset| asset.version.clone()),
             progress: DownloadProgress::default(),
         };
@@ -333,7 +329,7 @@ impl ManisApp {
                         let version = asset.version.clone();
                         let _ = this.update(cx, |this, cx| {
                             if let MihomoCoreUpdatePhase::Downloading { version: slot, .. } =
-                                &mut this.mihomo_core_update_state.phase
+                                &mut this.updates.mihomo_core.phase
                             {
                                 *slot = Some(version);
                                 cx.notify();
@@ -349,7 +345,7 @@ impl ManisApp {
                         );
                         let message = error.localized_message(language).to_owned();
                         this.update(cx, |this, cx| {
-                            this.mihomo_core_update_state.phase =
+                            this.updates.mihomo_core.phase =
                                 MihomoCoreUpdatePhase::Failed(message.clone());
                             this.status = message;
                             cx.notify();
@@ -381,7 +377,7 @@ impl ManisApp {
                     let still_alive = this
                         .update(cx, |this, cx| {
                             if let MihomoCoreUpdatePhase::Downloading { progress, .. } =
-                                &mut this.mihomo_core_update_state.phase
+                                &mut this.updates.mihomo_core.phase
                             {
                                 *progress = latest;
                                 cx.notify();
@@ -417,7 +413,7 @@ impl ManisApp {
                     self.install_staged_mihomo_core(asset, package, cx);
                 } else {
                     let version = asset.version.clone();
-                    self.mihomo_core_update_state.phase =
+                    self.updates.mihomo_core.phase =
                         MihomoCoreUpdatePhase::ReadyToInstall { asset, package };
                     self.status = copy::core_update::ready_to_install(language, &version, true);
                     cx.notify();
@@ -430,8 +426,7 @@ impl ManisApp {
                     error.to_string(),
                 );
                 let message = error.localized_message(language).to_owned();
-                self.mihomo_core_update_state.phase =
-                    MihomoCoreUpdatePhase::Failed(message.clone());
+                self.updates.mihomo_core.phase = MihomoCoreUpdatePhase::Failed(message.clone());
                 self.status = message;
                 cx.notify();
             }
@@ -456,11 +451,11 @@ impl ManisApp {
         let language = self.language();
         let reconnect = matches!(self.controller, ControllerState::Connected { .. });
         let previous = self.runtime.clone();
-        self.mihomo_core_update_state.phase = MihomoCoreUpdatePhase::Installing {
+        self.updates.mihomo_core.phase = MihomoCoreUpdatePhase::Installing {
             version: asset.version.clone(),
         };
-        self.live_generation = self.live_generation.wrapping_add(1);
-        self.live_runtime = None;
+        self.live.generation = self.live.generation.wrapping_add(1);
+        self.live.runtime = None;
         self.controller = ControllerState::Disconnected;
         self.status = copy::core_update::installing_version(language, &asset.version);
 
@@ -495,9 +490,8 @@ impl ManisApp {
                 snapshot,
             } => {
                 self.runtime = runtime;
-                self.mihomo_core_update_state
-                    .record_installed_version(&version);
-                self.mihomo_core_update_state.phase = MihomoCoreUpdatePhase::Updated {
+                self.updates.mihomo_core.record_installed_version(&version);
+                self.updates.mihomo_core.phase = MihomoCoreUpdatePhase::Updated {
                     version: version.clone(),
                 };
                 self.apply_core_update_snapshot(snapshot, cx);
@@ -505,12 +499,11 @@ impl ManisApp {
             }
             MihomoCoreUpdateOutcome::Failed { message, recovered } => {
                 if core_update::managed_core_binary_path().is_err() {
-                    self.mihomo_core_update_state.installed_version = None;
-                } else if self.mihomo_core_update_state.installed_version.is_none() {
-                    self.mihomo_core_update_state.installed_version = Some(String::new());
+                    self.updates.mihomo_core.installed_version = None;
+                } else if self.updates.mihomo_core.installed_version.is_none() {
+                    self.updates.mihomo_core.installed_version = Some(String::new());
                 }
-                self.mihomo_core_update_state.phase =
-                    MihomoCoreUpdatePhase::Failed(message.clone());
+                self.updates.mihomo_core.phase = MihomoCoreUpdatePhase::Failed(message.clone());
                 self.apply_core_update_snapshot(recovered, cx);
                 self.status = format!(
                     "{}{message}",
@@ -556,9 +549,9 @@ impl ManisApp {
                 self.runtime.endpoint_label()
             ),
         );
-        self.live_generation = self.live_generation.wrapping_add(1);
-        self.live_runtime = None;
-        self.live_status = LiveStreamStatus {
+        self.live.generation = self.live.generation.wrapping_add(1);
+        self.live.runtime = None;
+        self.live.status = LiveStreamStatus {
             activity: LiveStreamPhase::Connecting,
             logs: LiveStreamPhase::Connecting,
         };
@@ -685,7 +678,7 @@ impl ManisApp {
         }
         self.source_providers = providers;
         self.observed_routes = snapshot.observed_routes;
-        self.active_connections = snapshot.connections;
+        self.activity.connections = snapshot.connections;
         let system_proxy_applied = match self.system_proxy.lock() {
             Ok(system) => Some(system.is_applied()),
             Err(_poisoned) => {
@@ -713,8 +706,9 @@ impl ManisApp {
             policy_group_count,
             snapshot.active_connections,
         );
-        if self.mihomo_core_update_state.is_installed() && !snapshot.version.trim().is_empty() {
-            self.mihomo_core_update_state
+        if self.updates.mihomo_core.is_installed() && !snapshot.version.trim().is_empty() {
+            self.updates
+                .mihomo_core
                 .record_installed_version(&snapshot.version);
         }
         self.controller = ControllerState::Connected {

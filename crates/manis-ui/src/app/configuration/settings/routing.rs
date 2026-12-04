@@ -91,7 +91,7 @@ impl ManisApp {
             .child(
                 crate::smooth_scroll::smooth_scroll_viewport(
                     "routing-rules-scroll-viewport",
-                    &self.routing_rules_scroll,
+                    &self.scrolls.routing_rules,
                     self.rule_group_scroll_target(
                         div()
                             .id("routing-rules-scroll")

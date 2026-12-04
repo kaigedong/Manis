@@ -228,7 +228,7 @@ impl ManisApp {
     /// Triggers an update check automatically when the user enters the About & Updates view.
     pub(in crate::app) fn maybe_auto_check_app_update(&mut self, cx: &mut Context<Self>) {
         if matches!(
-            self.app_update_state,
+            self.updates.app,
             AppUpdateState::Idle | AppUpdateState::Current | AppUpdateState::Failed(_)
         ) {
             self.check_for_app_update(cx);
@@ -238,14 +238,14 @@ impl ManisApp {
     pub(in crate::app) fn check_for_app_update(&mut self, cx: &mut Context<Self>) {
         if self.runtime.is_fixture()
             || matches!(
-                self.app_update_state,
+                self.updates.app,
                 AppUpdateState::Checking | AppUpdateState::Downloading { .. }
             )
         {
             return;
         }
-        self.app_update_dismissed_version = None;
-        let previous = std::mem::replace(&mut self.app_update_state, AppUpdateState::Checking);
+        self.updates.dismissed_app_version = None;
+        let previous = std::mem::replace(&mut self.updates.app, AppUpdateState::Checking);
         cx.notify();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -262,7 +262,7 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn dismiss_app_update_banner(&mut self, cx: &mut Context<Self>) {
-        let version = match &self.app_update_state {
+        let version = match &self.updates.app {
             AppUpdateState::Available(update) | AppUpdateState::Ready { update, .. } => {
                 Some(update.version.clone())
             }
@@ -274,21 +274,21 @@ impl ManisApp {
             | AppUpdateState::InstallFailed(_) => None,
         };
         if let Some(version) = version {
-            self.app_update_dismissed_version = Some(version);
+            self.updates.dismissed_app_version = Some(version);
             cx.notify();
         }
     }
 
     pub(in crate::app) fn is_app_update_banner_dismissed(&self, version: &str) -> bool {
-        self.app_update_dismissed_version.as_deref() == Some(version)
+        self.updates.dismissed_app_version.as_deref() == Some(version)
     }
 
     pub(in crate::app) fn start_app_update_download(&mut self, cx: &mut Context<Self>) {
-        let AppUpdateState::Available(update) = self.app_update_state.clone() else {
+        let AppUpdateState::Available(update) = self.updates.app.clone() else {
             return;
         };
-        self.app_update_dismissed_version = None;
-        self.app_update_state = AppUpdateState::Downloading {
+        self.updates.dismissed_app_version = None;
+        self.updates.app = AppUpdateState::Downloading {
             update: update.clone(),
             progress: DownloadProgress::default(),
         };
@@ -316,7 +316,7 @@ impl ManisApp {
                     let still_alive = this
                         .update(cx, |this, cx| {
                             if let AppUpdateState::Downloading { progress, .. } =
-                                &mut this.app_update_state
+                                &mut this.updates.app
                             {
                                 *progress = latest;
                                 cx.notify();
@@ -344,9 +344,9 @@ impl ManisApp {
         update: AvailableUpdate,
         result: Result<std::path::PathBuf, AppUpdateError>,
     ) {
-        self.app_update_state = match result {
+        self.updates.app = match result {
             Ok(package) => {
-                self.app_update_dismissed_version = None;
+                self.updates.dismissed_app_version = None;
                 record_event(
                     LogLevel::Info,
                     "app.update.downloaded",
@@ -366,7 +366,7 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn install_app_update(&mut self, cx: &mut Context<Self>) {
-        let AppUpdateState::Ready { package, .. } = self.app_update_state.clone() else {
+        let AppUpdateState::Ready { package, .. } = self.updates.app.clone() else {
             return;
         };
         match app_update::install_package(&package) {
@@ -380,7 +380,7 @@ impl ManisApp {
                     "app.update.install.failed",
                     message.clone(),
                 );
-                self.app_update_state = AppUpdateState::InstallFailed(message);
+                self.updates.app = AppUpdateState::InstallFailed(message);
                 cx.notify();
             }
         }
@@ -391,7 +391,7 @@ impl ManisApp {
         result: Result<Option<AvailableUpdate>, AppUpdateError>,
         previous: AppUpdateState,
     ) {
-        self.app_update_state = match result {
+        self.updates.app = match result {
             Ok(Some(update)) => match previous {
                 AppUpdateState::Ready {
                     update: ready,

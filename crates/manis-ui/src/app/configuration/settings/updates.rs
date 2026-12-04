@@ -22,8 +22,8 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let language = self.language();
-        let is_checking = matches!(self.app_update_state, AppUpdateState::Checking);
-        let is_downloading = matches!(self.app_update_state, AppUpdateState::Downloading { .. });
+        let is_checking = matches!(self.updates.app, AppUpdateState::Checking);
+        let is_downloading = matches!(self.updates.app, AppUpdateState::Downloading { .. });
 
         let check_trigger = div()
             .id("app-update-check")
@@ -61,7 +61,7 @@ impl ManisApp {
             None
         };
 
-        let status_color = match &self.app_update_state {
+        let status_color = match &self.updates.app {
             AppUpdateState::Available(_) | AppUpdateState::Downloading { .. } => {
                 theme.action_primary
             }
@@ -247,7 +247,7 @@ impl ManisApp {
         language: Language,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        match self.app_update_state.clone() {
+        match self.updates.app.clone() {
             AppUpdateState::Available(_) => Some(
                 style_action_button(
                     Button::new("app-update-download")
@@ -302,7 +302,7 @@ impl ManisApp {
     }
 
     fn app_update_status(&self, language: Language) -> String {
-        match &self.app_update_state {
+        match &self.updates.app {
             AppUpdateState::Idle => String::new(),
             AppUpdateState::Checking => language.localized(copy::app_update::CHECKING).to_owned(),
             AppUpdateState::Available(update) => {

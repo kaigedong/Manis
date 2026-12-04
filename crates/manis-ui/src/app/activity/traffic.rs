@@ -52,8 +52,8 @@ impl ManisApp {
         let language = self.language();
         let now_secs = now_unix_secs();
         let tz_offset_secs = i64::from(local_utc_offset_seconds());
-        let billing_reset_day = self.traffic_collector.billing_reset_day().unwrap_or(1);
-        let active_range = match self.traffic_state.range {
+        let billing_reset_day = self.activity.collector.billing_reset_day().unwrap_or(1);
+        let active_range = match self.activity.traffic.range {
             TrafficTimeRange::BillingCycle { .. } => TrafficTimeRange::BillingCycle {
                 reset_day: billing_reset_day,
             },
@@ -69,19 +69,19 @@ impl ManisApp {
             }
             _ => None,
         };
-        let show_direct = self.traffic_collector.show_direct();
+        let show_direct = self.activity.collector.show_direct();
         let query = TrafficQuery {
             range: active_range,
-            dimension: self.traffic_state.dimension,
+            dimension: self.activity.traffic.dimension,
             now_secs,
             tz_offset_secs,
-            selected_slot: self.traffic_state.selected_slot,
-            selected_key: self.traffic_state.selected_key.clone(),
+            selected_slot: self.activity.traffic.selected_slot,
+            selected_key: self.activity.traffic.selected_key.clone(),
             include_direct: show_direct,
         };
-        let report = self.traffic_collector.query(&query);
-        let rate_bps = self.traffic_collector.current_rate_bps();
-        let record_domains = self.traffic_collector.record_domains();
+        let report = self.activity.collector.query(&query);
+        let rate_bps = self.activity.collector.current_rate_bps();
+        let record_domains = self.activity.collector.record_domains();
         let pad_x = if compact {
             Space::Lg.px()
         } else {
@@ -209,7 +209,7 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let active = self.activity_tab;
+        let active = self.activity.tab;
         let tabs = [
             (
                 "activity-tab-live",
@@ -235,9 +235,9 @@ impl ManisApp {
             bar = bar.child(
                 segmented_item(id, label, selected, theme).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        if this.activity_tab != tab {
-                            this.activity_tab = tab;
-                            this.traffic_state.confirm_clear = false;
+                        if this.activity.tab != tab {
+                            this.activity.tab = tab;
+                            this.activity.traffic.confirm_clear = false;
                             cx.notify();
                         }
                     },
@@ -254,7 +254,7 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let active = self.traffic_state.range;
+        let active = self.activity.traffic.range;
         let cycle_range = TrafficTimeRange::BillingCycle {
             reset_day: billing_reset_day,
         };
@@ -321,15 +321,15 @@ impl ManisApp {
                 segmented_item(id, label, selected, theme).on_click(cx.listener(
                     move |this, _, _, cx| {
                         let already_selected = matches!(
-                            (this.traffic_state.range, range),
+                            (this.activity.traffic.range, range),
                             (
                                 TrafficTimeRange::BillingCycle { .. },
                                 TrafficTimeRange::BillingCycle { .. }
                             )
-                        ) || this.traffic_state.range == range;
+                        ) || this.activity.traffic.range == range;
                         if !already_selected {
-                            this.traffic_state.range = range;
-                            this.traffic_state.reset_selection();
+                            this.activity.traffic.range = range;
+                            this.activity.traffic.reset_selection();
                             cx.notify();
                         }
                     },
@@ -344,7 +344,7 @@ impl ManisApp {
         language: Language,
         cx: &mut gpui::Context<Self>,
     ) -> gpui_component::button::Button {
-        let confirm = self.traffic_state.confirm_clear;
+        let confirm = self.activity.traffic.confirm_clear;
         let (label, role) = if confirm {
             (
                 match language {
@@ -365,11 +365,11 @@ impl ManisApp {
         action_button("traffic-clear-history", label, role, ControlSize::Compact)
             .debug_selector(|| "traffic-clear-history".to_owned())
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.traffic_state.confirm_clear {
-                    this.traffic_collector.clear_history();
-                    this.traffic_state.reset_selection();
+                if this.activity.traffic.confirm_clear {
+                    this.activity.collector.clear_history();
+                    this.activity.traffic.reset_selection();
                 } else {
-                    this.traffic_state.confirm_clear = true;
+                    this.activity.traffic.confirm_clear = true;
                 }
                 cx.notify();
             }))
@@ -386,7 +386,7 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let selected_slot = self.traffic_state.selected_slot;
+        let selected_slot = self.activity.traffic.selected_slot;
         let max_bytes = report
             .series
             .iter()
@@ -526,8 +526,8 @@ impl ManisApp {
                     .text_color(theme.action_primary)
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.traffic_state.selected_slot = None;
-                        this.traffic_state.confirm_clear = false;
+                        this.activity.traffic.selected_slot = None;
+                        this.activity.traffic.confirm_clear = false;
                         cx.notify();
                     }))
                     .child(format!("{slot_text} · {clear_label}")),
@@ -594,12 +594,13 @@ impl ManisApp {
                 .cursor_pointer()
                 .hover(move |style| style.bg(theme.surface_high).text_color(theme.text_primary))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.traffic_collector
+                    this.activity
+                        .collector
                         .set_billing_reset_day(Some(target_day));
-                    this.traffic_state.range = TrafficTimeRange::BillingCycle {
+                    this.activity.traffic.range = TrafficTimeRange::BillingCycle {
                         reset_day: target_day,
                     };
-                    this.traffic_state.reset_selection();
+                    this.activity.traffic.reset_selection();
                     cx.notify();
                 }))
                 .child(symbol)
@@ -695,9 +696,9 @@ impl ManisApp {
             })
             .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.traffic_state.confirm_clear = false;
-                this.traffic_state.selected_slot =
-                    if this.traffic_state.selected_slot == Some(slot_key) {
+                this.activity.traffic.confirm_clear = false;
+                this.activity.traffic.selected_slot =
+                    if this.activity.traffic.selected_slot == Some(slot_key) {
                         None
                     } else {
                         Some(slot_key)
@@ -744,8 +745,8 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let dimension = self.traffic_state.dimension;
-        let selected_key = self.traffic_state.selected_key.as_deref();
+        let dimension = self.activity.traffic.dimension;
+        let selected_key = self.activity.traffic.selected_key.as_deref();
         let can_drill = matches!(dimension, TrafficDimension::Node | TrafficDimension::App);
         let has_drawer = can_drill && selected_key.is_some() && !report.cross_breakdown.is_empty();
         let inner_radius = Radius::Card.px() - px(1.0);
@@ -860,7 +861,7 @@ impl ManisApp {
             ControlSize::Compact,
         )
         .on_click(cx.listener(|this, _, _, cx| {
-            this.traffic_collector.set_record_domains(true);
+            this.activity.collector.set_record_domains(true);
             cx.notify();
         }))
         .into_any_element();
@@ -899,8 +900,8 @@ impl ManisApp {
             ControlSize::Compact,
         )
         .on_click(cx.listener(|this, _, _, cx| {
-            this.traffic_collector.set_show_direct(true);
-            this.traffic_state.confirm_clear = false;
+            this.activity.collector.set_show_direct(true);
+            this.activity.traffic.confirm_clear = false;
             cx.notify();
         }))
         .into_any_element();
@@ -940,7 +941,7 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let active = self.traffic_state.dimension;
+        let active = self.activity.traffic.dimension;
         let items = [
             (
                 "traffic-dim-node",
@@ -982,10 +983,10 @@ impl ManisApp {
             bar = bar.child(
                 segmented_item(id, label, selected, theme).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        if this.traffic_state.dimension != dim {
-                            this.traffic_state.dimension = dim;
-                            this.traffic_state.selected_key = None;
-                            this.traffic_state.confirm_clear = false;
+                        if this.activity.traffic.dimension != dim {
+                            this.activity.traffic.dimension = dim;
+                            this.activity.traffic.selected_key = None;
+                            this.activity.traffic.confirm_clear = false;
                             cx.notify();
                         }
                     },
@@ -1046,13 +1047,13 @@ impl ManisApp {
                         row.hover(move |s| s.bg(theme.surface_low))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.traffic_state.confirm_clear = false;
-                        if this.traffic_state.selected_key.as_deref()
+                        this.activity.traffic.confirm_clear = false;
+                        if this.activity.traffic.selected_key.as_deref()
                             == Some(key_for_click.as_str())
                         {
-                            this.traffic_state.selected_key = None;
+                            this.activity.traffic.selected_key = None;
                         } else {
-                            this.traffic_state.selected_key = Some(key_for_click.clone());
+                            this.activity.traffic.selected_key = Some(key_for_click.clone());
                         }
                         cx.notify();
                     }))
@@ -1124,7 +1125,7 @@ impl ManisApp {
                             ControlSize::Compact,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.traffic_state.selected_key = None;
+                            this.activity.traffic.selected_key = None;
                             cx.notify();
                         })),
                     ),
@@ -1564,16 +1565,17 @@ fn rate_kpi_card(
 }
 
 fn toggle_show_direct(this: &mut ManisApp, enabled: bool, cx: &mut gpui::Context<ManisApp>) {
-    this.traffic_collector.set_show_direct(enabled);
-    this.traffic_state.confirm_clear = false;
+    this.activity.collector.set_show_direct(enabled);
+    this.activity.traffic.confirm_clear = false;
     if !enabled
         && this
-            .traffic_state
+            .activity
+            .traffic
             .selected_key
             .as_deref()
             .is_some_and(|key| key.eq_ignore_ascii_case("DIRECT"))
     {
-        this.traffic_state.selected_key = None;
+        this.activity.traffic.selected_key = None;
     }
     cx.notify();
 }
@@ -1728,8 +1730,8 @@ fn traffic_domain_toggle(
         .gap(px(6.0))
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.traffic_collector.set_record_domains(!enabled);
-            this.traffic_state.confirm_clear = false;
+            this.activity.collector.set_record_domains(!enabled);
+            this.activity.traffic.confirm_clear = false;
             cx.notify();
         }))
         .child(div().size(px(6.0)).rounded_full().bg(if enabled {
@@ -1997,7 +1999,7 @@ mod tests {
             let entity = cx.new(|_| {
                 let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
                 let now_ms = now_unix_secs() * 1_000;
-                app.traffic_collector.ingest_mihomo_at(
+                app.activity.collector.ingest_mihomo_at(
                     now_ms,
                     &ConnectionsState {
                         download_total: 1_000,
@@ -2012,7 +2014,7 @@ mod tests {
                         )],
                     },
                 );
-                app.traffic_collector.ingest_mihomo_at(
+                app.activity.collector.ingest_mihomo_at(
                     now_ms + 1_000,
                     &ConnectionsState {
                         download_total: 5_000,
@@ -2028,7 +2030,7 @@ mod tests {
                     },
                 );
                 app.primary_workspace = manis_core::PrimaryWorkspace::Activity;
-                app.activity_tab = ActivityWorkspaceTab::Traffic;
+                app.activity.tab = ActivityWorkspaceTab::Traffic;
                 app
             });
             app = Some(entity.clone());
@@ -2057,7 +2059,7 @@ mod tests {
             .expect("domain toggle");
         cx.simulate_click(domain_toggle.center(), gpui::Modifiers::none());
         app.read_with(cx, |app, _| {
-            assert!(!app.traffic_collector.record_domains());
+            assert!(!app.activity.collector.record_domains());
         });
 
         let cycle_tab = cx
@@ -2072,18 +2074,18 @@ mod tests {
             .expect("billing reset day increment button");
         cx.simulate_click(inc_day.center(), gpui::Modifiers::none());
         app.read_with(cx, |app, _| {
-            assert_eq!(app.traffic_collector.billing_reset_day(), Some(2));
+            assert_eq!(app.activity.collector.billing_reset_day(), Some(2));
         });
 
         let clear = cx
             .debug_bounds("traffic-clear-history")
             .expect("clear button");
         cx.simulate_click(clear.center(), gpui::Modifiers::none());
-        app.read_with(cx, |app, _| assert!(app.traffic_state.confirm_clear));
+        app.read_with(cx, |app, _| assert!(app.activity.traffic.confirm_clear));
         cx.simulate_click(clear.center(), gpui::Modifiers::none());
         app.read_with(cx, |app, _| {
-            assert!(!app.traffic_state.confirm_clear);
-            let report = app.traffic_collector.query(&TrafficQuery {
+            assert!(!app.activity.traffic.confirm_clear);
+            let report = app.activity.collector.query(&TrafficQuery {
                 range: TrafficTimeRange::All,
                 dimension: TrafficDimension::Node,
                 now_secs: now_unix_secs(),
@@ -2106,7 +2108,7 @@ mod tests {
             let entity = cx.new(|_| {
                 let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
                 let now_ms = now_unix_secs() * 1_000;
-                app.traffic_collector.ingest_mihomo_at(
+                app.activity.collector.ingest_mihomo_at(
                     now_ms,
                     &ConnectionsState {
                         download_total: 0,
@@ -2114,7 +2116,7 @@ mod tests {
                         connections: Vec::new(),
                     },
                 );
-                app.traffic_collector.ingest_mihomo_at(
+                app.activity.collector.ingest_mihomo_at(
                     now_ms + 1_000,
                     &ConnectionsState {
                         download_total: 100_000,
@@ -2140,8 +2142,8 @@ mod tests {
                     },
                 );
                 app.primary_workspace = manis_core::PrimaryWorkspace::Activity;
-                app.activity_tab = ActivityWorkspaceTab::Traffic;
-                app.traffic_state.selected_key = Some("DIRECT".to_owned());
+                app.activity.tab = ActivityWorkspaceTab::Traffic;
+                app.activity.traffic.selected_key = Some("DIRECT".to_owned());
                 app
             });
             app = Some(entity.clone());
@@ -2164,8 +2166,8 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         app.read_with(cx, |app, _| {
-            assert!(!app.traffic_collector.show_direct());
-            assert_eq!(app.traffic_state.selected_key, None);
+            assert!(!app.activity.collector.show_direct());
+            assert_eq!(app.activity.traffic.selected_key, None);
         });
         assert!(cx.debug_bounds("traffic-rank-row-0").is_some());
         assert!(cx.debug_bounds("traffic-rank-row-1").is_none());
@@ -2179,7 +2181,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         app.read_with(cx, |app, _| {
-            assert!(app.traffic_collector.show_direct());
+            assert!(app.activity.collector.show_direct());
         });
         assert!(cx.debug_bounds("traffic-rank-row-1").is_some());
     }

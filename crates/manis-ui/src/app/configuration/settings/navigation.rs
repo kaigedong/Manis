@@ -60,8 +60,8 @@ impl ManisApp {
         let index = configuration_section_index(section);
         self.expand_configuration_section_disclosure(section);
         self.configuration_section = section;
-        self.configuration_scroll.scroll_to_top_of_item(index);
-        self.configuration_navigation_scroll.scroll_to_item(index);
+        self.scrolls.configuration.scroll_to_top_of_item(index);
+        self.scrolls.configuration_navigation.scroll_to_item(index);
         if section == ConfigurationSection::Runtime {
             self.maybe_auto_check_mihomo_core_update(cx);
         } else if section == ConfigurationSection::Tailscale {
@@ -73,7 +73,7 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn sync_configuration_directory(&mut self, cx: &mut Context<Self>) {
-        let scroll = &self.configuration_scroll;
+        let scroll = &self.scrolls.configuration;
         let section_tops: Vec<_> = (0..ConfigurationSection::ALL.len())
             .filter_map(|index| scroll.bounds_for_item(index).map(|bounds| bounds.top()))
             .collect();
@@ -89,7 +89,8 @@ impl ManisApp {
         );
         if self.configuration_section != section {
             self.configuration_section = section;
-            self.configuration_navigation_scroll
+            self.scrolls
+                .configuration_navigation
                 .scroll_to_item(configuration_section_index(section));
             if section == ConfigurationSection::Tailscale {
                 self.maybe_probe_tailscale_status(cx);
@@ -167,16 +168,14 @@ impl ManisApp {
     ) -> Option<String> {
         match section {
             ConfigurationSection::General => Some(self.language().display_name().to_owned()),
-            ConfigurationSection::Runtime => Some(
-                self.mihomo_core_update_state
-                    .available_version()
-                    .map_or_else(
-                        || self.runtime.kind().display_name().to_owned(),
-                        str::to_owned,
-                    ),
-            ),
-            ConfigurationSection::Tailscale => Some(if self.tailscale_config.enabled {
-                match self.tailscale_status.phase {
+            ConfigurationSection::Runtime => {
+                Some(self.updates.mihomo_core.available_version().map_or_else(
+                    || self.runtime.kind().display_name().to_owned(),
+                    str::to_owned,
+                ))
+            }
+            ConfigurationSection::Tailscale => Some(if self.tailscale.config.enabled {
+                match self.tailscale.status.phase {
                     crate::mihomo::TailscaleConnectionPhase::Connected => language
                         .localized(copy::configuration::TAILSCALE_STATUS_CONNECTED)
                         .to_owned(),
@@ -203,7 +202,7 @@ impl ManisApp {
             ConfigurationSection::RuleSources => {
                 Some(language.count(CountNoun::Source, self.rule_sources.sources.len()))
             }
-            ConfigurationSection::Updates => match &self.app_update_state {
+            ConfigurationSection::Updates => match &self.updates.app {
                 crate::app::AppUpdateState::Available(update)
                 | crate::app::AppUpdateState::Ready { update, .. } => Some(update.version.clone()),
                 _ => None,

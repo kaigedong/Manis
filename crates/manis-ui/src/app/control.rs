@@ -47,7 +47,7 @@ impl ManisApp {
         let ui_logs = crate::diagnostics::recent_ui_logs();
         ControlResponse::ok(
             ResponseSource::LiveDaemon,
-            &filter_logs(&self.kernel_logs, &ui_logs, filter),
+            &filter_logs(&self.telemetry.kernel_logs, &ui_logs, filter),
         )
     }
 
@@ -82,12 +82,16 @@ impl ManisApp {
     fn control_audit_routes(&self, params: &AuditRoutesParams) -> ControlResponse {
         ControlResponse::ok(
             ResponseSource::LiveDaemon,
-            &audit_routes(&self.active_connections, &self.kernel_logs, params),
+            &audit_routes(
+                &self.activity.connections,
+                &self.telemetry.kernel_logs,
+                params,
+            ),
         )
     }
 
     fn control_traffic(&self, params: &TrafficParams) -> ControlResponse {
-        match build_traffic_data(&self.traffic_collector, params, true) {
+        match build_traffic_data(&self.activity.collector, params, true) {
             Ok(data) => ControlResponse::ok(ResponseSource::LiveDaemon, &data),
             Err((code, message)) => ControlResponse::err(ResponseSource::LiveDaemon, code, message),
         }
@@ -117,7 +121,8 @@ impl ManisApp {
             ProxyMode::Tun => "tun",
         };
         let core_version = self
-            .mihomo_core_update_state
+            .updates
+            .mihomo_core
             .current_version()
             .map(str::to_owned)
             .or_else(|| match &self.controller {
@@ -137,7 +142,8 @@ impl ManisApp {
             self.managed_policies.groups.len()
         };
         let custom_doh_enabled_count = self
-            .custom_proxy_dns_entries
+            .proxy_dns
+            .entries
             .iter()
             .filter(|entry| entry.enabled)
             .count();
@@ -153,11 +159,11 @@ impl ManisApp {
                 active_connections,
                 upload_total_bytes,
                 download_total_bytes,
-                ui_memory_bytes: self.memory_usage.ui_bytes,
-                kernel_memory_bytes: self.memory_usage.kernel_bytes,
+                ui_memory_bytes: self.telemetry.memory_usage.ui_bytes,
+                kernel_memory_bytes: self.telemetry.memory_usage.kernel_bytes,
                 policy_group_count,
                 custom_doh_enabled_count,
-                custom_doh_total_count: self.custom_proxy_dns_entries.len(),
+                custom_doh_total_count: self.proxy_dns.entries.len(),
             },
         )
     }
@@ -266,7 +272,7 @@ impl ManisApp {
     fn control_connections(&self, filter: &ConnectionsFilter) -> ControlResponse {
         ControlResponse::ok(
             ResponseSource::LiveDaemon,
-            &filter_connections(&self.active_connections, filter),
+            &filter_connections(&self.activity.connections, filter),
         )
     }
 
@@ -318,7 +324,7 @@ impl ManisApp {
             }
         }
         let matching_live = filter_connections(
-            &self.active_connections,
+            &self.activity.connections,
             &ConnectionsFilter {
                 host: Some(params.target.clone()),
                 process: params.process.clone(),
@@ -328,7 +334,7 @@ impl ManisApp {
         )
         .connections;
         let matching_logs = filter_logs(
-            &self.kernel_logs,
+            &self.telemetry.kernel_logs,
             &[],
             &LogsFilter {
                 source: Some("kernel".to_owned()),
@@ -342,7 +348,7 @@ impl ManisApp {
         let mut ctx = ExplainContext {
             routing_mode: self.routing_mode,
             global_target: self.global_target(),
-            tailscale: Some(&self.tailscale_config),
+            tailscale: Some(&self.tailscale.config),
             group_order: &order,
             manual_rules: &self.manual_rules,
             local_groups: &self.local_rule_groups,
@@ -373,7 +379,7 @@ impl ManisApp {
                 "configuration transfer is in progress",
             );
         }
-        if self.policy_selection_busy.is_some() {
+        if self.busy.policy_selection.is_some() {
             return ControlResponse::err(
                 ResponseSource::LiveDaemon,
                 "busy",
@@ -498,7 +504,7 @@ impl ManisApp {
                 ),
             );
         };
-        if self.configuration_transfer.active || self.routing_mode_busy.is_some() {
+        if self.configuration_transfer.active || self.busy.routing_mode.is_some() {
             return ControlResponse::err(
                 ResponseSource::LiveDaemon,
                 "busy",
@@ -558,8 +564,8 @@ impl ManisApp {
                 self.routing_mode,
                 subscriptions,
                 &self.saved_single_nodes,
-                &self.custom_proxy_dns_entries,
-                &self.tailscale_config,
+                &self.proxy_dns.entries,
+                &self.tailscale.config,
                 &self.managed_policies.groups,
                 self.manual_rules.len(),
                 self.local_rule_groups.len(),

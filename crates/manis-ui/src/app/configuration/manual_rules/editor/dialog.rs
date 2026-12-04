@@ -44,27 +44,28 @@ impl ManisApp {
         let local_group = self.rule_editor_group_name();
         let target = local_group.is_none().then(|| {
             let target_width = if compact { 260.0 } else { 240.0 };
-            let target_open = self.manual_rule_popover == Some(ManualRulePopover::Target);
+            let target_open = self.manual_rule_editor.popover == Some(ManualRulePopover::Target);
             let target_menu = self.manual_rule_target_menu(theme, cx);
             let app = cx.entity();
             Self::manual_rule_select(
                 "manual-rule-target-select",
                 language.localized(copy::configuration::CHOOSE_TARGET_POLICY),
-                self.manual_rule_target.clone(),
+                self.manual_rule_editor.target.clone(),
                 target_menu,
                 target_open,
                 target_width,
                 move |open, _, cx| {
                     app.update(cx, |this, cx| {
-                        this.manual_rule_popover = open.then_some(ManualRulePopover::Target);
+                        this.manual_rule_editor.popover = open.then_some(ManualRulePopover::Target);
                         cx.notify();
                     });
                 },
             )
         });
-        let editing = self.manual_rule_editor_state.editing_index().is_some();
+        let editing = self.manual_rule_editor.state.editing_index().is_some();
         let final_selected = self
-            .manual_rule_conditions
+            .manual_rule_editor
+            .conditions
             .first()
             .map(|condition| condition.kind)
             == Some(crate::manual_rule::ManualRuleKind::Final);
@@ -89,17 +90,18 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut conditions = div();
-        for index in 0..self.manual_rule_condition_count {
+        for index in 0..self.manual_rule_editor.condition_count {
             conditions = conditions.child(self.manual_rule_condition_editor(
                 index,
-                self.manual_rule_conditions[index].kind,
+                self.manual_rule_editor.conditions[index].kind,
                 theme,
                 language,
                 compact,
                 cx,
             ));
         }
-        if final_selected || self.manual_rule_condition_count >= crate::manual_rule::MAX_CONDITIONS
+        if final_selected
+            || self.manual_rule_editor.condition_count >= crate::manual_rule::MAX_CONDITIONS
         {
             return conditions;
         }
@@ -162,7 +164,7 @@ impl ManisApp {
                         .child(target),
                 )
             })
-            .when_some(self.manual_rule_error, |body, error| {
+            .when_some(self.manual_rule_editor.error, |body, error| {
                 body.child(
                     div()
                         .mt_3()
@@ -222,12 +224,12 @@ impl ManisApp {
                         } else {
                             language.message(Message::AddRule)
                         })
-                        .disabled(self.routing_apply_state.is_busy()),
+                        .disabled(self.busy.routing_apply.is_busy()),
                     ActionRole::Primary,
                     ControlSize::Standard,
                 )
                 .when(
-                    self.routing_apply_state.is_busy(),
+                    self.busy.routing_apply.is_busy(),
                     gpui::Styled::cursor_default,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {

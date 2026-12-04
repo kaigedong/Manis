@@ -154,7 +154,7 @@ impl ManisApp {
             .child(
                 crate::smooth_scroll::smooth_scroll_viewport(
                     "nodes-scroll-viewport",
-                    &self.nodes_scroll,
+                    &self.scrolls.nodes,
                     div()
                         .id("nodes-scroll")
                         .debug_selector(|| "nodes-scroll".to_owned())

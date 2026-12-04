@@ -144,8 +144,8 @@ impl ManisApp {
     ) -> Stateful<Div> {
         let selected = workspace == self.primary_workspace;
         let badge = (workspace == PrimaryWorkspace::Activity
-            && !self.active_connections.is_empty())
-        .then(|| self.active_connections.len().to_string());
+            && !self.activity.connections.is_empty())
+        .then(|| self.activity.connections.len().to_string());
         div()
             .id(format!("navigation-{workspace:?}"))
             .debug_selector(move || format!("navigation-{workspace:?}"))
@@ -418,9 +418,9 @@ impl ManisApp {
         theme: Theme,
         language: super::Language,
     ) -> Option<Stateful<Div>> {
-        let ui = self.memory_usage.ui_bytes;
+        let ui = self.telemetry.memory_usage.ui_bytes;
         let kernel = if matches!(self.controller, super::ControllerState::Connected { .. }) {
-            self.memory_usage.kernel_bytes
+            self.telemetry.memory_usage.kernel_bytes
         } else {
             None
         };
@@ -612,7 +612,7 @@ impl ManisApp {
 
     fn header_update_pill(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let language = self.language();
-        match &self.app_update_state {
+        match &self.updates.app {
             AppUpdateState::Available(update)
                 if !self.is_app_update_banner_dismissed(&update.version) =>
             {
@@ -890,8 +890,10 @@ impl ManisApp {
                 self.active_rules_summary(language),
             ),
             PrimaryWorkspace::Activity => {
-                let count =
-                    language.count(super::CountNoun::Connection, self.active_connections.len());
+                let count = language.count(
+                    super::CountNoun::Connection,
+                    self.activity.connections.len(),
+                );
                 (
                     language.message(Message::NetworkActivity).to_owned(),
                     if self.proxy_mode == ProxyMode::Off {
@@ -921,7 +923,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Button {
         let selected = mode == self.proxy_mode;
-        let pending = self.proxy_mode_busy == Some(mode);
+        let pending = self.busy.proxy_mode == Some(mode);
         let label = if pending {
             match mode {
                 ProxyMode::Tun => language.localized(copy::app::PREPARING_TUN),
@@ -986,14 +988,14 @@ impl ManisApp {
             let next = self.proxy_mode.next();
             return action_button(
                 "proxy-mode-cycle",
-                compact_proxy_mode_label(language, self.proxy_mode, self.proxy_mode_busy),
+                compact_proxy_mode_label(language, self.proxy_mode, self.busy.proxy_mode),
                 ActionRole::Secondary,
                 ControlSize::Compact,
             )
             .accessibility_label(language.localized(copy::app::CHANGE_PROXY_MODE))
-            .loading(self.proxy_mode_busy.is_some())
-            .when(self.proxy_mode_busy.is_some(), gpui::Styled::cursor_default)
-            .when(self.proxy_mode_busy.is_none(), |button| {
+            .loading(self.busy.proxy_mode.is_some())
+            .when(self.busy.proxy_mode.is_some(), gpui::Styled::cursor_default)
+            .when(self.busy.proxy_mode.is_none(), |button| {
                 button.icon(IconName::Redo2)
             })
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1002,7 +1004,7 @@ impl ManisApp {
             .into_any_element();
         }
 
-        let interactive = self.proxy_mode_busy.is_none();
+        let interactive = self.busy.proxy_mode.is_none();
         let mut modes = div().flex().items_center().gap(px(2.0)).h_full();
         for mode in [ProxyMode::Off, ProxyMode::System, ProxyMode::Tun] {
             modes = modes.child(self.proxy_mode_button(theme, language, mode, interactive, cx));
@@ -1023,7 +1025,7 @@ impl ManisApp {
                 RoutingMode::Global => RoutingMode::Rule,
                 RoutingMode::Rule => RoutingMode::Direct,
             };
-            let label = if self.routing_mode_busy.is_some() {
+            let label = if self.busy.routing_mode.is_some() {
                 language.localized(copy::app::SWITCHING)
             } else {
                 routing_mode_label(language, self.routing_mode)
@@ -1035,12 +1037,12 @@ impl ManisApp {
                 ControlSize::Compact,
             )
             .accessibility_label(language.localized(copy::app::CHANGE_ROUTING_MODE))
-            .loading(self.routing_mode_busy.is_some())
+            .loading(self.busy.routing_mode.is_some())
             .when(
-                self.routing_mode_busy.is_some(),
+                self.busy.routing_mode.is_some(),
                 gpui::Styled::cursor_default,
             )
-            .when(self.routing_mode_busy.is_none(), |button| {
+            .when(self.busy.routing_mode.is_none(), |button| {
                 button.icon(IconName::Redo2)
             })
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1054,7 +1056,7 @@ impl ManisApp {
             .h(ControlSize::Compact.height());
         for mode in [RoutingMode::Direct, RoutingMode::Rule, RoutingMode::Global] {
             let selected = mode == self.routing_mode;
-            let label = if self.routing_mode_busy == Some(mode) {
+            let label = if self.busy.routing_mode == Some(mode) {
                 language.localized(copy::app::SWITCHING)
             } else {
                 routing_mode_label(language, mode)
@@ -1068,7 +1070,7 @@ impl ManisApp {
                 )
                 .label(label)
                 .rounded(px(5.0))
-                .disabled(self.routing_mode_busy.is_some())
+                .disabled(self.busy.routing_mode.is_some())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.apply_routing_mode(mode, cx);
                 })),
@@ -1232,7 +1234,7 @@ mod tests {
             let entity = cx.new(|_| {
                 let mut manis = ManisApp::with_fixture_controller("http://127.0.0.1:1");
                 manis.primary_workspace = PrimaryWorkspace::Nodes;
-                manis.memory_usage = crate::memory::MemorySnapshot {
+                manis.telemetry.memory_usage = crate::memory::MemorySnapshot {
                     ui_bytes: Some(58 * 1024 * 1024),
                     kernel_bytes: Some(24 * 1024 * 1024),
                 };

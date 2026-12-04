@@ -25,32 +25,32 @@ impl ManisApp {
         ) {
             return;
         }
-        if self.manual_rule_editor_state.is_open() {
-            if let Some(condition) = self.manual_rule_conditions.first() {
+        if self.manual_rule_editor.state.is_open() {
+            if let Some(condition) = self.manual_rule_editor.conditions.first() {
                 condition.input.focus_handle(cx).focus(window, cx);
             }
             return;
         }
         self.begin_manual_rule_creation(cx);
-        self.rule_editor_scope = RuleRowScope::Manual;
+        self.manual_rule_editor.scope = RuleRowScope::Manual;
         self.open_manual_rule_dialog(window, cx);
     }
 
     /// Resets the editor to a fresh rule. Callers open the dialog themselves so they can prefill
     /// the conditions and target first.
     fn begin_manual_rule_creation(&mut self, cx: &mut Context<Self>) {
-        self.manual_rule_editor_state = crate::app::ManualRuleEditorState::Creating;
-        self.manual_rule_popover = None;
-        self.manual_rule_error = None;
-        self.manual_rule_prefills.clear();
-        self.manual_rule_insert = crate::app::ManualRuleInsert::Append;
-        self.manual_rule_condition_count = 1;
-        for condition in &self.manual_rule_conditions {
+        self.manual_rule_editor.state = crate::app::ManualRuleEditorState::Creating;
+        self.manual_rule_editor.popover = None;
+        self.manual_rule_editor.error = None;
+        self.manual_rule_editor.prefills.clear();
+        self.manual_rule_editor.insert = crate::app::ManualRuleInsert::Append;
+        self.manual_rule_editor.condition_count = 1;
+        for condition in &self.manual_rule_editor.conditions {
             condition
                 .input
                 .update(cx, SubscriptionTextInput::clear_without_event);
         }
-        for (index, condition) in self.manual_rule_conditions.iter_mut().enumerate() {
+        for (index, condition) in self.manual_rule_editor.conditions.iter_mut().enumerate() {
             condition.kind = if index == 1 {
                 crate::manual_rule::ManualRuleKind::DstPort
             } else {
@@ -58,7 +58,7 @@ impl ManisApp {
             };
         }
         if let Some(target) = self.manual_rule_targets().first() {
-            self.manual_rule_target.clone_from(target);
+            self.manual_rule_editor.target.clone_from(target);
         }
     }
 
@@ -81,14 +81,14 @@ impl ManisApp {
         ) {
             return;
         }
-        if self.manual_rule_editor_state.is_open() {
+        if self.manual_rule_editor.state.is_open() {
             return;
         }
         self.begin_manual_rule_creation(cx);
-        self.manual_rule_prefills = prefills;
+        self.manual_rule_editor.prefills = prefills;
         let theme = self.theme();
         self.ensure_manual_rule_input(theme, window, cx);
-        if let Some(condition) = self.manual_rule_conditions.first_mut() {
+        if let Some(condition) = self.manual_rule_editor.conditions.first_mut() {
             condition.kind = kind;
             condition.input.update(cx, |input, cx| {
                 input.set_value_without_event(value, cx);
@@ -96,10 +96,10 @@ impl ManisApp {
         }
         let targets = self.manual_rule_targets();
         if let Some(target) = target.filter(|target| targets.iter().any(|item| item == target)) {
-            self.manual_rule_target = target;
+            self.manual_rule_editor.target = target;
         }
-        self.manual_rule_insert = crate::app::ManualRuleInsert::Prepend;
-        self.rule_editor_scope = RuleRowScope::Manual;
+        self.manual_rule_editor.insert = crate::app::ManualRuleInsert::Prepend;
+        self.manual_rule_editor.scope = RuleRowScope::Manual;
         self.open_manual_rule_dialog(window, cx);
     }
 
@@ -117,14 +117,14 @@ impl ManisApp {
         ) {
             return;
         }
-        if self.manual_rule_editor_state.is_open()
+        if self.manual_rule_editor.state.is_open()
             || self.local_rule_groups.get(group_index).is_none()
         {
             return;
         }
         self.begin_manual_rule_creation(cx);
-        self.rule_editor_scope = RuleRowScope::Local(group_index);
-        self.manual_rule_insert = crate::app::ManualRuleInsert::Append;
+        self.manual_rule_editor.scope = RuleRowScope::Local(group_index);
+        self.manual_rule_editor.insert = crate::app::ManualRuleInsert::Append;
         self.open_manual_rule_dialog(window, cx);
     }
 
@@ -142,24 +142,24 @@ impl ManisApp {
         ) {
             return;
         }
-        if self.manual_rule_editor_state.is_open() {
+        if self.manual_rule_editor.state.is_open() {
             return;
         }
         let Some(rule) = self.rule_list(scope).get(index).cloned() else {
             return;
         };
-        self.rule_editor_scope = scope;
-        self.manual_rule_editor_state = crate::app::ManualRuleEditorState::Editing(index);
-        self.manual_rule_popover = None;
-        self.manual_rule_error = None;
+        self.manual_rule_editor.scope = scope;
+        self.manual_rule_editor.state = crate::app::ManualRuleEditorState::Editing(index);
+        self.manual_rule_editor.popover = None;
+        self.manual_rule_editor.error = None;
         let theme = self.theme();
         self.ensure_manual_rule_input(theme, window, cx);
-        self.manual_rule_condition_count = if rule.is_final() {
+        self.manual_rule_editor.condition_count = if rule.is_final() {
             1
         } else {
             rule.conditions().len()
         };
-        for (condition_index, editor) in self.manual_rule_conditions.iter_mut().enumerate() {
+        for (condition_index, editor) in self.manual_rule_editor.conditions.iter_mut().enumerate() {
             if rule.is_final() && condition_index == 0 {
                 editor.kind = crate::manual_rule::ManualRuleKind::Final;
                 editor
@@ -178,7 +178,8 @@ impl ManisApp {
         }
         if scope == RuleRowScope::Manual {
             let targets = self.manual_rule_targets();
-            self.manual_rule_target = if targets.iter().any(|target| target == rule.target()) {
+            self.manual_rule_editor.target = if targets.iter().any(|target| target == rule.target())
+            {
                 rule.target().to_owned()
             } else if rule.target() == "Proxy" {
                 self.managed_policies
@@ -225,8 +226,8 @@ impl ManisApp {
 
     /// The policy a new rule in this scope will use; a local group pins its own target.
     pub(in crate::app) fn rule_editor_target(&self) -> String {
-        match self.rule_editor_scope {
-            RuleRowScope::Manual => self.manual_rule_target.clone(),
+        match self.manual_rule_editor.scope {
+            RuleRowScope::Manual => self.manual_rule_editor.target.clone(),
             RuleRowScope::Local(index) => self.local_rule_groups.get(index).map_or_else(
                 || "DIRECT".to_owned(),
                 |group| group.target_policy.as_str().to_owned(),
@@ -235,7 +236,8 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn rule_editor_group_name(&self) -> Option<String> {
-        self.rule_editor_scope
+        self.manual_rule_editor
+            .scope
             .local_group()
             .and_then(|index| self.local_rule_groups.get(index))
             .map(|group| group.name.clone())
@@ -271,19 +273,19 @@ impl ManisApp {
                 )
             })
         });
-        if let Some(condition) = self.manual_rule_conditions.first() {
+        if let Some(condition) = self.manual_rule_editor.conditions.first() {
             condition.input.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
     }
 
     pub(in crate::app) fn reset_manual_rule_editor_state(&mut self) {
-        self.manual_rule_insert = crate::app::ManualRuleInsert::Append;
-        self.manual_rule_editor_state = crate::app::ManualRuleEditorState::Closed;
-        self.manual_rule_popover = None;
-        self.manual_rule_error = None;
-        self.manual_rule_prefills.clear();
-        self.rule_editor_scope = RuleRowScope::Manual;
+        self.manual_rule_editor.insert = crate::app::ManualRuleInsert::Append;
+        self.manual_rule_editor.state = crate::app::ManualRuleEditorState::Closed;
+        self.manual_rule_editor.popover = None;
+        self.manual_rule_editor.error = None;
+        self.manual_rule_editor.prefills.clear();
+        self.manual_rule_editor.scope = RuleRowScope::Manual;
     }
 
     pub(in crate::app) fn close_manual_rule_editor(&mut self, cx: &mut Context<Self>) {
@@ -299,12 +301,12 @@ impl ManisApp {
     ) {
         if !self
             .manual_rule_targets()
-            .contains(&self.manual_rule_target)
+            .contains(&self.manual_rule_editor.target)
         {
-            self.manual_rule_target = self.manual_rule_targets().remove(0);
+            self.manual_rule_editor.target = self.manual_rule_targets().remove(0);
         }
-        if !self.manual_rule_conditions.is_empty() {
-            for condition in &self.manual_rule_conditions {
+        if !self.manual_rule_editor.conditions.is_empty() {
+            for condition in &self.manual_rule_editor.conditions {
                 let placeholder = manual_rule_placeholder(condition.kind, self.language());
                 condition.input.update(cx, |input, cx| {
                     input.set_theme(theme, self.dark, cx);
@@ -313,7 +315,7 @@ impl ManisApp {
             }
             return;
         }
-        self.manual_rule_conditions = (0..crate::manual_rule::MAX_CONDITIONS)
+        self.manual_rule_editor.conditions = (0..crate::manual_rule::MAX_CONDITIONS)
             .map(|index| {
                 let kind = if index == 1 {
                     crate::manual_rule::ManualRuleKind::DstPort
@@ -375,37 +377,38 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) {
         if !kind.supported_by(self.runtime.kind()) {
-            self.manual_rule_error = Some(crate::manual_rule::ManualRuleError::UnsupportedByKernel);
-            self.manual_rule_popover = None;
+            self.manual_rule_editor.error =
+                Some(crate::manual_rule::ManualRuleError::UnsupportedByKernel);
+            self.manual_rule_editor.popover = None;
             cx.notify();
             return;
         }
         // FINAL is manual-only: a local group never decides unmatched traffic.
         if kind == crate::manual_rule::ManualRuleKind::Final
-            && self.rule_editor_scope != RuleRowScope::Manual
+            && self.manual_rule_editor.scope != RuleRowScope::Manual
         {
-            self.manual_rule_error =
+            self.manual_rule_editor.error =
                 Some(crate::manual_rule::ManualRuleError::FinalOnlyInManualList);
-            self.manual_rule_popover = None;
+            self.manual_rule_editor.popover = None;
             cx.notify();
             return;
         }
-        let Some(condition) = self.manual_rule_conditions.get_mut(condition_index) else {
+        let Some(condition) = self.manual_rule_editor.conditions.get_mut(condition_index) else {
             return;
         };
         condition.kind = kind;
         if kind == crate::manual_rule::ManualRuleKind::Final {
-            self.manual_rule_condition_count = 1;
-            for condition in &self.manual_rule_conditions {
+            self.manual_rule_editor.condition_count = 1;
+            for condition in &self.manual_rule_editor.conditions {
                 condition
                     .input
                     .update(cx, SubscriptionTextInput::clear_without_event);
             }
         }
-        self.manual_rule_error = None;
-        self.manual_rule_popover = None;
+        self.manual_rule_editor.error = None;
+        self.manual_rule_editor.popover = None;
         let placeholder = manual_rule_placeholder(kind, self.language());
-        if let Some(condition) = self.manual_rule_conditions.get(condition_index) {
+        if let Some(condition) = self.manual_rule_editor.conditions.get(condition_index) {
             condition
                 .input
                 .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
@@ -421,11 +424,11 @@ impl ManisApp {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(prefill) = self.manual_rule_prefills.get(index).cloned() else {
+        let Some(prefill) = self.manual_rule_editor.prefills.get(index).cloned() else {
             return;
         };
         self.set_manual_rule_kind(0, prefill.kind, cx);
-        let Some(condition) = self.manual_rule_conditions.first() else {
+        let Some(condition) = self.manual_rule_editor.conditions.first() else {
             return;
         };
         if condition.kind != prefill.kind {
@@ -438,20 +441,21 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn add_manual_rule_condition(&mut self, cx: &mut Context<Self>) {
-        if self.manual_rule_condition_count >= crate::manual_rule::MAX_CONDITIONS
+        if self.manual_rule_editor.condition_count >= crate::manual_rule::MAX_CONDITIONS
             || self
-                .manual_rule_conditions
+                .manual_rule_editor
+                .conditions
                 .first()
                 .map(|condition| condition.kind)
                 == Some(crate::manual_rule::ManualRuleKind::Final)
         {
             return;
         }
-        let index = self.manual_rule_condition_count;
-        self.manual_rule_condition_count += 1;
-        self.manual_rule_popover = None;
-        self.manual_rule_error = None;
-        if let Some(condition) = self.manual_rule_conditions.get(index) {
+        let index = self.manual_rule_editor.condition_count;
+        self.manual_rule_editor.condition_count += 1;
+        self.manual_rule_editor.popover = None;
+        self.manual_rule_editor.error = None;
+        if let Some(condition) = self.manual_rule_editor.conditions.get(index) {
             condition
                 .input
                 .update(cx, SubscriptionTextInput::clear_without_event);
@@ -464,32 +468,33 @@ impl ManisApp {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        if index == 0 || index >= self.manual_rule_condition_count {
+        if index == 0 || index >= self.manual_rule_editor.condition_count {
             return;
         }
-        for current in index..self.manual_rule_condition_count - 1 {
-            let next_kind = self.manual_rule_conditions[current + 1].kind;
-            let value = self.manual_rule_conditions[current + 1]
+        for current in index..self.manual_rule_editor.condition_count - 1 {
+            let next_kind = self.manual_rule_editor.conditions[current + 1].kind;
+            let value = self.manual_rule_editor.conditions[current + 1]
                 .input
                 .read(cx)
                 .value()
                 .to_owned();
-            self.manual_rule_conditions[current].kind = next_kind;
-            self.manual_rule_conditions[current]
+            self.manual_rule_editor.conditions[current].kind = next_kind;
+            self.manual_rule_editor.conditions[current]
                 .input
                 .update(cx, |input, cx| input.set_value_without_event(value, cx));
         }
-        self.manual_rule_condition_count -= 1;
+        self.manual_rule_editor.condition_count -= 1;
         if let Some(condition) = self
-            .manual_rule_conditions
-            .get(self.manual_rule_condition_count)
+            .manual_rule_editor
+            .conditions
+            .get(self.manual_rule_editor.condition_count)
         {
             condition
                 .input
                 .update(cx, SubscriptionTextInput::clear_without_event);
         }
-        self.manual_rule_popover = None;
-        self.manual_rule_error = None;
+        self.manual_rule_editor.popover = None;
+        self.manual_rule_editor.error = None;
         cx.notify();
     }
 
@@ -499,7 +504,7 @@ impl ManisApp {
         editing_index: Option<usize>,
         rule: crate::manual_rule::ManualRule,
     ) -> Result<(), crate::manual_rule::ManualRuleEditError> {
-        let insert = self.manual_rule_insert;
+        let insert = self.manual_rule_editor.insert;
         let Some(rules) = self.rule_list_mut(scope) else {
             return Err(crate::manual_rule::ManualRuleEditError::Missing);
         };
@@ -524,49 +529,52 @@ impl ManisApp {
         if self.configuration_transfer.active {
             return false;
         }
-        if self.manual_rule_editor_state == crate::app::ManualRuleEditorState::Closed {
+        if self.manual_rule_editor.state == crate::app::ManualRuleEditorState::Closed {
             return false;
         }
-        if self.manual_rule_conditions[..self.manual_rule_condition_count]
+        if self.manual_rule_editor.conditions[..self.manual_rule_editor.condition_count]
             .iter()
             .any(|condition| !condition.kind.supported_by(self.runtime.kind()))
         {
-            self.manual_rule_error = Some(crate::manual_rule::ManualRuleError::UnsupportedByKernel);
+            self.manual_rule_editor.error =
+                Some(crate::manual_rule::ManualRuleError::UnsupportedByKernel);
             cx.notify();
             return false;
         }
-        let conditions = self.manual_rule_conditions[..self.manual_rule_condition_count]
+        let conditions = self.manual_rule_editor.conditions
+            [..self.manual_rule_editor.condition_count]
             .iter()
             .map(|condition| (condition.kind, condition.input.read(cx).value().to_owned()))
             .collect::<Vec<_>>();
         let condition_count = conditions.len();
-        let scope = self.rule_editor_scope;
+        let scope = self.manual_rule_editor.scope;
         let target = self.rule_editor_target();
         let rule = match crate::manual_rule::ManualRule::parse_conditions(conditions, &target) {
             Ok(rule) => rule,
             Err(error) => {
-                self.manual_rule_error = Some(error);
+                self.manual_rule_editor.error = Some(error);
                 cx.notify();
                 return false;
             }
         };
         if rule.is_final() && scope != RuleRowScope::Manual {
-            self.manual_rule_error =
+            self.manual_rule_editor.error =
                 Some(crate::manual_rule::ManualRuleError::FinalOnlyInManualList);
             cx.notify();
             return false;
         }
-        let editing_index = self.manual_rule_editor_state.editing_index();
+        let editing_index = self.manual_rule_editor.state.editing_index();
         let previous = self.routing_rollback_snapshot();
         match self.apply_rule_edit(scope, editing_index, rule) {
             Ok(()) => {}
             Err(crate::manual_rule::ManualRuleEditError::Duplicate) => {
-                self.manual_rule_error = Some(crate::manual_rule::ManualRuleError::Duplicate);
+                self.manual_rule_editor.error =
+                    Some(crate::manual_rule::ManualRuleError::Duplicate);
                 cx.notify();
                 return false;
             }
             Err(crate::manual_rule::ManualRuleEditError::FinalAlreadyExists) => {
-                self.manual_rule_error =
+                self.manual_rule_editor.error =
                     Some(crate::manual_rule::ManualRuleError::FinalAlreadyExists);
                 cx.notify();
                 return false;
@@ -593,7 +601,7 @@ impl ManisApp {
         if !self.persist_routing_rules(completion, previous, cx) {
             return false;
         }
-        self.manual_rule_error = None;
+        self.manual_rule_editor.error = None;
         self.reset_manual_rule_editor_state();
         record_event(
             LogLevel::Info,
@@ -619,7 +627,7 @@ impl ManisApp {
     ) {
         // A native editor leaves the list usable. Keep its index stable until
         // the draft is saved or cancelled; bring the draft back to the front.
-        if self.manual_rule_editor_state.is_open() {
+        if self.manual_rule_editor.state.is_open() {
             crate::app::windows::activate(
                 cx.entity().entity_id(),
                 crate::app::windows::AuxiliaryKind::ManualRule,
@@ -648,7 +656,7 @@ impl ManisApp {
         if !self.persist_routing_rules(completion, previous, cx) {
             return;
         }
-        self.manual_rule_error = None;
+        self.manual_rule_editor.error = None;
         record_event(
             LogLevel::Info,
             "routing.manual_rule.removed",
@@ -765,21 +773,29 @@ mod tests {
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     open_for_connection(app, process_prefills(), window, cx);
-                    assert_eq!(app.manual_rule_prefills.len(), 2);
+                    assert_eq!(app.manual_rule_editor.prefills.len(), 2);
                     app.apply_manual_rule_prefill(1, cx);
-                    let first = app.manual_rule_conditions.first().expect("first condition");
+                    let first = app
+                        .manual_rule_editor
+                        .conditions
+                        .first()
+                        .expect("first condition");
                     assert_eq!(first.kind, ManualRuleKind::ProcessPath);
-                    let second = app.manual_rule_conditions.get(1).expect("second condition");
+                    let second = app
+                        .manual_rule_editor
+                        .conditions
+                        .get(1)
+                        .expect("second condition");
                     assert_eq!(second.kind, ManualRuleKind::DstPort);
                     assert_eq!(second.input.read(cx).value(), "");
-                    assert_eq!(app.manual_rule_editor_state.editing_index(), None);
-                    assert_eq!(app.manual_rule_target, "DIRECT");
+                    assert_eq!(app.manual_rule_editor.state.editing_index(), None);
+                    assert_eq!(app.manual_rule_editor.target, "DIRECT");
                 });
                 window.draw(cx).clear(cx);
             });
             app.read_with(cx, |app, cx| {
                 assert_eq!(
-                    app.manual_rule_conditions[0].input.read(cx).value(),
+                    app.manual_rule_editor.conditions[0].input.read(cx).value(),
                     "/Applications/magpie.app/Contents/MacOS/magpie"
                 );
             });
@@ -795,7 +811,7 @@ mod tests {
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     open_for_connection(app, process_prefills(), window, cx);
-                    assert_eq!(app.manual_rule_prefills, process_prefills());
+                    assert_eq!(app.manual_rule_editor.prefills, process_prefills());
                 });
                 window.draw(cx).clear(cx);
             });
@@ -805,16 +821,16 @@ mod tests {
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     app.close_manual_rule_editor(cx);
-                    assert!(app.manual_rule_prefills.is_empty());
+                    assert!(app.manual_rule_editor.prefills.is_empty());
                     app.open_manual_rule_editor(window, cx);
-                    assert!(app.manual_rule_prefills.is_empty());
+                    assert!(app.manual_rule_editor.prefills.is_empty());
                 });
                 window.draw(cx).clear(cx);
             });
             assert!(cx.debug_bounds("manual-rule-prefill-0").is_none());
             app.read_with(cx, |app, _| {
                 assert_eq!(
-                    app.manual_rule_editor_state,
+                    app.manual_rule_editor.state,
                     crate::app::ManualRuleEditorState::Creating
                 );
             });

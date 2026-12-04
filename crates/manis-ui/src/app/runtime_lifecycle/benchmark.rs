@@ -12,7 +12,7 @@ impl ManisApp {
             cx.background_executor().timer(Duration::from_secs(4)).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |this, cx| {
-                    if this.live_generation != live_generation {
+                    if this.live.generation != live_generation {
                         return;
                     }
                     this.start_due_automatic_policy_benchmark(cx);
@@ -26,7 +26,7 @@ impl ManisApp {
     pub(in crate::app) fn start_due_automatic_policy_benchmark(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.controller, ControllerState::Connected { .. })
             || self.configuration_transfer.active
-            || self.proxy_mode_busy.is_some()
+            || self.busy.proxy_mode.is_some()
             || self.managed_policies.active_benchmark_generation.is_some()
         {
             return;

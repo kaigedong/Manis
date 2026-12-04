@@ -224,18 +224,21 @@ struct LogRowContext {
 impl ManisApp {
     /// Count of non-cleared log entries shown in the workspace header subtitle.
     pub(super) fn visible_logs_count(&self) -> usize {
-        if let Some(snapshot) = self.logs_state.paused.as_ref() {
+        if let Some(snapshot) = self.telemetry.logs_state.paused.as_ref() {
             return snapshot.entries.len();
         }
-        if self.logs_state.cleared_kernel_seq == 0 && self.logs_state.cleared_ui_seq == 0 {
-            return self.kernel_logs.len() + crate::diagnostics::ui_log_count();
+        if self.telemetry.logs_state.cleared_kernel_seq == 0
+            && self.telemetry.logs_state.cleared_ui_seq == 0
+        {
+            return self.telemetry.kernel_logs.len() + crate::diagnostics::ui_log_count();
         }
         let kernel = self
+            .telemetry
             .kernel_logs
             .iter()
-            .filter(|entry| entry.sequence > self.logs_state.cleared_kernel_seq)
+            .filter(|entry| entry.sequence > self.telemetry.logs_state.cleared_kernel_seq)
             .count();
-        let ui = ui_log_count_since(self.logs_state.cleared_ui_seq);
+        let ui = ui_log_count_since(self.telemetry.logs_state.cleared_ui_seq);
         kernel + ui
     }
 
@@ -253,12 +256,13 @@ impl ManisApp {
         };
         let query = logs_search_query(self, cx);
         let normalized_query = query.to_lowercase();
-        let level_filter = self.logs_state.level_filter;
-        let source_filter = self.logs_state.source_filter;
+        let level_filter = self.telemetry.logs_state.level_filter;
+        let source_filter = self.telemetry.logs_state.source_filter;
         let language = self.language();
         let offset_seconds = local_utc_offset_seconds();
         let view = self.build_logs_view(&normalized_query, level_filter, source_filter, language);
         let selected_detail = self
+            .telemetry
             .logs_state
             .selected
             .and_then(|id| self.resolve_log_detail(id, &view.ui_logs));
@@ -314,7 +318,7 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let paused = self.logs_state.paused.is_some();
+        let paused = self.telemetry.logs_state.paused.is_some();
         let pause_action = pause_resume_button(paused, pending_while_paused, language, theme, cx);
         let clear_action = action_button(
             "clear-logs",
@@ -403,7 +407,7 @@ impl ManisApp {
         }
         let rows_ref = view.rows;
         let ui_logs = view.ui_logs;
-        let selected_id = self.logs_state.selected;
+        let selected_id = self.telemetry.logs_state.selected;
         let has_detail_drawer = selected_detail.is_some();
         let last_index = total.saturating_sub(1);
         let list = gpui::uniform_list(
@@ -428,10 +432,10 @@ impl ManisApp {
         );
         let viewport = smooth_uniform_list_viewport(
             "logs-scroll-viewport",
-            &self.logs_state.scroll_handle,
+            &self.telemetry.logs_state.scroll_handle,
             list,
         )
-        .smooth_state(&self.logs_state.smooth_scroll)
+        .smooth_state(&self.telemetry.logs_state.smooth_scroll)
         .flex_1()
         .min_h_0()
         .w_full();
@@ -489,7 +493,7 @@ impl ManisApp {
             corners,
         };
         match row_ref {
-            LogRowRef::LiveKernel(idx) => self.kernel_logs.get(idx).map(|entry| {
+            LogRowRef::LiveKernel(idx) => self.telemetry.kernel_logs.get(idx).map(|entry| {
                 let flags = LogRowFlags {
                     selected: selected_id == Some(LogEntryId::Kernel(entry.sequence)),
                     ..base_flags
@@ -504,6 +508,7 @@ impl ManisApp {
                 render_ui_row(entry, visible_idx, flags, row_ctx, cx)
             }),
             LogRowRef::Paused(idx) => self
+                .telemetry
                 .logs_state
                 .paused
                 .as_ref()
@@ -521,11 +526,13 @@ impl ManisApp {
     fn log_row_entry_id(&self, row_ref: LogRowRef, ui_logs: &[UiLogEntry]) -> Option<LogEntryId> {
         match row_ref {
             LogRowRef::LiveKernel(idx) => self
+                .telemetry
                 .kernel_logs
                 .get(idx)
                 .map(|entry| LogEntryId::Kernel(entry.sequence)),
             LogRowRef::LiveUi(idx) => ui_logs.get(idx).map(|entry| LogEntryId::Ui(entry.sequence)),
             LogRowRef::Paused(idx) => self
+                .telemetry
                 .logs_state
                 .paused
                 .as_ref()
@@ -539,8 +546,8 @@ impl ManisApp {
             .rows
             .first()
             .and_then(|&row| self.log_row_entry_id(row, &view.ui_logs));
-        let prev_top = self.logs_state.anchor_top_entry.replace(new_top);
-        if self.logs_state.paused.is_some() {
+        let prev_top = self.telemetry.logs_state.anchor_top_entry.replace(new_top);
+        if self.telemetry.logs_state.paused.is_some() {
             return;
         }
         let Some(prev_top_id) = prev_top else {
@@ -549,7 +556,14 @@ impl ManisApp {
         if new_top == Some(prev_top_id) {
             return;
         }
-        let base_handle = self.logs_state.scroll_handle.0.borrow().base_handle.clone();
+        let base_handle = self
+            .telemetry
+            .logs_state
+            .scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .clone();
         let offset = base_handle.offset();
         let current_y = f32::from(offset.y);
         // Only anchor when the user has scrolled away from the live top edge.
@@ -572,7 +586,10 @@ impl ManisApp {
         let max_y = f32::from(base_handle.max_offset().y) + delta_rows * LOG_ROW_HEIGHT;
         let next_y = (current_y + shift_y).clamp(-max_y, 0.0);
         base_handle.set_offset(point(offset.x, px(next_y)));
-        self.logs_state.smooth_scroll.shift_by(next_y - current_y);
+        self.telemetry
+            .logs_state
+            .smooth_scroll
+            .shift_by(next_y - current_y);
     }
 
     fn logs_view_cache_key(
@@ -583,22 +600,29 @@ impl ManisApp {
         language: Language,
     ) -> LogsViewCacheKey {
         LogsViewCacheKey {
-            kernel_latest_seq: self.kernel_logs.back().map_or(0, |entry| entry.sequence),
-            kernel_len: self.kernel_logs.len(),
+            kernel_latest_seq: self
+                .telemetry
+                .kernel_logs
+                .back()
+                .map_or(0, |entry| entry.sequence),
+            kernel_len: self.telemetry.kernel_logs.len(),
             ui_generation: ui_log_generation(),
-            cleared_kernel_seq: self.logs_state.cleared_kernel_seq,
-            cleared_ui_seq: self.logs_state.cleared_ui_seq,
+            cleared_kernel_seq: self.telemetry.logs_state.cleared_kernel_seq,
+            cleared_ui_seq: self.telemetry.logs_state.cleared_ui_seq,
             paused_len: self
+                .telemetry
                 .logs_state
                 .paused
                 .as_ref()
                 .map(|snap| snap.entries.len()),
             paused_kernel_seq: self
+                .telemetry
                 .logs_state
                 .paused
                 .as_ref()
                 .map(|snap| snap.latest_kernel_seq),
             paused_ui_seq: self
+                .telemetry
                 .logs_state
                 .paused
                 .as_ref()
@@ -619,15 +643,16 @@ impl ManisApp {
     ) -> LogsViewModel {
         let cache_key =
             self.logs_view_cache_key(normalized_query, level_filter, source_filter, language);
-        if let Some(cached) = self.logs_state.cached_view.borrow().as_ref()
+        if let Some(cached) = self.telemetry.logs_state.cached_view.borrow().as_ref()
             && cached.key == cache_key
         {
             return cached.view.clone();
         }
 
         let ui_logs = Rc::new(recent_ui_logs());
-        let view = if let Some(snapshot) = self.logs_state.paused.as_ref() {
+        let view = if let Some(snapshot) = self.telemetry.logs_state.paused.as_ref() {
             let live_kernel_seq = self
+                .telemetry
                 .kernel_logs
                 .back()
                 .map_or(snapshot.latest_kernel_seq, |entry| entry.sequence);
@@ -653,10 +678,10 @@ impl ManisApp {
             }
         } else {
             let (rows, counts, has_any_entries) = merge_and_filter_live_logs(
-                self.kernel_logs.iter(),
+                self.telemetry.kernel_logs.iter(),
                 &ui_logs,
-                self.logs_state.cleared_kernel_seq,
-                self.logs_state.cleared_ui_seq,
+                self.telemetry.logs_state.cleared_kernel_seq,
+                self.telemetry.logs_state.cleared_ui_seq,
                 normalized_query,
                 level_filter,
                 source_filter,
@@ -672,6 +697,7 @@ impl ManisApp {
         };
 
         let same_filters = self
+            .telemetry
             .logs_state
             .cached_view
             .borrow()
@@ -684,9 +710,9 @@ impl ManisApp {
                 .rows
                 .first()
                 .and_then(|&row| self.log_row_entry_id(row, &view.ui_logs));
-            self.logs_state.anchor_top_entry.set(new_top);
+            self.telemetry.logs_state.anchor_top_entry.set(new_top);
         }
-        *self.logs_state.cached_view.borrow_mut() = Some(CachedLogsView {
+        *self.telemetry.logs_state.cached_view.borrow_mut() = Some(CachedLogsView {
             key: cache_key,
             view: view.clone(),
         });
@@ -694,7 +720,7 @@ impl ManisApp {
     }
 
     fn resolve_log_detail(&self, id: LogEntryId, ui_logs: &[UiLogEntry]) -> Option<LogEntryDetail> {
-        if let Some(snapshot) = self.logs_state.paused.as_ref() {
+        if let Some(snapshot) = self.telemetry.logs_state.paused.as_ref() {
             return snapshot
                 .entries
                 .iter()
@@ -703,6 +729,7 @@ impl ManisApp {
         }
         match id {
             LogEntryId::Kernel(seq) => self
+                .telemetry
                 .kernel_logs
                 .iter()
                 .rev()
@@ -719,24 +746,29 @@ impl ManisApp {
     }
 
     fn toggle_logs_paused(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.logs_state.paused.is_some() {
-            self.logs_state.paused = None;
+        if self.telemetry.logs_state.paused.is_some() {
+            self.telemetry.logs_state.paused = None;
             cx.notify();
             return;
         }
         let ui_logs = recent_ui_logs();
         let latest_kernel_seq = self
+            .telemetry
             .kernel_logs
             .back()
-            .map_or(self.logs_state.cleared_kernel_seq, |entry| entry.sequence);
+            .map_or(self.telemetry.logs_state.cleared_kernel_seq, |entry| {
+                entry.sequence
+            });
         let latest_ui_seq = ui_logs
             .last()
-            .map_or(self.logs_state.cleared_ui_seq, |entry| entry.sequence);
+            .map_or(self.telemetry.logs_state.cleared_ui_seq, |entry| {
+                entry.sequence
+            });
         let (refs, _, _) = merge_and_filter_live_logs(
-            self.kernel_logs.iter(),
+            self.telemetry.kernel_logs.iter(),
             &ui_logs,
-            self.logs_state.cleared_kernel_seq,
-            self.logs_state.cleared_ui_seq,
+            self.telemetry.logs_state.cleared_kernel_seq,
+            self.telemetry.logs_state.cleared_ui_seq,
             "",
             LogLevelFilter::All,
             LogSourceFilter::All,
@@ -746,7 +778,7 @@ impl ManisApp {
         for row_ref in refs {
             match row_ref {
                 LogRowRef::LiveKernel(idx) => {
-                    if let Some(entry) = self.kernel_logs.get(idx) {
+                    if let Some(entry) = self.telemetry.kernel_logs.get(idx) {
                         entries.push(LogEntryDetail::Kernel(entry.clone()));
                     }
                 }
@@ -758,7 +790,7 @@ impl ManisApp {
                 LogRowRef::Paused(_) => {}
             }
         }
-        self.logs_state.paused = Some(PausedLogSnapshot {
+        self.telemetry.logs_state.paused = Some(PausedLogSnapshot {
             entries,
             latest_kernel_seq,
             latest_ui_seq,
@@ -767,26 +799,33 @@ impl ManisApp {
     }
 
     fn clear_logs_view(&mut self, cx: &mut gpui::Context<Self>) {
-        if let Some(last_kernel) = self.kernel_logs.back() {
-            self.logs_state.cleared_kernel_seq =
-                self.logs_state.cleared_kernel_seq.max(last_kernel.sequence);
+        if let Some(last_kernel) = self.telemetry.kernel_logs.back() {
+            self.telemetry.logs_state.cleared_kernel_seq = self
+                .telemetry
+                .logs_state
+                .cleared_kernel_seq
+                .max(last_kernel.sequence);
         }
         if let Some(last_ui) = recent_ui_logs().last() {
-            self.logs_state.cleared_ui_seq = self.logs_state.cleared_ui_seq.max(last_ui.sequence);
+            self.telemetry.logs_state.cleared_ui_seq = self
+                .telemetry
+                .logs_state
+                .cleared_ui_seq
+                .max(last_ui.sequence);
         }
-        self.kernel_logs.clear();
-        self.logs_state.paused = None;
-        self.logs_state.selected = None;
-        self.logs_state.anchor_top_entry.set(None);
-        *self.logs_state.cached_view.borrow_mut() = None;
+        self.telemetry.kernel_logs.clear();
+        self.telemetry.logs_state.paused = None;
+        self.telemetry.logs_state.selected = None;
+        self.telemetry.logs_state.anchor_top_entry.set(None);
+        *self.telemetry.logs_state.cached_view.borrow_mut() = None;
         cx.notify();
     }
 
     fn toggle_selected_log(&mut self, id: LogEntryId, cx: &mut gpui::Context<Self>) {
-        if self.logs_state.selected == Some(id) {
-            self.logs_state.selected = None;
+        if self.telemetry.logs_state.selected == Some(id) {
+            self.telemetry.logs_state.selected = None;
         } else {
-            self.logs_state.selected = Some(id);
+            self.telemetry.logs_state.selected = Some(id);
         }
         cx.notify();
     }
@@ -794,8 +833,8 @@ impl ManisApp {
     /// Copies the entries the current search, source, and level filters leave visible.
     fn copy_logs_to_clipboard(&mut self, cx: &mut gpui::Context<Self>) {
         let normalized_query = logs_search_query(self, cx).to_lowercase();
-        let level_filter = self.logs_state.level_filter;
-        let source_filter = self.logs_state.source_filter;
+        let level_filter = self.telemetry.logs_state.level_filter;
+        let source_filter = self.telemetry.logs_state.source_filter;
         let language = self.language();
         let offset_seconds = local_utc_offset_seconds();
         let view = self.build_logs_view(&normalized_query, level_filter, source_filter, language);
@@ -803,7 +842,7 @@ impl ManisApp {
         for &row_ref in view.rows.iter() {
             match row_ref {
                 LogRowRef::LiveKernel(idx) => {
-                    if let Some(entry) = self.kernel_logs.get(idx) {
+                    if let Some(entry) = self.telemetry.kernel_logs.get(idx) {
                         lines.push(
                             LogEntryDetail::Kernel(entry.clone())
                                 .copy_line(language, offset_seconds),
@@ -819,6 +858,7 @@ impl ManisApp {
                 }
                 LogRowRef::Paused(idx) => {
                     if let Some(entry) = self
+                        .telemetry
                         .logs_state
                         .paused
                         .as_ref()
@@ -1074,8 +1114,8 @@ fn log_source_segments(
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                if this.logs_state.source_filter != filter {
-                    this.logs_state.source_filter = filter;
+                if this.telemetry.logs_state.source_filter != filter {
+                    this.telemetry.logs_state.source_filter = filter;
                     cx.notify();
                 }
             })),
@@ -1123,7 +1163,7 @@ fn log_level_segments(
             .child(content)
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.logs_state.level_filter = filter;
+                this.telemetry.logs_state.level_filter = filter;
                 cx.notify();
             })),
         );
@@ -2079,7 +2119,7 @@ mod tests {
         );
         cx.update(|window, cx| {
             app.update(cx, |app, _| {
-                app.logs_state.level_filter = super::LogLevelFilter::Info;
+                app.telemetry.logs_state.level_filter = super::LogLevelFilter::Info;
             });
             window.draw(cx).clear(cx);
             app.update(cx, super::ManisApp::copy_logs_to_clipboard);
@@ -2303,9 +2343,9 @@ mod tests {
                 let mut app =
                     crate::app::ManisApp::with_fixture_controller("http://127.0.0.1:9090");
                 app.primary_workspace = PrimaryWorkspace::Logs;
-                app.logs_state.source_filter = super::LogSourceFilter::Kernel;
+                app.telemetry.logs_state.source_filter = super::LogSourceFilter::Kernel;
                 for seq in 1..=60_u64 {
-                    app.kernel_logs.push_back(KernelLogEntry {
+                    app.telemetry.kernel_logs.push_back(KernelLogEntry {
                         sequence: seq,
                         level: "info".to_owned(),
                         payload: format!("log entry {seq}"),
@@ -2323,7 +2363,7 @@ mod tests {
         window_cx.update(|window, cx| window.draw(cx).clear(cx));
         window_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.kernel_logs.push_back(KernelLogEntry {
+                app.telemetry.kernel_logs.push_back(KernelLogEntry {
                     sequence: 61,
                     level: "info".to_owned(),
                     payload: "new top log 61".to_owned(),
@@ -2335,7 +2375,8 @@ mod tests {
         });
         let offset_at_top = window_cx.update(|_, cx| {
             app.read_with(cx, |app, _| {
-                app.logs_state
+                app.telemetry
+                    .logs_state
                     .scroll_handle
                     .0
                     .borrow()
@@ -2349,7 +2390,14 @@ mod tests {
         // Scroll down 200px into older logs, then prepend 3 newer entries.
         window_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                let base = app.logs_state.scroll_handle.0.borrow().base_handle.clone();
+                let base = app
+                    .telemetry
+                    .logs_state
+                    .scroll_handle
+                    .0
+                    .borrow()
+                    .base_handle
+                    .clone();
                 base.set_offset(point(px(0.0), px(-200.0)));
                 cx.notify();
             });
@@ -2358,7 +2406,7 @@ mod tests {
         window_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 for seq in 62..=64_u64 {
-                    app.kernel_logs.push_back(KernelLogEntry {
+                    app.telemetry.kernel_logs.push_back(KernelLogEntry {
                         sequence: seq,
                         level: "info".to_owned(),
                         payload: format!("new log {seq}"),
@@ -2371,7 +2419,8 @@ mod tests {
         });
         let anchored_y = window_cx.update(|_, cx| {
             app.read_with(cx, |app, _| {
-                app.logs_state
+                app.telemetry
+                    .logs_state
                     .scroll_handle
                     .0
                     .borrow()

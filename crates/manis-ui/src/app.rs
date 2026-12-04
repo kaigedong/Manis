@@ -1,5 +1,4 @@
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,7 +8,7 @@ use manis_core::{
     NodeWorkspaceState, PolicyCatalog, PolicyGroupId, PolicyWorkspaceState, PrimaryWorkspace,
     ProxyMode, RoutingMode, WindowSizeClass,
 };
-use manis_mihomo::{Connection, ObservedRouteEvidence, RuntimeConfig};
+use manis_mihomo::{ObservedRouteEvidence, RuntimeConfig};
 use manis_profile::{QxRuleList, SecretUrl};
 
 use crate::{
@@ -18,10 +17,9 @@ use crate::{
     kernel::KernelRuntime,
     localization::{CountNoun, Language, LanguagePreference, Localizer, Message, copy},
     mihomo::{
-        self, ControllerRuntime, ControllerState, GeneratedProfileApply, KernelLogEntry,
-        LiveRuntimeSession, LiveStreamStatus, LoadedProvider, RemoteSourceRefreshInterval,
-        StoredQxRuleSource, StoredSingleNode, StoredSubscription, SubscriptionPreviewError,
-        SubscriptionStoreError,
+        self, ControllerRuntime, ControllerState, GeneratedProfileApply, LoadedProvider,
+        RemoteSourceRefreshInterval, StoredQxRuleSource, StoredSingleNode, StoredSubscription,
+        SubscriptionPreviewError, SubscriptionStoreError,
     },
     subscription::{SourceKind, SubscriptionInputError, SubscriptionPreview},
     subscription_input::{SubscriptionInputChanged, SubscriptionTextInput, TextInputSpec},
@@ -31,6 +29,7 @@ use crate::{
 
 mod about;
 mod activity;
+mod app_state;
 mod configuration;
 mod control;
 mod exit_ip;
@@ -51,6 +50,11 @@ mod workspace_inputs;
 
 #[cfg(not(test))]
 use crate::core_update;
+use app_state::{
+    ActivityWorkspaceState, BusyOperationsState, ExitIpProbeState, LiveSessionState,
+    LocalRuleGroupUiState, ManualRuleEditorBundle, ProxyDnsWorkspaceState, RuntimeTelemetryState,
+    TailscaleWorkspaceState, UpdateCoordinatorState, WorkspaceScrollHandles,
+};
 use configuration::{
     ImportQxRuleError, LocalRuleGroupDraft, LocalRuleGroupEditorState, ManualRuleConditionEditor,
     ManualRuleEditorState, ManualRuleInsert, ManualRulePopover, ManualRulePrefill,
@@ -171,11 +175,7 @@ pub struct ManisApp {
     localizer: Localizer,
     primary_workspace: PrimaryWorkspace,
     configuration_section: ConfigurationSection,
-    configuration_scroll: gpui::ScrollHandle,
-    nodes_scroll: gpui::ScrollHandle,
-    routing_rules_scroll: gpui::ScrollHandle,
-    configuration_navigation_scroll: gpui::ScrollHandle,
-    nested_list_scrolls: RefCell<HashMap<String, crate::components::NestedUniformListScroll>>,
+    scrolls: WorkspaceScrollHandles,
     configuration_add_section: Option<ConfigurationSection>,
     configuration_transfer: configuration::ConfigurationTransfer,
     settings_disclosure: configuration::SettingsDisclosureState,
@@ -185,9 +185,7 @@ pub struct ManisApp {
     expanded_policy_group: Option<PolicyGroupId>,
     catalog: Option<PolicyCatalog>,
     runtime: KernelRuntime,
-    mihomo_core_update_state: MihomoCoreUpdateState,
-    app_update_state: AppUpdateState,
-    app_update_dismissed_version: Option<String>,
+    updates: UpdateCoordinatorState,
     controller: ControllerState,
     observed_routes: Vec<ObservedRouteEvidence>,
     source_providers: Vec<LoadedProvider>,
@@ -200,63 +198,27 @@ pub struct ManisApp {
     managed_policies: ManagedPolicyState,
     source_store_error: Option<SubscriptionStoreError>,
     proxy_mode: ProxyMode,
-    proxy_mode_busy: Option<ProxyMode>,
     routing_mode: RoutingMode,
-    routing_mode_busy: Option<RoutingMode>,
-    routing_apply_state: RoutingApplyState,
-    global_selection_busy: Option<String>,
-    policy_selection_busy: Option<String>,
+    busy: BusyOperationsState,
     proxy_runtime: RuntimeConfig,
     system_proxy: Arc<Mutex<SystemProxySession>>,
     tun_dns: Arc<Mutex<TunDnsSession>>,
-    active_connections: Vec<Connection>,
-    active_connections_generation: u64,
-    activity_live: activity::ActivityLiveState,
-    activity_tab: activity::ActivityWorkspaceTab,
-    activity_filter: activity::ActivityRouteFilter,
-    traffic_state: activity::TrafficViewState,
-    traffic_collector: crate::telemetry::TrafficCollector,
-    live_runtime: Option<LiveRuntimeSession>,
-    live_generation: u64,
-    managed_health_tick: u8,
-    policy_target_sync: PolicyTargetSyncState,
-    live_status: LiveStreamStatus,
-    memory_usage: crate::memory::MemorySnapshot,
-    memory_sampler: Option<gpui::Task<()>>,
-    kernel_logs: VecDeque<KernelLogEntry>,
-    logs_state: logs::LogsWorkspaceState,
-    exit_ips: BTreeMap<String, (Option<String>, u64)>,
-    exit_ip_probe_active: bool,
-    pending_exit_ip_targets: Vec<mihomo::ProxyDelayTarget>,
+    activity: ActivityWorkspaceState,
+    live: LiveSessionState,
+    telemetry: RuntimeTelemetryState,
+    exit_ip_probe: ExitIpProbeState,
     dark: bool,
     status: String,
     launch_at_login: bool,
     auto_connect: AutoConnectState,
-    custom_proxy_dns_entries: Vec<mihomo::StoredProxyDnsEntry>,
-    proxy_dns_editor: configuration::ProxyDnsEditorState,
-    tailscale_config: mihomo::StoredTailscaleConfig,
-    tailscale_status: mihomo::TailscaleRuntimeStatus,
-    tailscale_editor: configuration::TailscaleEditorState,
-    tailscale_probe_generation: u64,
+    proxy_dns: ProxyDnsWorkspaceState,
+    tailscale: TailscaleWorkspaceState,
     proxy_source_editor: ProxySourceEditorState,
     inputs: WorkspaceInputs,
     manual_rules: Vec<crate::manual_rule::ManualRule>,
-    manual_rule_conditions: Vec<ManualRuleConditionEditor>,
-    /// Values a connection offers for the first condition, cleared whenever the editor resets.
-    manual_rule_prefills: Vec<ManualRulePrefill>,
-    manual_rule_condition_count: usize,
-    /// Where a new rule is inserted; rules created from the activity list must win.
-    manual_rule_insert: ManualRuleInsert,
-    manual_rule_target: String,
-    manual_rule_editor_state: ManualRuleEditorState,
-    manual_rule_popover: Option<ManualRulePopover>,
-    manual_rule_error: Option<crate::manual_rule::ManualRuleError>,
-    /// The rule list the rule editor and its rows act on.
-    rule_editor_scope: RuleRowScope,
+    manual_rule_editor: ManualRuleEditorBundle,
     local_rule_groups: Vec<mihomo::LocalRoutingRuleGroup>,
-    local_rule_group_editor: LocalRuleGroupEditorState,
-    local_rule_group_draft: LocalRuleGroupDraft,
-    local_rule_group_delete: Option<usize>,
+    local_rule_group_ui: LocalRuleGroupUiState,
     lifecycle_subscriptions: LifecycleSubscriptions,
 }
 
@@ -314,7 +276,7 @@ impl ManisApp {
         app.restore_imported_subscriptions(cx);
         #[cfg(not(test))]
         app.sync_launch_at_login();
-        if app.mihomo_core_update_state.is_installed() {
+        if app.updates.mihomo_core.is_installed() {
             #[cfg(not(test))]
             app.probe_mihomo_core_version(cx);
         } else {
@@ -386,8 +348,6 @@ impl ManisApp {
             tailscale_config,
             error: source_store_error,
         } = stored_workspace;
-        let mut tailscale_status = mihomo::TailscaleRuntimeStatus::default();
-        tailscale_status.reset_for_config(tailscale_config.enabled);
         let traffic_collector = if cfg!(test) || runtime.is_fixture() {
             crate::telemetry::TrafficCollector::in_memory()
         } else {
@@ -403,11 +363,7 @@ impl ManisApp {
             localizer,
             primary_workspace: PrimaryWorkspace::default(),
             configuration_section: ConfigurationSection::default(),
-            configuration_scroll: gpui::ScrollHandle::new(),
-            nodes_scroll: gpui::ScrollHandle::new(),
-            routing_rules_scroll: gpui::ScrollHandle::new(),
-            configuration_navigation_scroll: gpui::ScrollHandle::new(),
-            nested_list_scrolls: RefCell::new(HashMap::new()),
+            scrolls: WorkspaceScrollHandles::default(),
             configuration_add_section: None,
             configuration_transfer: configuration::ConfigurationTransfer::default(),
             settings_disclosure: configuration::SettingsDisclosureState::default(),
@@ -417,9 +373,7 @@ impl ManisApp {
             expanded_policy_group: None,
             catalog: None,
             runtime,
-            mihomo_core_update_state: Self::initial_mihomo_core_update_state(),
-            app_update_state: AppUpdateState::Idle,
-            app_update_dismissed_version: None,
+            updates: UpdateCoordinatorState::new(Self::initial_mihomo_core_update_state()),
             controller: ControllerState::Disconnected,
             observed_routes: Vec::new(),
             source_providers: Vec::new(),
@@ -441,37 +395,15 @@ impl ManisApp {
             ),
             source_store_error,
             proxy_mode: ProxyMode::Off,
-            proxy_mode_busy: None,
             routing_mode,
-            routing_mode_busy: None,
-            routing_apply_state: RoutingApplyState::default(),
-            global_selection_busy: None,
-            policy_selection_busy: None,
+            busy: BusyOperationsState::default(),
             proxy_runtime: RuntimeConfig::default(),
             system_proxy: Arc::new(Mutex::new(SystemProxySession::default())),
             tun_dns: Arc::new(Mutex::new(TunDnsSession::default())),
-            active_connections: Vec::new(),
-            active_connections_generation: 0,
-            activity_live: activity::ActivityLiveState::default(),
-            activity_tab: activity::ActivityWorkspaceTab::Live,
-            activity_filter: activity::ActivityRouteFilter::All,
-            traffic_state: activity::TrafficViewState::default(),
-            traffic_collector,
-            live_runtime: None,
-            live_generation: 0,
-            managed_health_tick: 0,
-            policy_target_sync: PolicyTargetSyncState::default(),
-            live_status: LiveStreamStatus::default(),
-            memory_usage: crate::memory::MemorySnapshot {
-                ui_bytes: crate::memory::sample_ui_memory_bytes(),
-                kernel_bytes: None,
-            },
-            memory_sampler: None,
-            kernel_logs: VecDeque::with_capacity(500),
-            logs_state: logs::LogsWorkspaceState::default(),
-            exit_ips,
-            exit_ip_probe_active: false,
-            pending_exit_ip_targets: Vec::new(),
+            activity: ActivityWorkspaceState::new(traffic_collector),
+            live: LiveSessionState::default(),
+            telemetry: RuntimeTelemetryState::new(),
+            exit_ip_probe: ExitIpProbeState::with_cached(exit_ips),
             dark: false,
             status,
             launch_at_login,
@@ -479,28 +411,14 @@ impl ManisApp {
                 enabled: auto_connect_enabled,
                 ..AutoConnectState::default()
             },
-            custom_proxy_dns_entries,
-            proxy_dns_editor: configuration::ProxyDnsEditorState::default(),
-            tailscale_config,
-            tailscale_status,
-            tailscale_editor: configuration::TailscaleEditorState::default(),
-            tailscale_probe_generation: 0,
+            proxy_dns: ProxyDnsWorkspaceState::new(custom_proxy_dns_entries),
+            tailscale: TailscaleWorkspaceState::new(tailscale_config),
             proxy_source_editor: ProxySourceEditorState::default(),
             inputs: WorkspaceInputs::default(),
             manual_rules: Vec::new(),
-            manual_rule_conditions: Vec::new(),
-            manual_rule_prefills: Vec::new(),
-            manual_rule_condition_count: 1,
-            manual_rule_insert: ManualRuleInsert::Append,
-            manual_rule_target: default_rule_target.clone(),
-            manual_rule_editor_state: ManualRuleEditorState::Closed,
-            manual_rule_popover: None,
-            manual_rule_error: None,
-            rule_editor_scope: RuleRowScope::Manual,
+            manual_rule_editor: ManualRuleEditorBundle::new(default_rule_target.clone()),
             local_rule_groups,
-            local_rule_group_editor: LocalRuleGroupEditorState::Closed,
-            local_rule_group_draft: LocalRuleGroupDraft::new(default_rule_target.clone()),
-            local_rule_group_delete: None,
+            local_rule_group_ui: LocalRuleGroupUiState::new(default_rule_target),
             lifecycle_subscriptions: LifecycleSubscriptions::default(),
         }
     }
@@ -537,7 +455,7 @@ impl ManisApp {
         &self,
         key: &str,
     ) -> crate::components::NestedUniformListScroll {
-        let mut scrolls = self.nested_list_scrolls.borrow_mut();
+        let mut scrolls = self.scrolls.nested_lists.borrow_mut();
         if let Some(existing) = scrolls.get(key) {
             return existing.clone();
         }

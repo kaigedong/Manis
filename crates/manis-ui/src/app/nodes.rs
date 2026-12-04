@@ -338,8 +338,8 @@ mod tests {
                 )
             );
             assert!(app.expanded_policy_group.is_none());
-            assert!(app.proxy_mode_busy.is_none());
-            assert!(app.routing_mode_busy.is_none());
+            assert!(app.busy.proxy_mode.is_none());
+            assert!(app.busy.routing_mode.is_none());
         });
     }
 

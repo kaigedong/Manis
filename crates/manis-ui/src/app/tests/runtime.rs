@@ -28,7 +28,7 @@ fn routing_mode_completion_preserves_apply_and_persistence_outcomes(cx: &mut gpu
         app.update(cx, |app, cx| {
             app.routing_mode = RoutingMode::Rule;
             app.proxy_runtime.mode = RoutingMode::Rule;
-            app.routing_mode_busy = Some(RoutingMode::Direct);
+            app.busy.routing_mode = Some(RoutingMode::Direct);
             app.finish_routing_mode_change(RoutingMode::Direct, 0, result, cx);
 
             let expected_mode = if applied {
@@ -38,7 +38,7 @@ fn routing_mode_completion_preserves_apply_and_persistence_outcomes(cx: &mut gpu
             };
             assert_eq!(app.routing_mode, expected_mode);
             assert_eq!(app.proxy_runtime.mode, expected_mode);
-            assert_eq!(app.routing_mode_busy, None);
+            assert_eq!(app.busy.routing_mode, None);
             let persistence_warning = app
                 .language()
                 .localized(crate::localization::copy::app::RESTART_PREFERENCE_COULD_NOT_BE_SAVED);
@@ -68,7 +68,7 @@ fn live_stream_failures_are_global_and_clear_after_recovery() {
         download_total: 0,
         upload_total: 0,
     };
-    app.live_status = LiveStreamStatus {
+    app.live.status = LiveStreamStatus {
         activity: LiveStreamPhase::ControllerUnavailable,
         logs: LiveStreamPhase::InterruptedHttp(401),
     };
@@ -88,16 +88,16 @@ fn live_stream_failures_are_global_and_clear_after_recovery() {
     app.primary_workspace = manis_core::PrimaryWorkspace::Nodes;
     assert_eq!(app.live_status_issue().as_deref(), Some(issue.as_str()));
 
-    app.live_status.activity = LiveStreamPhase::Live;
+    app.live.status.activity = LiveStreamPhase::Live;
     assert!(
         app.live_status_issue()
             .expect("logs still failing")
             .contains("401")
     );
-    app.live_status.logs = LiveStreamPhase::Live;
+    app.live.status.logs = LiveStreamPhase::Live;
     assert!(app.live_status_issue().is_none());
 
-    app.live_status.logs = LiveStreamPhase::ControllerUnavailable;
+    app.live.status.logs = LiveStreamPhase::ControllerUnavailable;
     app.controller = ControllerState::Disconnected;
     assert!(
         app.live_status_issue().is_none(),

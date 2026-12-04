@@ -169,7 +169,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let manually_selectable = view.policy.strategy == ManagedPolicyStrategy::Manual;
-        let selection_busy = self.policy_selection_busy.is_some();
+        let selection_busy = self.busy.policy_selection.is_some();
         view.candidates
             .iter()
             .map(|candidate| {

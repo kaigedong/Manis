@@ -35,7 +35,7 @@ impl ManisApp {
             &benchmark_dir,
             &self.managed_policies.benchmarks,
             &self.managed_policies.node_latencies,
-            &self.exit_ips,
+            &self.exit_ip_probe.cached,
         ) {
             record_event(
                 LogLevel::Warn,
@@ -446,12 +446,12 @@ impl ManisApp {
     ) {
         if !matches!(self.controller, ControllerState::Connected { .. })
             || self.configuration_transfer.active
-            || self.proxy_mode_busy.is_some()
+            || self.busy.proxy_mode.is_some()
         {
             return;
         }
         let runtime = self.runtime.clone();
-        let live_generation = self.live_generation;
+        let live_generation = self.live.generation;
         let executor = cx.background_executor().clone();
         let target_group_name = group_name.clone();
         cx.spawn(async move |this, cx| {
@@ -459,7 +459,7 @@ impl ManisApp {
                 .spawn(async move { runtime.reconcile_url_test_baseline(&group_name, &best_node) })
                 .await;
             this.update(cx, |this, cx| {
-                if this.live_generation != live_generation {
+                if this.live.generation != live_generation {
                     return;
                 }
                 match result {
@@ -492,7 +492,7 @@ impl ManisApp {
     ) {
         if !matches!(self.controller, ControllerState::Connected { .. })
             || self.configuration_transfer.active
-            || self.proxy_mode_busy.is_some()
+            || self.busy.proxy_mode.is_some()
             || tested_nodes.is_empty()
         {
             return;
@@ -545,7 +545,7 @@ impl ManisApp {
         }
 
         let runtime = self.runtime.clone();
-        let live_generation = self.live_generation;
+        let live_generation = self.live.generation;
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let outcomes = executor
@@ -581,7 +581,7 @@ impl ManisApp {
         )>,
         cx: &mut Context<Self>,
     ) {
-        if self.live_generation != live_generation {
+        if self.live.generation != live_generation {
             return;
         }
         let mut changed = false;

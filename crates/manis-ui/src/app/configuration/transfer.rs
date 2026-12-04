@@ -201,11 +201,11 @@ impl ManisApp {
                 | ConfigurationReplacementOutcome::RestoreFinished(_)
         ) {
             self.proxy_mode = ProxyMode::Off;
-            self.live_generation = self.live_generation.wrapping_add(1);
-            self.live_runtime = None;
+            self.live.generation = self.live.generation.wrapping_add(1);
+            self.live.runtime = None;
             self.controller = mihomo::ControllerState::Disconnected;
-            self.live_status = mihomo::LiveStreamStatus::default();
-            self.active_connections.clear();
+            self.live.status = mihomo::LiveStreamStatus::default();
+            self.activity.connections.clear();
         }
         match result {
             ConfigurationReplacementOutcome::RestoreFinished(Ok(imported)) => {
@@ -313,12 +313,12 @@ impl ManisApp {
             )
             || self.managed_policies.mutation_state.is_busy()
             || self.managed_policies.active_benchmark_generation.is_some()
-            || self.routing_apply_state.is_busy()
-            || self.mihomo_core_update_state.is_busy()
-            || self.proxy_mode_busy.is_some()
-            || self.routing_mode_busy.is_some()
-            || self.global_selection_busy.is_some()
-            || self.policy_selection_busy.is_some()
+            || self.busy.routing_apply.is_busy()
+            || self.updates.mihomo_core.is_busy()
+            || self.busy.proxy_mode.is_some()
+            || self.busy.routing_mode.is_some()
+            || self.busy.global_selection.is_some()
+            || self.busy.policy_selection.is_some()
             || matches!(self.controller, mihomo::ControllerState::Connecting { .. })
     }
 
@@ -330,8 +330,8 @@ impl ManisApp {
             self.proxy_source_editor.feedback,
             SubscriptionFeedback::Importing(_)
         ) || self.managed_policies.mutation_state.is_busy()
-            || self.routing_apply_state.is_busy()
-            || self.mihomo_core_update_state.is_busy()
+            || self.busy.routing_apply.is_busy()
+            || self.updates.mihomo_core.is_busy()
     }
 
     pub(super) fn begin_configuration_transfer(

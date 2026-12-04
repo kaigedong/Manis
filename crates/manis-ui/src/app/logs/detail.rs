@@ -143,7 +143,7 @@ fn detail_drawer_actions(
                 Language::English => "Close log details",
             })
             .on_click(cx.listener(|this, _, _, cx| {
-                this.logs_state.selected = None;
+                this.telemetry.logs_state.selected = None;
                 cx.notify();
             })),
         )

@@ -11,7 +11,7 @@ impl ManisApp {
         }
         proxy_mode_block(
             requested,
-            self.proxy_mode_busy,
+            self.busy.proxy_mode,
             if matches!(self.controller, ControllerState::Connected { .. }) {
                 ControllerReadiness::Connected
             } else {
@@ -74,7 +74,7 @@ impl ManisApp {
                 .filter(|port| *port > 0)
                 .or(mixed_port),
         };
-        self.proxy_mode_busy = Some(requested);
+        self.busy.proxy_mode = Some(requested);
         self.status = match requested {
             ProxyMode::Tun => language
                 .localized(copy::app::PREPARING_TUN_AND_TRAFFIC_ROUTE)
@@ -117,14 +117,14 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let language = self.language();
-        if self.proxy_mode_busy.is_some() || requested == self.proxy_mode {
+        if self.busy.proxy_mode.is_some() || requested == self.proxy_mode {
             record_operation(
                 operation,
                 LogLevel::Warn,
                 "proxy.mode.ignored",
                 format!(
                     "busy={} already_selected={}",
-                    self.proxy_mode_busy.is_some(),
+                    self.busy.proxy_mode.is_some(),
                     requested == self.proxy_mode
                 ),
             );
@@ -169,7 +169,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) {
         let language = self.language();
-        self.proxy_mode_busy = None;
+        self.busy.proxy_mode = None;
         match result {
             Ok(()) => {
                 record_operation(
@@ -197,8 +197,8 @@ impl ManisApp {
                     self.sync_saved_node_selections(cx);
                     self.sync_live_policy_targets(cx);
                 }
-                if switched_tun && self.tailscale_config.enabled {
-                    self.tailscale_status.reset_for_config(true);
+                if switched_tun && self.tailscale.config.enabled {
+                    self.tailscale.status.reset_for_config(true);
                     self.schedule_tailscale_status_probe(cx);
                 }
             }
@@ -233,9 +233,9 @@ mod tests {
         cx.update(crate::init);
         let app = cx.new(|_| {
             let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
-            app.tailscale_config.enabled = true;
-            app.tailscale_status.phase = TailscaleConnectionPhase::NeedsAuth;
-            app.tailscale_status.detail = Some("stale pre-tun auth error".to_owned());
+            app.tailscale.config.enabled = true;
+            app.tailscale.status.phase = TailscaleConnectionPhase::NeedsAuth;
+            app.tailscale.status.detail = Some("stale pre-tun auth error".to_owned());
             app
         });
 
@@ -246,10 +246,10 @@ mod tests {
         app.read_with(cx, |app, _| {
             assert_eq!(app.proxy_mode, ProxyMode::Tun);
             assert_eq!(
-                app.tailscale_status.phase,
+                app.tailscale.status.phase,
                 TailscaleConnectionPhase::Connecting
             );
-            assert!(app.tailscale_status.detail.is_none());
+            assert!(app.tailscale.status.detail.is_none());
         });
     }
 }

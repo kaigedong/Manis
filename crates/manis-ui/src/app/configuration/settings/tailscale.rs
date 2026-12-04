@@ -135,9 +135,9 @@ impl ManisApp {
             self.ensure_tailscale_editor_inputs(theme, window, cx);
         }
         let (_, status_label) = self.tailscale_status_appearance(language, theme);
-        let has_issue = self.tailscale_config.enabled
+        let has_issue = self.tailscale.config.enabled
             && matches!(
-                self.tailscale_status.phase,
+                self.tailscale.status.phase,
                 TailscaleConnectionPhase::Error | TailscaleConnectionPhase::NeedsAuth
             );
 
@@ -165,9 +165,9 @@ impl ManisApp {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let busy = self.tailscale_editor.is_busy() || self.configuration_transfer.active;
+        let busy = self.tailscale.editor.is_busy() || self.configuration_transfer.active;
         let controls_enabled = self.subscription_store_dir.is_some() && !busy;
-        let active_tab = self.tailscale_editor.resolved_tab(&self.tailscale_config);
+        let active_tab = self.tailscale.editor.resolved_tab(&self.tailscale.config);
         div()
             .w_full()
             .flex()
@@ -192,10 +192,10 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) {
         let language = self.language();
-        if self.tailscale_editor.inputs.is_none() {
-            let stored = self.tailscale_config.clone();
-            self.tailscale_editor.sync_from_stored(&stored);
-            self.tailscale_editor.inputs =
+        if self.tailscale.editor.inputs.is_none() {
+            let stored = self.tailscale.config.clone();
+            self.tailscale.editor.sync_from_stored(&stored);
+            self.tailscale.editor.inputs =
                 Some(self.create_tailscale_editor_inputs(&stored, language, theme, window, cx));
         }
         self.sync_tailscale_input_presentation(language, theme, cx);
@@ -292,7 +292,7 @@ impl ManisApp {
             subscriptions.push(cx.subscribe(
                 entity,
                 |this, _, _: &SubscriptionInputChanged, cx| {
-                    this.tailscale_editor.error = None;
+                    this.tailscale.editor.error = None;
                     cx.notify();
                 },
             ));
@@ -318,12 +318,12 @@ impl ManisApp {
         theme: Theme,
         cx: &mut Context<Self>,
     ) {
-        let Some(inputs) = self.tailscale_editor.inputs.as_ref() else {
+        let Some(inputs) = self.tailscale.editor.inputs.as_ref() else {
             return;
         };
         let dark = self.dark;
         let enabled = self.subscription_store_dir.is_some()
-            && !self.tailscale_editor.is_busy()
+            && !self.tailscale.editor.is_busy()
             && !self.configuration_transfer.active;
         for (input, placeholder) in [
             (
@@ -360,8 +360,8 @@ impl ManisApp {
         language: Language,
         theme: Theme,
     ) -> (gpui::Rgba, &'static str) {
-        if self.tailscale_config.enabled {
-            match self.tailscale_status.phase {
+        if self.tailscale.config.enabled {
+            match self.tailscale.status.phase {
                 TailscaleConnectionPhase::Disabled | TailscaleConnectionPhase::Connecting => (
                     theme.action_primary,
                     language.localized(copy::configuration::TAILSCALE_STATUS_CONNECTING),
@@ -395,7 +395,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let (dot_color, status_label) = self.tailscale_status_appearance(language, theme);
-        let enabled = self.tailscale_config.enabled;
+        let enabled = self.tailscale.config.enabled;
         div()
             .w_full()
             .px(px(16.0))
@@ -515,8 +515,8 @@ impl ManisApp {
             .when(selected && !theme.is_dark(), gpui::Styled::shadow_xs)
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.tailscale_editor.active_tab = Some(tab);
-                this.tailscale_editor.error = None;
+                this.tailscale.editor.active_tab = Some(tab);
+                this.tailscale.editor.error = None;
                 if tab == TailscaleTab::Info {
                     this.maybe_probe_tailscale_status(cx);
                 }
@@ -531,9 +531,9 @@ impl ManisApp {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let ip_text = self.tailscale_status.tailscale_ip.clone();
-        let hostname = self.tailscale_config.effective_hostname();
-        let exit_node_label: SharedString = self.tailscale_config.exit_node.clone().map_or_else(
+        let ip_text = self.tailscale.status.tailscale_ip.clone();
+        let hostname = self.tailscale.config.effective_hostname();
+        let exit_node_label: SharedString = self.tailscale.config.exit_node.clone().map_or_else(
             || {
                 language
                     .localized(copy::configuration::TAILSCALE_EXIT_NODE_OFF)
@@ -541,7 +541,7 @@ impl ManisApp {
             },
             Into::into,
         );
-        let control_url = self.tailscale_config.control_url.clone();
+        let control_url = self.tailscale.config.control_url.clone();
 
         div()
             .id("configuration-tailscale-info")
@@ -562,7 +562,7 @@ impl ManisApp {
             .child(Self::tailscale_info_kv_row(
                 language.localized(copy::configuration::TAILSCALE_EXIT_NODE),
                 exit_node_label,
-                self.tailscale_config.exit_node.is_some(),
+                self.tailscale.config.exit_node.is_some(),
                 theme,
             ))
             .when_some(control_url, |col, url| {
@@ -574,7 +574,7 @@ impl ManisApp {
                         theme,
                     ))
             })
-            .when_some(self.tailscale_status.detail.as_ref(), |col, detail| {
+            .when_some(self.tailscale.status.detail.as_ref(), |col, detail| {
                 col.child(settings_inset_divider(theme, 16.0))
                     .child(self.tailscale_alert_banner(detail, language, theme, cx))
             })
@@ -591,7 +591,7 @@ impl ManisApp {
     ) -> Div {
         let value_text: SharedString = if let Some(ip) = ip_text.as_deref() {
             ip.to_owned().into()
-        } else if self.tailscale_config.enabled {
+        } else if self.tailscale.config.enabled {
             language
                 .localized(copy::configuration::TAILSCALE_IP_UNASSIGNED)
                 .into()
@@ -720,9 +720,9 @@ impl ManisApp {
                     .text_color(theme.text_tertiary)
                     .child(language.localized(copy::configuration::TAILSCALE_BUILTIN_ROUTES_SHORT)),
             )
-            .when(!self.tailscale_config.subnet_cidrs.is_empty(), |col| {
+            .when(!self.tailscale.config.subnet_cidrs.is_empty(), |col| {
                 col.child(div().flex().flex_wrap().gap(px(6.0)).children(
-                    self.tailscale_config.subnet_cidrs.iter().map(|cidr| {
+                    self.tailscale.config.subnet_cidrs.iter().map(|cidr| {
                         div()
                             .px(px(8.0))
                             .py(px(3.0))
@@ -747,7 +747,7 @@ impl ManisApp {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tone = if self.tailscale_status.phase == TailscaleConnectionPhase::Error {
+        let tone = if self.tailscale.status.phase == TailscaleConnectionPhase::Error {
             theme.status_error
         } else {
             theme.status_warning
@@ -777,7 +777,7 @@ impl ManisApp {
                     ControlSize::Compact,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.tailscale_editor.active_tab = Some(TailscaleTab::Settings);
+                    this.tailscale.editor.active_tab = Some(TailscaleTab::Settings);
                     cx.notify();
                 })),
             )
@@ -820,7 +820,7 @@ impl ManisApp {
                     this.open_tailscale_logs(cx);
                 })),
             )
-            .when(self.tailscale_editor.probing, |row| {
+            .when(self.tailscale.editor.probing, |row| {
                 row.child(
                     div()
                         .ml_auto()
@@ -859,7 +859,7 @@ impl ManisApp {
     }
 
     fn tailscale_auth_key_section(&self, language: Language, theme: Theme) -> Div {
-        let has_saved_key = self.tailscale_config.auth_key.is_some();
+        let has_saved_key = self.tailscale.config.auth_key.is_some();
         div()
             .w_full()
             .px(px(16.0))
@@ -893,7 +893,7 @@ impl ManisApp {
                         .on_click(|_, _, cx| cx.open_url(TAILSCALE_ADMIN_KEYS_URL)),
                     ),
             )
-            .when_some(self.tailscale_editor.inputs.as_ref(), |col, inputs| {
+            .when_some(self.tailscale.editor.inputs.as_ref(), |col, inputs| {
                 col.child(inputs.auth_key.clone())
             })
             .when(has_saved_key, |col| {
@@ -930,7 +930,7 @@ impl ManisApp {
                     .text_color(theme.text_primary)
                     .child(placeholder_hint),
             )
-            .when_some(self.tailscale_editor.inputs.as_ref(), |col, inputs| {
+            .when_some(self.tailscale.editor.inputs.as_ref(), |col, inputs| {
                 col.child(inputs.hostname.clone())
             })
     }
@@ -943,7 +943,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut chips = div().flex().flex_wrap().gap(px(6.0));
-        for (index, cidr) in self.tailscale_editor.draft_subnets.iter().enumerate() {
+        for (index, cidr) in self.tailscale.editor.draft_subnets.iter().enumerate() {
             let cidr_label = cidr.clone();
             chips = chips.child(
                 div()
@@ -976,9 +976,9 @@ impl ManisApp {
                         .icon(IconName::Delete)
                         .tooltip(language.localized(copy::configuration::REMOVE))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if index < this.tailscale_editor.draft_subnets.len() {
-                                this.tailscale_editor.draft_subnets.remove(index);
-                                this.tailscale_editor.error = None;
+                            if index < this.tailscale.editor.draft_subnets.len() {
+                                this.tailscale.editor.draft_subnets.remove(index);
+                                this.tailscale.editor.error = None;
                                 cx.notify();
                             }
                         })),
@@ -1018,7 +1018,7 @@ impl ManisApp {
                     .text_color(theme.text_tertiary)
                     .child(language.localized(copy::configuration::TAILSCALE_BUILTIN_ROUTES)),
             )
-            .when(!self.tailscale_editor.draft_subnets.is_empty(), |col| {
+            .when(!self.tailscale.editor.draft_subnets.is_empty(), |col| {
                 col.child(self.tailscale_subnet_chips(language, theme, controls_enabled, cx))
             })
             .child(
@@ -1027,7 +1027,7 @@ impl ManisApp {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .when_some(self.tailscale_editor.inputs.as_ref(), |row, inputs| {
+                    .when_some(self.tailscale.editor.inputs.as_ref(), |row, inputs| {
                         row.child(div().flex_1().min_w(px(0.0)).child(inputs.subnet.clone()))
                     })
                     .child(
@@ -1054,8 +1054,8 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let expanded =
-            self.tailscale_editor.advanced_expanded || self.tailscale_editor.is_confirming_reset();
-        let confirming = self.tailscale_editor.is_confirming_reset();
+            self.tailscale.editor.advanced_expanded || self.tailscale.editor.is_confirming_reset();
+        let confirming = self.tailscale.editor.is_confirming_reset();
         div()
             .w_full()
             .flex()
@@ -1089,8 +1089,8 @@ impl ManisApp {
                         .text_color(theme.text_tertiary),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.tailscale_editor.advanced_expanded =
-                            !this.tailscale_editor.advanced_expanded;
+                        this.tailscale.editor.advanced_expanded =
+                            !this.tailscale.editor.advanced_expanded;
                         cx.notify();
                     })),
             )
@@ -1123,7 +1123,7 @@ impl ManisApp {
                     .text_color(theme.text_primary)
                     .child(language.localized(copy::configuration::TAILSCALE_EXIT_NODE)),
             )
-            .when_some(self.tailscale_editor.inputs.as_ref(), |col, inputs| {
+            .when_some(self.tailscale.editor.inputs.as_ref(), |col, inputs| {
                 col.child(inputs.exit_node.clone())
             })
     }
@@ -1144,7 +1144,7 @@ impl ManisApp {
                     .text_color(theme.text_primary)
                     .child(language.localized(copy::configuration::TAILSCALE_CONTROL_URL)),
             )
-            .when_some(self.tailscale_editor.inputs.as_ref(), |col, inputs| {
+            .when_some(self.tailscale.editor.inputs.as_ref(), |col, inputs| {
                 col.child(inputs.control_url.clone())
             })
     }
@@ -1224,7 +1224,7 @@ impl ManisApp {
                     )
                     .disabled(!controls_enabled)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.tailscale_editor.phase = TailscaleEditorPhase::Idle;
+                        this.tailscale.editor.phase = TailscaleEditorPhase::Idle;
                         cx.notify();
                     })),
                 );
@@ -1238,7 +1238,7 @@ impl ManisApp {
                 )
                 .disabled(!controls_enabled)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.tailscale_editor.phase = TailscaleEditorPhase::ConfirmingReset;
+                    this.tailscale.editor.phase = TailscaleEditorPhase::ConfirmingReset;
                     cx.notify();
                 })),
             );
@@ -1247,7 +1247,7 @@ impl ManisApp {
     }
 
     fn tailscale_error_text(&self, language: Language) -> Option<&'static str> {
-        self.tailscale_editor.error.map(|error| match error {
+        self.tailscale.editor.error.map(|error| match error {
             TailscaleValidationError::AuthKeyRequiredForFirstEnable => {
                 language.localized(copy::configuration::TAILSCALE_FIRST_SETUP_HINT)
             }
@@ -1276,20 +1276,22 @@ impl ManisApp {
     }
 
     fn tailscale_settings_dirty(&self, cx: &gpui::App) -> bool {
-        let Some(inputs) = self.tailscale_editor.inputs.as_ref() else {
+        let Some(inputs) = self.tailscale.editor.inputs.as_ref() else {
             return false;
         };
         let auth_key_typed = !inputs.auth_key.read(cx).value().trim().is_empty();
         let subnet_typed = !inputs.subnet.read(cx).value().trim().is_empty();
         let hostname = inputs.hostname.read(cx).value().trim().to_ascii_lowercase();
         let saved_hostname = self
-            .tailscale_config
+            .tailscale
+            .config
             .hostname
             .as_deref()
             .unwrap_or_default();
         let exit_node = inputs.exit_node.read(cx).value().trim().to_owned();
         let saved_exit_node = self
-            .tailscale_config
+            .tailscale
+            .config
             .exit_node
             .as_deref()
             .unwrap_or_default();
@@ -1301,7 +1303,8 @@ impl ManisApp {
             .trim_end_matches('/')
             .to_owned();
         let saved_control_url = self
-            .tailscale_config
+            .tailscale
+            .config
             .control_url
             .as_deref()
             .unwrap_or_default();
@@ -1311,7 +1314,7 @@ impl ManisApp {
             || hostname != saved_hostname
             || exit_node != saved_exit_node
             || control_url != saved_control_url
-            || self.tailscale_editor.draft_subnets != self.tailscale_config.subnet_cidrs
+            || self.tailscale.editor.draft_subnets != self.tailscale.config.subnet_cidrs
     }
 
     fn tailscale_settings_footer(
@@ -1324,7 +1327,7 @@ impl ManisApp {
     ) -> Div {
         let error_text = self.tailscale_error_text(language);
         let dirty = self.tailscale_settings_dirty(cx);
-        let save_label = if self.tailscale_config.enabled {
+        let save_label = if self.tailscale.config.enabled {
             language.localized(copy::configuration::TAILSCALE_SAVE_APPLY)
         } else {
             language.localized(copy::configuration::TAILSCALE_SAVE_CONNECT)
@@ -1339,7 +1342,7 @@ impl ManisApp {
             .gap(px(8.0))
             .when_some(error_text, |col, text| {
                 let is_hint = matches!(
-                    self.tailscale_editor.error,
+                    self.tailscale.editor.error,
                     Some(TailscaleValidationError::AuthKeyRequiredForFirstEnable)
                 );
                 col.child(
@@ -1368,7 +1371,7 @@ impl ManisApp {
                             ActionRole::Primary,
                             ControlSize::Compact,
                         )
-                        .disabled(!controls_enabled || (!dirty && self.tailscale_config.enabled))
+                        .disabled(!controls_enabled || (!dirty && self.tailscale.config.enabled))
                         .loading(busy)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.save_tailscale_settings(cx);
@@ -1378,21 +1381,22 @@ impl ManisApp {
     }
 
     fn toggle_tailscale_enabled(&mut self, next_enabled: bool, cx: &mut Context<Self>) {
-        if self.tailscale_editor.is_busy() || self.configuration_transfer.active {
+        if self.tailscale.editor.is_busy() || self.configuration_transfer.active {
             return;
         }
         if next_enabled {
             let typed_auth_key = self
-                .tailscale_editor
+                .tailscale
+                .editor
                 .inputs
                 .as_ref()
                 .is_some_and(|inputs| !inputs.auth_key.read(cx).value().trim().is_empty());
-            if self.tailscale_config.auth_key.is_none()
-                && self.tailscale_config.is_empty_default()
+            if self.tailscale.config.auth_key.is_none()
+                && self.tailscale.config.is_empty_default()
                 && !typed_auth_key
             {
-                self.tailscale_editor.active_tab = Some(TailscaleTab::Settings);
-                self.tailscale_editor.error =
+                self.tailscale.editor.active_tab = Some(TailscaleTab::Settings);
+                self.tailscale.editor.error =
                     Some(TailscaleValidationError::AuthKeyRequiredForFirstEnable);
                 cx.notify();
                 return;
@@ -1402,13 +1406,13 @@ impl ManisApp {
                 return;
             }
         }
-        let mut next = self.tailscale_config.clone();
+        let mut next = self.tailscale.config.clone();
         next.enabled = next_enabled;
         self.commit_tailscale_config(next, Some(next_enabled), cx);
     }
 
     fn open_tailscale_activity(&mut self, cx: &mut Context<Self>) {
-        self.activity_tab = ActivityWorkspaceTab::Live;
+        self.activity.tab = ActivityWorkspaceTab::Live;
         if let Some(input) = self.inputs.activity_search.clone() {
             input.update(cx, |input, cx| {
                 input.set_value_without_event("Tailscale", cx);
@@ -1428,7 +1432,8 @@ impl ManisApp {
 
     fn add_tailscale_subnet_from_input(&mut self, cx: &mut Context<Self>) {
         let Some(input) = self
-            .tailscale_editor
+            .tailscale
+            .editor
             .inputs
             .as_ref()
             .map(|inputs| inputs.subnet.clone())
@@ -1440,25 +1445,25 @@ impl ManisApp {
             return;
         }
         let Ok(normalized) = normalize_ip_cidr(&raw) else {
-            self.tailscale_editor.error = Some(TailscaleValidationError::InvalidCidr);
+            self.tailscale.editor.error = Some(TailscaleValidationError::InvalidCidr);
             cx.notify();
             return;
         };
         if normalized == TAILSCALE_IPV4_CIDR
             || normalized == TAILSCALE_IPV6_CIDR
-            || self.tailscale_editor.draft_subnets.contains(&normalized)
+            || self.tailscale.editor.draft_subnets.contains(&normalized)
         {
-            self.tailscale_editor.error = Some(TailscaleValidationError::DuplicateCidr);
+            self.tailscale.editor.error = Some(TailscaleValidationError::DuplicateCidr);
             cx.notify();
             return;
         }
-        if self.tailscale_editor.draft_subnets.len() >= MAX_TAILSCALE_SUBNETS {
-            self.tailscale_editor.error = Some(TailscaleValidationError::TooManySubnets);
+        if self.tailscale.editor.draft_subnets.len() >= MAX_TAILSCALE_SUBNETS {
+            self.tailscale.editor.error = Some(TailscaleValidationError::TooManySubnets);
             cx.notify();
             return;
         }
-        self.tailscale_editor.draft_subnets.push(normalized);
-        self.tailscale_editor.error = None;
+        self.tailscale.editor.draft_subnets.push(normalized);
+        self.tailscale.editor.error = None;
         input.update(cx, SubscriptionTextInput::clear_without_event);
         cx.notify();
     }
@@ -1468,20 +1473,22 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Result<StoredTailscaleConfig, TailscaleValidationError> {
         if let Some(subnet_input) = self
-            .tailscale_editor
+            .tailscale
+            .editor
             .inputs
             .as_ref()
             .map(|inputs| inputs.subnet.clone())
             && !subnet_input.read(cx).value().trim().is_empty()
         {
             self.add_tailscale_subnet_from_input(cx);
-            if let Some(error) = self.tailscale_editor.error {
+            if let Some(error) = self.tailscale.editor.error {
                 return Err(error);
             }
         }
 
         let (auth_key_raw, hostname_raw, exit_node_raw, control_url_raw) = self
-            .tailscale_editor
+            .tailscale
+            .editor
             .inputs
             .as_ref()
             .map(|inputs| {
@@ -1495,7 +1502,7 @@ impl ManisApp {
             .unwrap_or_default();
 
         let auth_key = if auth_key_raw.is_empty() {
-            self.tailscale_config.auth_key.clone()
+            self.tailscale.config.auth_key.clone()
         } else {
             let Ok(key) = SecretAuthKey::parse(&auth_key_raw) else {
                 return Err(TailscaleValidationError::InvalidAuthKey);
@@ -1524,19 +1531,19 @@ impl ManisApp {
             auth_key,
             hostname,
             control_url,
-            subnet_cidrs: self.tailscale_editor.draft_subnets.clone(),
+            subnet_cidrs: self.tailscale.editor.draft_subnets.clone(),
             exit_node,
         })
     }
 
     fn save_tailscale_settings(&mut self, cx: &mut Context<Self>) {
-        if self.tailscale_editor.is_busy() || self.configuration_transfer.active {
+        if self.tailscale.editor.is_busy() || self.configuration_transfer.active {
             return;
         }
         let next = match self.collect_tailscale_draft(cx) {
             Ok(config) => config,
             Err(error) => {
-                self.tailscale_editor.error = Some(error);
+                self.tailscale.editor.error = Some(error);
                 cx.notify();
                 return;
             }
@@ -1559,8 +1566,8 @@ impl ManisApp {
             return;
         };
 
-        self.tailscale_editor.phase = TailscaleEditorPhase::Busy;
-        self.tailscale_editor.error = None;
+        self.tailscale.editor.phase = TailscaleEditorPhase::Busy;
+        self.tailscale.editor.error = None;
         language
             .localized(copy::configuration::TAILSCALE_APPLYING)
             .clone_into(&mut self.status);
@@ -1592,21 +1599,21 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) {
         let language = self.language();
-        self.tailscale_editor.phase = TailscaleEditorPhase::Idle;
+        self.tailscale.editor.phase = TailscaleEditorPhase::Idle;
         match result {
             Ok(SourceMutation::Committed {
                 value: saved,
                 apply,
             }) => {
                 let enabled = saved.enabled;
-                self.tailscale_config = saved.clone();
-                self.tailscale_editor.sync_from_stored(&saved);
-                if let Some(inputs) = self.tailscale_editor.inputs.as_ref() {
+                self.tailscale.config = saved.clone();
+                self.tailscale.editor.sync_from_stored(&saved);
+                if let Some(inputs) = self.tailscale.editor.inputs.as_ref() {
                     inputs
                         .auth_key
                         .update(cx, SubscriptionTextInput::clear_without_event);
                 }
-                self.tailscale_status.reset_for_config(enabled);
+                self.tailscale.status.reset_for_config(enabled);
                 apply.reconcile_proxy_mode(&mut self.proxy_mode);
                 let headline = match toggled_to {
                     Some(true) => {
@@ -1619,7 +1626,7 @@ impl ManisApp {
                 };
                 self.status = format!("{headline}{}", apply.status_suffix(language));
                 if enabled {
-                    self.tailscale_editor.active_tab = Some(TailscaleTab::Info);
+                    self.tailscale.editor.active_tab = Some(TailscaleTab::Info);
                     self.schedule_tailscale_status_probe(cx);
                 }
             }
@@ -1643,7 +1650,7 @@ impl ManisApp {
     }
 
     fn reset_tailscale_device_identity(&mut self, cx: &mut Context<Self>) {
-        if self.tailscale_editor.is_busy() || self.configuration_transfer.active {
+        if self.tailscale.editor.is_busy() || self.configuration_transfer.active {
             return;
         }
         let language = self.language();
@@ -1655,9 +1662,9 @@ impl ManisApp {
             return;
         };
 
-        self.tailscale_editor.phase = TailscaleEditorPhase::Busy;
+        self.tailscale.editor.phase = TailscaleEditorPhase::Busy;
         let runtime = self.runtime.clone();
-        let enabled = self.tailscale_config.enabled;
+        let enabled = self.tailscale.config.enabled;
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let result = executor
@@ -1672,22 +1679,23 @@ impl ManisApp {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.tailscale_editor.phase = TailscaleEditorPhase::Idle;
+                this.tailscale.editor.phase = TailscaleEditorPhase::Idle;
                 match result {
                     Ok(()) => {
-                        this.tailscale_status
-                            .reset_for_config(this.tailscale_config.enabled);
+                        this.tailscale
+                            .status
+                            .reset_for_config(this.tailscale.config.enabled);
                         this.language()
                             .localized(copy::configuration::TAILSCALE_RESET_SUCCEEDED)
                             .clone_into(&mut this.status);
-                        if this.tailscale_config.enabled {
-                            this.tailscale_editor.active_tab = Some(TailscaleTab::Info);
+                        if this.tailscale.config.enabled {
+                            this.tailscale.editor.active_tab = Some(TailscaleTab::Info);
                             this.schedule_tailscale_status_probe(cx);
                         }
                     }
                     Err(error) => {
-                        this.tailscale_status.phase = TailscaleConnectionPhase::Error;
-                        this.tailscale_status.detail = Some(error);
+                        this.tailscale.status.phase = TailscaleConnectionPhase::Error;
+                        this.tailscale.status.detail = Some(error);
                         this.language()
                             .localized(copy::configuration::TAILSCALE_RESET_FAILED)
                             .clone_into(&mut this.status);
@@ -1702,27 +1710,27 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn maybe_probe_tailscale_status(&mut self, cx: &mut Context<Self>) {
-        if self.tailscale_config.enabled
-            && self.tailscale_status.tailscale_ip.is_none()
-            && !self.tailscale_editor.probing
+        if self.tailscale.config.enabled
+            && self.tailscale.status.tailscale_ip.is_none()
+            && !self.tailscale.editor.probing
         {
-            if self.tailscale_status.phase == TailscaleConnectionPhase::NeedsAuth {
-                self.tailscale_status.reset_for_config(true);
+            if self.tailscale.status.phase == TailscaleConnectionPhase::NeedsAuth {
+                self.tailscale.status.reset_for_config(true);
             }
             self.schedule_tailscale_status_probe(cx);
         }
     }
 
     pub(in crate::app) fn schedule_tailscale_status_probe(&mut self, cx: &mut Context<Self>) {
-        if !self.tailscale_config.enabled
+        if !self.tailscale.config.enabled
             || self.runtime.is_fixture()
             || !matches!(self.controller, ControllerState::Connected { .. })
         {
             return;
         }
-        self.tailscale_probe_generation = self.tailscale_probe_generation.wrapping_add(1);
-        let generation = self.tailscale_probe_generation;
-        self.tailscale_editor.probing = true;
+        self.tailscale.probe_generation = self.tailscale.probe_generation.wrapping_add(1);
+        let generation = self.tailscale.probe_generation;
+        self.tailscale.editor.probing = true;
         self.spawn_tailscale_probe_attempt(generation, 0, cx);
     }
 
@@ -1731,7 +1739,7 @@ impl ManisApp {
             return;
         }
         let runtime = self.runtime.clone();
-        let hostname = self.tailscale_config.effective_hostname();
+        let hostname = self.tailscale.config.effective_hostname();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let probe = executor
@@ -1739,26 +1747,26 @@ impl ManisApp {
                 .await;
             let should_retry = this
                 .update(cx, |this, cx| {
-                    if generation != this.tailscale_probe_generation
-                        || !this.tailscale_config.enabled
+                    if generation != this.tailscale.probe_generation
+                        || !this.tailscale.config.enabled
                     {
-                        this.tailscale_editor.probing = false;
+                        this.tailscale.editor.probing = false;
                         return false;
                     }
                     if let Ok(Some(ip)) = probe {
                         if let Ok(parsed) = ip.parse() {
-                            this.tailscale_status.apply_dns_probe(&[parsed]);
+                            this.tailscale.status.apply_dns_probe(&[parsed]);
                         }
-                        this.tailscale_editor.probing = false;
+                        this.tailscale.editor.probing = false;
                         cx.notify();
                         false
                     } else {
                         let terminal = matches!(
-                            this.tailscale_status.phase,
+                            this.tailscale.status.phase,
                             TailscaleConnectionPhase::NeedsAuth | TailscaleConnectionPhase::Error
                         );
                         if terminal || attempt + 1 >= TAILSCALE_PROBE_MAX_ATTEMPTS {
-                            this.tailscale_editor.probing = false;
+                            this.tailscale.editor.probing = false;
                             cx.notify();
                             false
                         } else {
@@ -1772,8 +1780,8 @@ impl ManisApp {
                     .timer(tailscale_probe_retry_delay(attempt))
                     .await;
                 this.update(cx, |this, cx| {
-                    if generation == this.tailscale_probe_generation
-                        && this.tailscale_config.enabled
+                    if generation == this.tailscale.probe_generation
+                        && this.tailscale.config.enabled
                     {
                         this.spawn_tailscale_probe_attempt(generation, attempt + 1, cx);
                     }

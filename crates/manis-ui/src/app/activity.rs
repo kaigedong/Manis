@@ -203,7 +203,7 @@ impl ManisApp {
         size_class: WindowSizeClass,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        match self.activity_tab {
+        match self.activity.tab {
             ActivityWorkspaceTab::Live => self.activity_live_workspace(theme, size_class, cx),
             ActivityWorkspaceTab::Traffic => self.traffic_workspace(theme, size_class, cx),
         }
@@ -216,8 +216,8 @@ impl ManisApp {
         language: Language,
     ) -> ActivityLiveViewData {
         let cache_key = ActivityLiveCacheKey {
-            connections_generation: self.active_connections_generation,
-            connections_fingerprint: fingerprint_connections(&self.active_connections),
+            connections_generation: self.activity.connections_generation,
+            connections_fingerprint: fingerprint_connections(&self.activity.connections),
             active_filter,
             normalized_query: normalized_query.to_owned(),
             language,
@@ -228,18 +228,18 @@ impl ManisApp {
                 &self.rule_sources.group_order,
             ),
         };
-        if let Some(cached) = self.activity_live.cached_view.borrow().as_ref()
+        if let Some(cached) = self.activity.live.cached_view.borrow().as_ref()
             && cached.key == cache_key
         {
             return cached.data.clone();
         }
 
-        let route_counts = ActivityRouteCounts::from_connections(&self.active_connections);
+        let route_counts = ActivityRouteCounts::from_connections(&self.activity.connections);
         let unfiltered = normalized_query.is_empty() && active_filter == ActivityRouteFilter::All;
         let (visible_indices, total_upload, total_download) = if unfiltered {
             let mut upload = 0_u64;
             let mut download = 0_u64;
-            for connection in &self.active_connections {
+            for connection in &self.activity.connections {
                 upload = upload.saturating_add(connection.upload);
                 download = download.saturating_add(connection.download);
             }
@@ -263,7 +263,7 @@ impl ManisApp {
             let mut indices = Vec::new();
             let mut upload = 0_u64;
             let mut download = 0_u64;
-            for (index, connection) in self.active_connections.iter().enumerate() {
+            for (index, connection) in self.activity.connections.iter().enumerate() {
                 if !matches_route_filter(connection, active_filter) {
                     continue;
                 }
@@ -286,7 +286,7 @@ impl ManisApp {
             total_upload,
             total_download,
         };
-        *self.activity_live.cached_view.borrow_mut() = Some(CachedActivityLiveView {
+        *self.activity.live.cached_view.borrow_mut() = Some(CachedActivityLiveView {
             key: cache_key,
             data: data.clone(),
         });
@@ -308,10 +308,10 @@ impl ManisApp {
             .unwrap_or_default();
         let normalized_query = query.to_lowercase();
         let language = self.language();
-        let active_filter = self.activity_filter;
+        let active_filter = self.activity.filter;
         let unfiltered = normalized_query.is_empty() && active_filter == ActivityRouteFilter::All;
         let view = self.build_activity_live_view(&normalized_query, active_filter, language);
-        let total_count = self.active_connections.len();
+        let total_count = self.activity.connections.len();
         let visible_count = view
             .visible_indices
             .as_ref()
@@ -443,7 +443,7 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
-        let active_filter = self.activity_filter;
+        let active_filter = self.activity.filter;
         let show_rejected = counts.rejected > 0 || active_filter == ActivityRouteFilter::Rejected;
         let mut filter_tabs = crate::components::segmented_track(theme)
             .child(Self::activity_filter_tab(
@@ -518,8 +518,8 @@ impl ManisApp {
                 gpui::rgba(0x0000_0000)
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.activity_filter != filter {
-                    this.activity_filter = filter;
+                if this.activity.filter != filter {
+                    this.activity.filter = filter;
                     cx.notify();
                 }
             }))
@@ -631,7 +631,7 @@ impl ManisApp {
                         },
                         None => (visible_idx, None),
                     };
-                    let Some(connection) = this.active_connections.get(conn_idx) else {
+                    let Some(connection) = this.activity.connections.get(conn_idx) else {
                         continue;
                     };
                     let rule_group = precomputed_group.or_else(|| {
@@ -657,7 +657,7 @@ impl ManisApp {
         );
         let viewport = smooth_uniform_list_viewport(
             "activity-scroll-viewport",
-            &self.activity_live.scroll_handle,
+            &self.activity.live.scroll_handle,
             list,
         )
         .flex_1()
@@ -1623,15 +1623,19 @@ mod tests {
 
         app.update(cx, |app, cx| {
             assert_eq!(
-                app.manual_rule_editor_state,
+                app.manual_rule_editor.state,
                 crate::app::ManualRuleEditorState::Creating
             );
             assert_eq!(
-                app.manual_rule_insert,
+                app.manual_rule_editor.insert,
                 crate::app::ManualRuleInsert::Prepend
             );
-            assert_eq!(app.manual_rule_target, "DIRECT");
-            let condition = app.manual_rule_conditions.first().expect("condition");
+            assert_eq!(app.manual_rule_editor.target, "DIRECT");
+            let condition = app
+                .manual_rule_editor
+                .conditions
+                .first()
+                .expect("condition");
             assert_eq!(
                 condition.kind,
                 crate::manual_rule::ManualRuleKind::HostSuffix
@@ -1736,7 +1740,7 @@ mod tests {
             let entity = cx.new(|_| {
                 let mut app = super::ManisApp::with_fixture_controller("http://127.0.0.1:1");
                 app.primary_workspace = manis_core::PrimaryWorkspace::Activity;
-                app.active_connections = vec![connection(serde_json::json!({
+                app.activity.connections = vec![connection(serde_json::json!({
                     "metadata": {
                         "sniffHost": "chat.openai.com",
                         "process": "Safari",
@@ -1764,10 +1768,14 @@ mod tests {
 
         app.read_with(cx, |app, cx| {
             assert_eq!(
-                app.manual_rule_editor_state,
+                app.manual_rule_editor.state,
                 crate::app::ManualRuleEditorState::Creating
             );
-            let condition = app.manual_rule_conditions.first().expect("condition");
+            let condition = app
+                .manual_rule_editor
+                .conditions
+                .first()
+                .expect("condition");
             assert_eq!(
                 condition.kind,
                 crate::manual_rule::ManualRuleKind::HostSuffix
@@ -1775,7 +1783,7 @@ mod tests {
             assert_eq!(condition.input.read(cx).value(), "chat.openai.com");
             // The exit the chain reports becomes the draft's target; this fixture has no
             // catalog, so the editor falls back to DIRECT.
-            assert!(!app.manual_rule_target.is_empty());
+            assert!(!app.manual_rule_editor.target.is_empty());
         });
     }
 

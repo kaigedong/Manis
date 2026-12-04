@@ -109,7 +109,7 @@ impl ManisApp {
                 if enabled {
                     // Turning the setting on should not require a restart to take effect.
                     self.maybe_auto_connect(cx);
-                    if !self.mihomo_core_update_state.is_installed() {
+                    if !self.updates.mihomo_core.is_installed() {
                         // A previous launch may have failed to install the core; retry it now.
                         self.update_mihomo_core(cx);
                     }

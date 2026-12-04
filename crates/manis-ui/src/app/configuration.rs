@@ -605,7 +605,7 @@ impl ManisApp {
             }));
         let content = crate::smooth_scroll::smooth_scroll_viewport(
             "configuration-detail-scroll-viewport",
-            &self.configuration_scroll,
+            &self.scrolls.configuration,
             content_scroll,
         )
         .flex_1()
@@ -665,7 +665,7 @@ impl ManisApp {
     pub fn show_app_update_fixture(&mut self, failed: bool, cx: &mut Context<Self>) {
         if self.runtime.is_fixture() {
             self.primary_workspace = manis_core::PrimaryWorkspace::Configuration;
-            self.app_update_state = if failed {
+            self.updates.app = if failed {
                 AppUpdateState::Failed(crate::app_update::AppUpdateError::NetworkUnavailable)
             } else {
                 AppUpdateState::Available(crate::app_update::AvailableUpdate {
@@ -744,7 +744,7 @@ mod tests {
                 app.node_workspace
                     .is_group_collapsed(MANUAL_RULES_EXPANSION_KEY)
             );
-            assert!(!app.manual_rule_editor_state.is_open());
+            assert!(!app.manual_rule_editor.state.is_open());
         });
         cx.simulate_click(bounds.center(), gpui::Modifiers::none());
         app.read_with(cx, |app, _| {
@@ -981,10 +981,10 @@ mod tests {
             app.read_with(cx, |app, _| {
                 assert_eq!(app.configuration_section, ConfigurationSection::General);
                 assert_eq!(
-                    app.configuration_scroll.children_count(),
+                    app.scrolls.configuration.children_count(),
                     ConfigurationSection::ALL.len()
                 );
-                assert_eq!(app.configuration_scroll.offset().y, px(0.0));
+                assert_eq!(app.scrolls.configuration.offset().y, px(0.0));
             });
 
             app.update(cx, |app, cx| {
@@ -1000,7 +1000,7 @@ mod tests {
             });
             window.draw(cx).clear(cx);
             app.read_with(cx, |app, _| {
-                let scroll = &app.configuration_scroll;
+                let scroll = &app.scrolls.configuration;
                 let runtime = scroll.bounds_for_item(1).expect("runtime anchor");
                 let target_scroll =
                     (runtime.top() - scroll.bounds().top()).min(scroll.max_offset().y);
@@ -1019,24 +1019,26 @@ mod tests {
             });
 
             app.update(cx, |app, cx| {
-                app.configuration_scroll
-                    .set_offset(point(px(0.0), -app.configuration_scroll.max_offset().y));
+                app.scrolls
+                    .configuration
+                    .set_offset(point(px(0.0), -app.scrolls.configuration.max_offset().y));
                 app.sync_configuration_directory(cx);
                 assert_eq!(app.configuration_section, ConfigurationSection::Updates);
                 app.scroll_to_configuration_section(ConfigurationSection::General, cx);
             });
             window.draw(cx).clear(cx);
             app.read_with(cx, |app, _| {
-                assert_eq!(app.configuration_scroll.offset().y, px(0.0));
+                assert_eq!(app.scrolls.configuration.offset().y, px(0.0));
                 assert_eq!(
-                    app.configuration_scroll.children_count(),
+                    app.scrolls.configuration.children_count(),
                     ConfigurationSection::ALL.len()
                 );
             });
         });
 
-        let position = window_cx
-            .update(|_, cx| app.read_with(cx, |app, _| app.configuration_scroll.bounds().center()));
+        let position = window_cx.update(|_, cx| {
+            app.read_with(cx, |app, _| app.scrolls.configuration.bounds().center())
+        });
         for (delta, expected) in [
             (-10_000.0, ConfigurationSection::Updates),
             (10_000.0, ConfigurationSection::General),
@@ -1063,25 +1065,25 @@ mod tests {
         };
         app.finish_app_update_check(Ok(Some(available.clone())), AppUpdateState::Idle);
         assert_eq!(
-            app.app_update_state,
+            app.updates.app,
             AppUpdateState::Available(available.clone())
         );
         assert!(app.status.contains("0.2.0"));
         app.status = "unrelated status".to_owned();
-        app.finish_app_update_check(Ok(Some(available.clone())), app.app_update_state.clone());
+        app.finish_app_update_check(Ok(Some(available.clone())), app.updates.app.clone());
         assert_eq!(app.status, "unrelated status");
         app.finish_app_update_check(
             Err(AppUpdateError::NetworkUnavailable),
-            app.app_update_state.clone(),
+            app.updates.app.clone(),
         );
-        assert_eq!(app.app_update_state, AppUpdateState::Available(available));
-        app.app_update_state = AppUpdateState::Checking;
+        assert_eq!(app.updates.app, AppUpdateState::Available(available));
+        app.updates.app = AppUpdateState::Checking;
         assert!(
             !app.configuration_mutation_busy(),
             "read-only checks must not block configuration editing"
         );
         app.finish_app_update_check(Ok(None), AppUpdateState::Checking);
-        assert_eq!(app.app_update_state, AppUpdateState::Current);
+        assert_eq!(app.updates.app, AppUpdateState::Current);
     }
 
     #[gpui::test]
@@ -1111,7 +1113,7 @@ mod tests {
             window_cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     app.primary_workspace = PrimaryWorkspace::Configuration;
-                    app.app_update_state = state.clone();
+                    app.updates.app = state.clone();
                     app.scroll_to_configuration_section(ConfigurationSection::Updates, cx);
                 });
                 window.draw(cx).clear(cx);
@@ -1137,7 +1139,7 @@ mod tests {
                 Some(app_update::REPOSITORY_URL)
             );
             window_cx.update(|_, cx| {
-                app.read_with(cx, |app, _| assert_eq!(app.app_update_state, state));
+                app.read_with(cx, |app, _| assert_eq!(app.updates.app, state));
             });
         }
     }
@@ -1179,8 +1181,9 @@ mod tests {
         // Scrolling down keeps both collapsed; clicking ProxySources expands it in place.
         window_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                let max_y = app.configuration_scroll.max_offset().y;
-                app.configuration_scroll
+                let max_y = app.scrolls.configuration.max_offset().y;
+                app.scrolls
+                    .configuration
                     .set_offset(gpui::point(gpui::px(0.0), -max_y));
                 cx.notify();
             });
@@ -1345,7 +1348,7 @@ mod tests {
         // Available: shows the primary update pill with dismiss badge; dismissing hides only the pill.
         window_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.app_update_state = AppUpdateState::Available(update.clone());
+                app.updates.app = AppUpdateState::Available(update.clone());
                 cx.notify();
             });
             window.draw(cx).clear(cx);
@@ -1359,17 +1362,14 @@ mod tests {
         assert!(window_cx.debug_bounds("header-update-action").is_none());
         window_cx.update(|_, cx| {
             app.read_with(cx, |app, _| {
-                assert_eq!(
-                    app.app_update_state,
-                    AppUpdateState::Available(update.clone())
-                );
+                assert_eq!(app.updates.app, AppUpdateState::Available(update.clone()));
             });
         });
 
         // Downloading: shows the soft progress pill with live percent + speed and no dismiss badge.
         window_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.app_update_state = AppUpdateState::Downloading {
+                app.updates.app = AppUpdateState::Downloading {
                     update: update.clone(),
                     progress: DownloadProgress {
                         downloaded_bytes: 800_000,
@@ -1387,8 +1387,8 @@ mod tests {
         // Ready: clears dismissal and shows the install pill again.
         window_cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.app_update_dismissed_version = None;
-                app.app_update_state = AppUpdateState::Ready {
+                app.updates.dismissed_app_version = None;
+                app.updates.app = AppUpdateState::Ready {
                     update: update.clone(),
                     package: std::path::PathBuf::from("/tmp/Manis-0.2.0.zip"),
                 };

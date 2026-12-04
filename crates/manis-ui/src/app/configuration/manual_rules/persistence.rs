@@ -28,7 +28,7 @@ impl ManisApp {
             return false;
         }
         let language = self.language();
-        if self.routing_apply_state.is_busy() {
+        if self.busy.routing_apply.is_busy() {
             language
                 .message(Message::RoutingApplyBusy)
                 .clone_into(&mut self.status);
@@ -56,7 +56,7 @@ impl ManisApp {
         rollback: crate::app::RoutingApplyRollback,
         cx: &mut Context<Self>,
     ) {
-        let started = self.routing_apply_state.begin();
+        let started = self.busy.routing_apply.begin();
         debug_assert!(started, "routing apply must be idle before spawning");
         if !started {
             return;
@@ -83,7 +83,7 @@ impl ManisApp {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.routing_apply_state.finish();
+                this.busy.routing_apply.finish();
                 if !matches!(&result, Ok(crate::app::SourceMutation::Committed { .. })) {
                     this.restore_routing_rollback(rollback);
                 }
@@ -148,7 +148,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> bool {
         self.rule_sources.target_popover = None;
-        if self.configuration_transfer.active || self.routing_apply_state.is_busy() {
+        if self.configuration_transfer.active || self.busy.routing_apply.is_busy() {
             cx.notify();
             return false;
         }
@@ -187,7 +187,7 @@ impl ManisApp {
         target: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.configuration_transfer.active || self.routing_apply_state.is_busy() {
+        if self.configuration_transfer.active || self.busy.routing_apply.is_busy() {
             return false;
         }
         let language = self.language();
@@ -222,7 +222,7 @@ impl ManisApp {
         target: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.configuration_transfer.active || self.routing_apply_state.is_busy() {
+        if self.configuration_transfer.active || self.busy.routing_apply.is_busy() {
             return false;
         }
         let language = self.language();
@@ -264,7 +264,7 @@ impl ManisApp {
         next_order: &[String],
         cx: &mut Context<Self>,
     ) {
-        if self.configuration_transfer.active || self.routing_apply_state.is_busy() {
+        if self.configuration_transfer.active || self.busy.routing_apply.is_busy() {
             return;
         }
         self.sync_routing_rule_group_order();
@@ -321,7 +321,7 @@ impl ManisApp {
         if self.configuration_transfer.active {
             return;
         }
-        if self.routing_apply_state.is_busy() {
+        if self.busy.routing_apply.is_busy() {
             self.language()
                 .message(Message::RoutingApplyBusy)
                 .clone_into(&mut self.status);

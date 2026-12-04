@@ -13,16 +13,20 @@ type ExitIpUpdates = Arc<Mutex<VecDeque<(String, Option<String>)>>>;
 impl ManisApp {
     pub(in crate::app) fn exit_ip_label(&self, node_name: &str) -> Option<&str> {
         let now = benchmark_timestamp();
-        self.exit_ips.get(node_name).and_then(|(ip, checked_at)| {
-            (now.saturating_sub(*checked_at) < EXIT_IP_CACHE_SECS)
-                .then_some(ip.as_deref())
-                .flatten()
-        })
+        self.exit_ip_probe
+            .cached
+            .get(node_name)
+            .and_then(|(ip, checked_at)| {
+                (now.saturating_sub(*checked_at) < EXIT_IP_CACHE_SECS)
+                    .then_some(ip.as_deref())
+                    .flatten()
+            })
     }
 
     fn exit_ip_recently_checked(&self, node_name: &str) -> bool {
         let now = benchmark_timestamp();
-        self.exit_ips
+        self.exit_ip_probe
+            .cached
             .get(node_name)
             .is_some_and(|(ip, checked_at)| {
                 now.saturating_sub(*checked_at)
@@ -44,19 +48,20 @@ impl ManisApp {
         if targets.is_empty() {
             return;
         }
-        if self.exit_ip_probe_active {
+        if self.exit_ip_probe.active {
             for target in targets {
                 if !self
-                    .pending_exit_ip_targets
+                    .exit_ip_probe
+                    .pending_targets
                     .iter()
                     .any(|queued| queued.name() == target.name())
                 {
-                    self.pending_exit_ip_targets.push(target);
+                    self.exit_ip_probe.pending_targets.push(target);
                 }
             }
             return;
         }
-        self.exit_ip_probe_active = true;
+        self.exit_ip_probe.active = true;
         let updates = Arc::new(Mutex::new(VecDeque::new()));
         let done = Arc::new(AtomicBool::new(false));
         self.poll_exit_ip_progress(updates.clone(), done.clone(), cx);
@@ -102,16 +107,18 @@ impl ManisApp {
         let mut changed = false;
         for (name, ip) in drained {
             changed |= ip.is_some();
-            self.exit_ips.insert(name, (ip, benchmark_timestamp()));
+            self.exit_ip_probe
+                .cached
+                .insert(name, (ip, benchmark_timestamp()));
         }
         if changed {
             self.persist_group_benchmarks();
             cx.notify();
         }
         if done.load(Ordering::Acquire) {
-            self.exit_ip_probe_active = false;
-            if !self.pending_exit_ip_targets.is_empty() {
-                let queued = std::mem::take(&mut self.pending_exit_ip_targets);
+            self.exit_ip_probe.active = false;
+            if !self.exit_ip_probe.pending_targets.is_empty() {
+                let queued = std::mem::take(&mut self.exit_ip_probe.pending_targets);
                 self.start_exit_ip_probe(queued, false, cx);
             }
             return;
@@ -137,7 +144,7 @@ mod tests {
     #[test]
     fn manual_benchmark_rechecks_a_cached_exit_ip() {
         let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
-        app.exit_ips.insert(
+        app.exit_ip_probe.cached.insert(
             "HK 04".to_owned(),
             (Some("81.168.109.195".to_owned()), benchmark_timestamp()),
         );

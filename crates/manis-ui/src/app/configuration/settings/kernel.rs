@@ -41,8 +41,8 @@ impl ManisApp {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let is_checking = self.mihomo_core_update_state.is_checking();
-        let is_busy = self.mihomo_core_update_state.is_busy();
+        let is_checking = self.updates.mihomo_core.is_checking();
+        let is_busy = self.updates.mihomo_core.is_busy();
         let check_trigger =
             self.mihomo_core_check_trigger(language, theme, is_checking, is_busy, cx);
         let action = self.mihomo_core_update_action(language, cx);
@@ -155,9 +155,9 @@ impl ManisApp {
     }
 
     fn mihomo_core_version_heading(&self, language: Language) -> String {
-        let version = match self.mihomo_core_update_state.current_version() {
+        let version = match self.updates.mihomo_core.current_version() {
             Some(version) => version,
-            None if self.mihomo_core_update_state.is_installed() => {
+            None if self.updates.mihomo_core.is_installed() => {
                 language.localized(copy::configuration::INSTALLED)
             }
             None => language.localized(copy::configuration::NOT_INSTALLED),
@@ -166,7 +166,7 @@ impl ManisApp {
     }
 
     fn mihomo_core_status_color(&self, theme: Theme) -> gpui::Rgba {
-        match &self.mihomo_core_update_state.phase {
+        match &self.updates.mihomo_core.phase {
             MihomoCoreUpdatePhase::Available(_)
             | MihomoCoreUpdatePhase::Downloading { .. }
             | MihomoCoreUpdatePhase::Installing { .. } => theme.action_primary,
@@ -180,8 +180,8 @@ impl ManisApp {
 
     fn mihomo_core_update_status(&self, language: Language) -> String {
         let proxy_active = self.proxy_mode != ProxyMode::Off;
-        match &self.mihomo_core_update_state.phase {
-            MihomoCoreUpdatePhase::Idle if self.mihomo_core_update_state.is_installed() => language
+        match &self.updates.mihomo_core.phase {
+            MihomoCoreUpdatePhase::Idle if self.updates.mihomo_core.is_installed() => language
                 .localized(copy::core_update::MANAGED_STABLE_CORE)
                 .to_owned(),
             MihomoCoreUpdatePhase::Idle => language
@@ -218,7 +218,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let transfer_active = self.configuration_transfer.active;
-        match &self.mihomo_core_update_state.phase {
+        match &self.updates.mihomo_core.phase {
             MihomoCoreUpdatePhase::Available(_) => Some(
                 style_action_button(
                     Button::new("mihomo-core-update")
@@ -291,9 +291,9 @@ impl ManisApp {
             | MihomoCoreUpdatePhase::Checking
             | MihomoCoreUpdatePhase::Current { .. }
             | MihomoCoreUpdatePhase::Updated { .. }
-            | MihomoCoreUpdatePhase::Failed(_) => (!self.mihomo_core_update_state.is_installed())
+            | MihomoCoreUpdatePhase::Failed(_) => (!self.updates.mihomo_core.is_installed())
                 .then(|| {
-                    let enabled = !transfer_active && !self.mihomo_core_update_state.is_checking();
+                    let enabled = !transfer_active && !self.updates.mihomo_core.is_checking();
                     style_action_button(
                         Button::new("mihomo-core-update")
                             .debug_selector(|| "mihomo-core-update".to_owned())
@@ -347,7 +347,7 @@ mod tests {
         let app = cx.new(|_cx| ManisApp::with_fixture_controller("http://127.0.0.1:9090"));
 
         app.update(cx, |app, _cx| {
-            app.mihomo_core_update_state = MihomoCoreUpdateState {
+            app.updates.mihomo_core = MihomoCoreUpdateState {
                 installed_version: Some("v1.19.22".to_owned()),
                 phase: MihomoCoreUpdatePhase::Idle,
             };
@@ -367,7 +367,7 @@ mod tests {
                 "发现新版本 v1.19.30，可直接更新"
             );
             assert_eq!(
-                app.mihomo_core_update_state.available_version(),
+                app.updates.mihomo_core.available_version(),
                 Some("v1.19.30")
             );
 
@@ -377,7 +377,7 @@ mod tests {
                 MihomoCoreUpdatePhase::Available(asset.clone()),
             );
             assert!(matches!(
-                app.mihomo_core_update_state.phase,
+                app.updates.mihomo_core.phase,
                 MihomoCoreUpdatePhase::Available(_)
             ));
 
@@ -387,7 +387,7 @@ mod tests {
                 total_bytes: Some(20 * 1024 * 1024),
                 bytes_per_second: 2_500_000,
             };
-            app.mihomo_core_update_state.phase = MihomoCoreUpdatePhase::Downloading {
+            app.updates.mihomo_core.phase = MihomoCoreUpdatePhase::Downloading {
                 version: Some("v1.19.30".to_owned()),
                 progress,
             };
@@ -401,7 +401,7 @@ mod tests {
             assert!(pill.contains("MB/s"), "expected speed in {pill}");
 
             // Ready-to-install copy adapts to proxy mode
-            app.mihomo_core_update_state.phase = MihomoCoreUpdatePhase::ReadyToInstall {
+            app.updates.mihomo_core.phase = MihomoCoreUpdatePhase::ReadyToInstall {
                 asset,
                 package: Arc::new(vec![1, 2, 3]),
             };

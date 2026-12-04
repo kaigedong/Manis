@@ -124,7 +124,7 @@ fn active_migration_blocks_source_writes_and_benchmarks(cx: &mut gpui::TestAppCo
             app.begin_group_benchmark("source:fixture".to_owned())
                 .is_none()
         );
-        assert!(!app.routing_apply_state.is_busy());
+        assert!(!app.busy.routing_apply.is_busy());
         assert_eq!(app.routing_mode, RoutingMode::Direct);
     });
     cx.run_until_parked();
@@ -311,7 +311,7 @@ fn replacement_stop_failure_clears_runtime_only_after_proxy_shutdown(
         });
         app.update(cx, |app, cx| {
             app.proxy_mode = manis_core::ProxyMode::Tun;
-            app.live_generation = 41;
+            app.live.generation = 41;
             app.controller = crate::mihomo::ControllerState::Connecting {
                 endpoint: "http://127.0.0.1:1".to_owned(),
             };
@@ -331,7 +331,7 @@ fn replacement_stop_failure_clears_runtime_only_after_proxy_shutdown(
                     manis_core::ProxyMode::Tun
                 },
             );
-            assert_eq!(app.live_generation, if proxy_off { 42 } else { 41 });
+            assert_eq!(app.live.generation, if proxy_off { 42 } else { 41 });
             assert_eq!(
                 matches!(app.controller, crate::mihomo::ControllerState::Disconnected),
                 proxy_off,

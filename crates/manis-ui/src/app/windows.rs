@@ -186,8 +186,8 @@ pub fn fixture_root(
             AuxiliaryKind::ProxySource => app.open_new_subscription_editor(cx),
             AuxiliaryKind::Policy => app.start_managed_policy_create(cx),
             AuxiliaryKind::ManualRule => {
-                app.manual_rule_editor_state = super::ManualRuleEditorState::Creating;
-                app.manual_rule_condition_count = 1;
+                app.manual_rule_editor.state = super::ManualRuleEditorState::Creating;
+                app.manual_rule_editor.condition_count = 1;
             }
             _ => {}
         }
@@ -366,10 +366,11 @@ impl ManisApp {
             AuxiliaryKind::ProxySource => self.proxy_source_editor.name_input.as_ref(),
             AuxiliaryKind::RuleSource => self.inputs.qx_rule_name.as_ref(),
             AuxiliaryKind::ManualRule => self
-                .manual_rule_conditions
+                .manual_rule_editor
+                .conditions
                 .first()
                 .map(|condition| &condition.input),
-            AuxiliaryKind::LocalRuleGroup => self.local_rule_group_draft.name_input.as_ref(),
+            AuxiliaryKind::LocalRuleGroup => self.local_rule_group_ui.draft.name_input.as_ref(),
             AuxiliaryKind::Policy => self.inputs.policy_group_name.as_ref(),
         };
         if let Some(input) = input {

@@ -78,10 +78,10 @@ fn native_long_editors_render_and_close_with_keyboard(cx: &mut gpui::TestAppCont
                 app.start_managed_policy_create(cx);
             }
             if kind == AuxiliaryKind::ManualRule {
-                app.manual_rule_editor_state = super::super::ManualRuleEditorState::Creating;
+                app.manual_rule_editor.state = super::super::ManualRuleEditorState::Creating;
             }
             if kind == AuxiliaryKind::LocalRuleGroup {
-                app.local_rule_group_editor = super::super::LocalRuleGroupEditorState::Creating;
+                app.local_rule_group_ui.editor = super::super::LocalRuleGroupEditorState::Creating;
             }
         });
         cx.update(|cx| open(app.clone(), kind, cx));
