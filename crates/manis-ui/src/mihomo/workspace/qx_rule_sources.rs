@@ -306,12 +306,14 @@ pub(crate) fn apply_qx_rule_sources(
         let parsed = QxRuleList::parse(&source.content);
         if parsed.rules.is_empty() {
             return Err(LoadError::Runtime(
-                "已保存的 QX 规则源没有可导入规则".to_owned(),
+                "saved QX rule source has no importable rules".to_owned(),
             ));
         }
         let rules = parsed
             .to_profile_rules(|_source_policy| Some(target_policy.clone()))
-            .map_err(|_error| LoadError::Runtime("无法映射 QX 规则策略".to_owned()))?;
+            .map_err(|_error| {
+                LoadError::Runtime("QX rule policy could not be mapped".to_owned())
+            })?;
         imported_rules.extend(rules);
     }
     if imported_rules.is_empty() {

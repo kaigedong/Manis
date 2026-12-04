@@ -6,13 +6,15 @@
 
 #![forbid(unsafe_code)]
 
+use std::fmt;
+
 use manis_profile::{
     MANIS_GLOBAL_GROUP_NAME, Name, PolicyRef, Profile, ProxyDnsServer, QxRuleList, Rule,
     SecretAuthKey, SecretUrl, StructuredRuleError, TailscaleProxy, UserPolicyGroup, VlessProxy,
     normalize_remote_rule_content, parse_profile_mode, parse_structured_rule_entry,
     render_mihomo_yaml_for_android, resolve_policy_group_kind, resolve_policy_ref,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 #[derive(Debug, Default, Deserialize)]
@@ -171,15 +173,281 @@ const DEFAULT_ANDROID_TAILSCALE_HOSTNAME: &str = "manis-android";
 const MAX_PROXY_DNS_SERVERS: usize = 8;
 const MANUAL_BLOCK_KEY: &str = "manual";
 
+/// Owner kind referenced by [`CompileWarning::MissingPolicyFallbackGlobal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyOwnerKind {
+    RuleGroup,
+    RemoteRuleSource,
+    Rule,
+}
+
+/// Structured non-fatal warning produced while compiling a mobile workspace.
+///
+/// Serialized in the compile JSON envelope under `warning_items` so the Android UI can render
+/// locale-appropriate copy, while [`fmt::Display`] provides a neutral English fallback in
+/// `warnings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum CompileWarning {
+    InvalidSystemDns {
+        value: String,
+    },
+    InvalidSubscriptionUrl {
+        name: Option<String>,
+        index: usize,
+    },
+    DuplicateNodeName {
+        name: String,
+    },
+    InvalidNodeLink {
+        index: usize,
+    },
+    PolicyGroupDisabledSubscription {
+        group: String,
+        index: usize,
+    },
+    PolicyGroupDisabledNode {
+        group: String,
+        index: usize,
+    },
+    PolicyGroupEmpty {
+        group: String,
+    },
+    PolicyGroupSelfReference {
+        group: String,
+    },
+    PolicyGroupMissingSubPolicy {
+        group: String,
+        policy: String,
+    },
+    MissingDefaultRuleTarget {
+        target: String,
+    },
+    FinalRuleIgnoredInRuleGroup {
+        group: String,
+    },
+    IncompleteRuleGroup {
+        position: usize,
+    },
+    DuplicateRuleGroupName {
+        group: String,
+    },
+    RemoteRuleSourceEmptyId {
+        name: Option<String>,
+        index: usize,
+    },
+    MissingPolicyFallbackGlobal {
+        owner_kind: PolicyOwnerKind,
+        owner: String,
+        policy: String,
+    },
+    RemoteRuleSourceNoValidRules {
+        name: Option<String>,
+        index: usize,
+        skipped: usize,
+    },
+    DuplicateFinalRule {
+        rule: usize,
+    },
+    RuleAfterFinal {
+        rule: usize,
+    },
+    RuleInvalidValue {
+        rule: usize,
+    },
+    RuleInvalidCidr {
+        rule: usize,
+    },
+    RuleInvalidCountryCode {
+        rule: usize,
+    },
+    RuleInvalidAsn {
+        rule: usize,
+    },
+    RuleInvalidPort {
+        rule: usize,
+    },
+    RuleInvalidProcessPath {
+        rule: usize,
+    },
+    RuleUnsupportedKind {
+        rule: usize,
+        kind: String,
+    },
+    QxRuleLineDiagnostic {
+        line: usize,
+        detail: String,
+    },
+    QxRuleMissingPolicy {
+        policy: String,
+    },
+}
+
+impl CompileWarning {
+    fn fmt_source_or_group(&self, formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result> {
+        Some(match self {
+            Self::InvalidSystemDns { value } => {
+                write!(formatter, "System DNS {value} is invalid and was ignored")
+            }
+            Self::InvalidSubscriptionUrl { name, index } => match name {
+                Some(label) => write!(formatter, "{label}: invalid subscription URL, skipped"),
+                None => write!(
+                    formatter,
+                    "Subscription {index}: invalid subscription URL, skipped"
+                ),
+            },
+            Self::DuplicateNodeName { name } => {
+                write!(formatter, "Node {name}: duplicate name, skipped")
+            }
+            Self::InvalidNodeLink { index } => {
+                write!(formatter, "Node {index}: invalid share link, skipped")
+            }
+            Self::PolicyGroupDisabledSubscription { group, index } => write!(
+                formatter,
+                "Policy group {group}: subscription {index} is disabled and was ignored"
+            ),
+            Self::PolicyGroupDisabledNode { group, index } => write!(
+                formatter,
+                "Policy group {group}: node {index} is disabled and was ignored"
+            ),
+            Self::PolicyGroupEmpty { group } => {
+                write!(formatter, "Policy group {group}: no available members")
+            }
+            Self::PolicyGroupSelfReference { group } => write!(
+                formatter,
+                "Policy group {group}: cannot reference itself, ignored"
+            ),
+            Self::PolicyGroupMissingSubPolicy { group, policy } => write!(
+                formatter,
+                "Policy group {group}: sub-policy {policy} does not exist, ignored"
+            ),
+            Self::MissingDefaultRuleTarget { target } => write!(
+                formatter,
+                "Default fallback policy {target} does not exist; fell back to Global"
+            ),
+            Self::FinalRuleIgnoredInRuleGroup { group } => {
+                write!(
+                    formatter,
+                    "FINAL rule inside rule group {group} was ignored"
+                )
+            }
+            Self::IncompleteRuleGroup { position } => write!(
+                formatter,
+                "Rule group {position}: missing name, ID, or policy, ignored"
+            ),
+            Self::DuplicateRuleGroupName { group } => write!(
+                formatter,
+                "Rule group {group}: duplicate name; rules still apply by ID"
+            ),
+            _ => return None,
+        })
+    }
+}
+
+impl fmt::Display for CompileWarning {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(result) = self.fmt_source_or_group(formatter) {
+            return result;
+        }
+        match self {
+            Self::RemoteRuleSourceEmptyId { name, index } => match name {
+                Some(label) => write!(formatter, "{label}: empty ID, ignored"),
+                None => write!(formatter, "Remote rule set {index}: empty ID, ignored"),
+            },
+            Self::MissingPolicyFallbackGlobal {
+                owner_kind,
+                owner,
+                policy,
+            } => {
+                let prefix = match owner_kind {
+                    PolicyOwnerKind::RuleGroup => format!("Rule group {owner}"),
+                    PolicyOwnerKind::RemoteRuleSource => owner.clone(),
+                    PolicyOwnerKind::Rule => format!("Rule {owner}"),
+                };
+                write!(
+                    formatter,
+                    "{prefix}: policy {policy} does not exist; fell back to Global"
+                )
+            }
+            Self::RemoteRuleSourceNoValidRules {
+                name,
+                index,
+                skipped,
+            } => match name {
+                Some(label) => write!(
+                    formatter,
+                    "{label}: no valid rules parsed ({skipped} lines skipped)"
+                ),
+                None => write!(
+                    formatter,
+                    "Remote rule set {index}: no valid rules parsed ({skipped} lines skipped)"
+                ),
+            },
+            Self::DuplicateFinalRule { rule } => {
+                write!(formatter, "Rule {rule}: duplicate FINAL rule, ignored")
+            }
+            Self::RuleAfterFinal { rule } => write!(
+                formatter,
+                "Rule {rule}: placed after FINAL rule and will never match"
+            ),
+            Self::RuleInvalidValue { rule } => {
+                write!(formatter, "Rule {rule}: invalid match value, ignored")
+            }
+            Self::RuleInvalidCidr { rule } => {
+                write!(formatter, "Rule {rule}: invalid CIDR, ignored")
+            }
+            Self::RuleInvalidCountryCode { rule } => {
+                write!(formatter, "Rule {rule}: invalid country code, ignored")
+            }
+            Self::RuleInvalidAsn { rule } => {
+                write!(formatter, "Rule {rule}: invalid ASN, ignored")
+            }
+            Self::RuleInvalidPort { rule } => {
+                write!(formatter, "Rule {rule}: invalid port, ignored")
+            }
+            Self::RuleInvalidProcessPath { rule } => write!(
+                formatter,
+                "Rule {rule}: process path missing path separator, ignored"
+            ),
+            Self::RuleUnsupportedKind { rule, kind } => {
+                write!(formatter, "Rule {rule}: unsupported kind {kind}")
+            }
+            Self::QxRuleLineDiagnostic { line, detail } => {
+                write!(formatter, "Rule line {line}: {detail}")
+            }
+            Self::QxRuleMissingPolicy { policy } => write!(
+                formatter,
+                "Rule policy {policy} does not exist; fell back to Global"
+            ),
+            Self::InvalidSystemDns { .. }
+            | Self::InvalidSubscriptionUrl { .. }
+            | Self::DuplicateNodeName { .. }
+            | Self::InvalidNodeLink { .. }
+            | Self::PolicyGroupDisabledSubscription { .. }
+            | Self::PolicyGroupDisabledNode { .. }
+            | Self::PolicyGroupEmpty { .. }
+            | Self::PolicyGroupSelfReference { .. }
+            | Self::PolicyGroupMissingSubPolicy { .. }
+            | Self::MissingDefaultRuleTarget { .. }
+            | Self::FinalRuleIgnoredInRuleGroup { .. }
+            | Self::IncompleteRuleGroup { .. }
+            | Self::DuplicateRuleGroupName { .. } => {
+                unreachable!("handled by fmt_source_or_group")
+            }
+        }
+    }
+}
+
 /// Compiles the mobile document and returns a JSON envelope:
-/// `{"yaml": "...", "warnings": [...], "providers": n, "nodes": n, "groups": n, "rules": n}`.
+/// `{"yaml": "...", "warnings": [...], "warning_items": [...], "providers": n, "nodes": n, "groups": n, "rules": n}`.
 ///
 /// # Errors
-/// Returns a localized error message when the workspace JSON, sources, groups, rules, Tailscale
+/// Returns an English diagnostic message when the workspace JSON, sources, groups, rules, Tailscale
 /// configuration, or rendered Mihomo YAML is invalid.
 pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String> {
-    let config: MobileConfig =
-        serde_json::from_str(config_json).map_err(|error| format!("配置格式无效：{error}"))?;
+    let config: MobileConfig = serde_json::from_str(config_json)
+        .map_err(|error| format!("invalid config JSON: {error}"))?;
     let mut warnings = Vec::new();
 
     let subscriptions = compile_subscriptions(&config.subscriptions, &mut warnings);
@@ -187,7 +455,7 @@ pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String
     let standalone_tailscale =
         subscriptions.is_empty() && nodes.is_empty() && config.tailscale.enabled;
     if subscriptions.is_empty() && nodes.is_empty() && !standalone_tailscale {
-        return Err("至少需要一个启用的订阅或节点".to_owned());
+        return Err("at least one enabled subscription or node is required".to_owned());
     }
 
     let mixed_port = if config.mixed_port == 0 {
@@ -196,8 +464,8 @@ pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String
         config.mixed_port
     };
     let mut profile = if standalone_tailscale {
-        let mut empty =
-            Profile::managed_empty(mixed_port).map_err(|error| format!("生成配置失败：{error}"))?;
+        let mut empty = Profile::managed_empty(mixed_port)
+            .map_err(|error| format!("failed to build profile: {error}"))?;
         empty.rules.clear();
         empty
     } else {
@@ -232,18 +500,20 @@ pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String
         );
         profile
             .ensure_global_match()
-            .map_err(|error| format!("生成默认规则失败：{error}"))?;
+            .map_err(|error| format!("failed to build default rule: {error}"))?;
     }
     if config.tailscale.enabled {
         attach_mobile_tailscale(&mut profile, &config.tailscale)?;
     }
 
     let yaml = render_mihomo_yaml_for_android(&profile, file_descriptor)
-        .map_err(|error| format!("渲染配置失败：{error}"))?;
+        .map_err(|error| format!("failed to render config: {error}"))?;
+    let warning_messages = warnings.iter().map(ToString::to_string).collect::<Vec<_>>();
 
     Ok(json!({
         "yaml": yaml,
-        "warnings": warnings,
+        "warnings": warning_messages,
+        "warning_items": warnings,
         "providers": profile.providers.len(),
         "nodes": profile.proxies.len(),
         "groups": profile.groups.len(),
@@ -257,7 +527,7 @@ fn build_sources_profile(
     subscriptions: Vec<SecretUrl>,
     nodes: Vec<VlessProxy>,
     mixed_port: u16,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Result<Profile, String> {
     let enabled_subscription_indexes = config
         .subscriptions
@@ -284,12 +554,16 @@ fn build_sources_profile(
         warnings,
     )?;
     let mut built = Profile::qx_sources_with_groups(subscriptions, nodes, groups, mixed_port)
-        .map_err(|error| format!("生成配置失败：{error}"))?;
+        .map_err(|error| format!("failed to build profile: {error}"))?;
     apply_subscription_cache_paths(&mut built, &config.subscriptions);
     Ok(built)
 }
 
-fn apply_system_dns(profile: &mut Profile, system_dns: &[String], warnings: &mut Vec<String>) {
+fn apply_system_dns(
+    profile: &mut Profile,
+    system_dns: &[String],
+    warnings: &mut Vec<CompileWarning>,
+) {
     if system_dns.is_empty() {
         return;
     }
@@ -298,7 +572,9 @@ fn apply_system_dns(profile: &mut Profile, system_dns: &[String], warnings: &mut
         .filter_map(|value| match ProxyDnsServer::parse_any(value) {
             Ok(server) => Some(server),
             Err(_error) => {
-                warnings.push(format!("系统 DNS {value} 无效，已忽略"));
+                warnings.push(CompileWarning::InvalidSystemDns {
+                    value: value.clone(),
+                });
                 None
             }
         })
@@ -315,10 +591,10 @@ fn attach_mobile_tailscale(
 ) -> Result<(), String> {
     let auth_key = match config.auth_key.as_deref().map(str::trim) {
         None | Some("") => None,
-        Some(raw) => Some(
-            SecretAuthKey::parse(raw)
-                .map_err(|_| "Tailscale Auth Key 格式无效，不能包含空格或控制字符".to_owned())?,
-        ),
+        Some(raw) => Some(SecretAuthKey::parse(raw).map_err(|_| {
+            "invalid Tailscale auth key: whitespace and control characters are not allowed"
+                .to_owned()
+        })?),
     };
     let hostname = config
         .hostname
@@ -328,10 +604,10 @@ fn attach_mobile_tailscale(
         .unwrap_or(DEFAULT_ANDROID_TAILSCALE_HOSTNAME);
     let proxy = TailscaleProxy::managed(Some(hostname), auth_key, config.exit_node.as_deref())
         .and_then(|proxy| proxy.with_control_url(config.control_url.as_deref()))
-        .map_err(|error| format!("Tailscale 配置无效：{error}"))?;
+        .map_err(|error| format!("invalid Tailscale configuration: {error}"))?;
     profile
         .attach_tailscale(proxy, &config.subnet_cidrs)
-        .map_err(|error| format!("Tailscale 规则或子网无效：{error}"))
+        .map_err(|error| format!("invalid Tailscale rules or subnets: {error}"))
 }
 
 /// Uses the app-downloaded provider cache when the workspace supplies a safe relative path.
@@ -364,27 +640,27 @@ fn is_safe_cache_path(path: &str) -> bool {
 
 fn compile_subscriptions(
     values: &[MobileSubscription],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Vec<SecretUrl> {
     let mut parsed = Vec::new();
     for (index, subscription) in values.iter().enumerate() {
         if !subscription.enabled {
             continue;
         }
-        let label = if subscription.name.trim().is_empty() {
-            format!("订阅 {}", index + 1)
-        } else {
-            subscription.name.trim().to_owned()
-        };
+        let name =
+            (!subscription.name.trim().is_empty()).then(|| subscription.name.trim().to_owned());
         match SecretUrl::parse_subscription(&subscription.url) {
             Ok(secret) => parsed.push(secret),
-            Err(_error) => warnings.push(format!("{label}：订阅地址无效，已跳过")),
+            Err(_error) => warnings.push(CompileWarning::InvalidSubscriptionUrl {
+                name,
+                index: index + 1,
+            }),
         }
     }
     parsed
 }
 
-fn compile_nodes(values: &[MobileNode], warnings: &mut Vec<String>) -> Vec<VlessProxy> {
+fn compile_nodes(values: &[MobileNode], warnings: &mut Vec<CompileWarning>) -> Vec<VlessProxy> {
     let mut parsed: Vec<VlessProxy> = Vec::new();
     for (index, node) in values.iter().enumerate() {
         if !node.enabled {
@@ -396,12 +672,14 @@ fn compile_nodes(values: &[MobileNode], warnings: &mut Vec<String>) -> Vec<Vless
                     .iter()
                     .any(|existing| existing.name() == proxy.name())
                 {
-                    warnings.push(format!("节点 {}：名称重复，已跳过", proxy.name().as_str()));
+                    warnings.push(CompileWarning::DuplicateNodeName {
+                        name: proxy.name().as_str().to_owned(),
+                    });
                     continue;
                 }
                 parsed.push(proxy);
             }
-            Err(_error) => warnings.push(format!("节点 {}：分享链接无效，已跳过", index + 1)),
+            Err(_error) => warnings.push(CompileWarning::InvalidNodeLink { index: index + 1 }),
         }
     }
     parsed
@@ -412,7 +690,7 @@ fn compile_groups(
     enabled_subscription_indexes: &[usize],
     enabled_node_indexes: &[usize],
     node_names: &[String],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Result<Vec<UserPolicyGroup>, String> {
     let mut groups: Vec<UserPolicyGroup> = Vec::new();
     let declared_group_names = values
@@ -422,11 +700,14 @@ fn compile_groups(
         .collect::<Vec<_>>();
     for (position, group) in values.iter().enumerate() {
         let name = Name::parse(group.name.trim())
-            .map_err(|_error| format!("策略组 {} 的名称无效", position + 1))?;
+            .map_err(|_error| format!("invalid policy group name at position {}", position + 1))?;
         if name.as_str() == MANIS_GLOBAL_GROUP_NAME
             || groups.iter().any(|existing| existing.name == name)
         {
-            return Err(format!("策略组 {} 的名称重复或保留", position + 1));
+            return Err(format!(
+                "duplicate or reserved policy group name at position {}",
+                position + 1
+            ));
         }
 
         let mut providers = Vec::new();
@@ -436,26 +717,25 @@ fn compile_groups(
                 .position(|value| value == index)
             {
                 Some(provider) => providers.push(provider),
-                None => warnings.push(format!(
-                    "策略组 {}：订阅 {} 未启用，已忽略",
-                    name.as_str(),
-                    index + 1
-                )),
+                None => warnings.push(CompileWarning::PolicyGroupDisabledSubscription {
+                    group: name.as_str().to_owned(),
+                    index: index + 1,
+                }),
             }
         }
 
         let mut proxies = Vec::new();
         for index in &group.node_indexes {
             match enabled_node_indexes.iter().position(|value| value == index) {
-                Some(node_index) => proxies.push(
-                    Name::parse(&node_names[node_index])
-                        .map_err(|_error| format!("策略组 {}：节点名称无效", name.as_str()))?,
-                ),
-                None => warnings.push(format!(
-                    "策略组 {}：节点 {} 未启用，已忽略",
-                    name.as_str(),
-                    index + 1
-                )),
+                Some(node_index) => {
+                    proxies.push(Name::parse(&node_names[node_index]).map_err(|_error| {
+                        format!("policy group {}: invalid node name", name.as_str())
+                    })?);
+                }
+                None => warnings.push(CompileWarning::PolicyGroupDisabledNode {
+                    group: name.as_str().to_owned(),
+                    index: index + 1,
+                }),
             }
         }
 
@@ -467,7 +747,9 @@ fn compile_groups(
         );
 
         if providers.is_empty() && proxies.is_empty() && direct_policies.is_empty() {
-            warnings.push(format!("策略组 {}：没有可用成员", name.as_str()));
+            warnings.push(CompileWarning::PolicyGroupEmpty {
+                group: name.as_str().to_owned(),
+            });
             continue;
         }
 
@@ -497,7 +779,7 @@ fn compile_direct_policies(
     values: &[String],
     owner_name: &str,
     declared_group_names: &[String],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Vec<PolicyRef> {
     let mut policies = Vec::new();
     for raw in values {
@@ -506,7 +788,9 @@ fn compile_direct_policies(
             continue;
         }
         if trimmed.eq_ignore_ascii_case(owner_name) {
-            warnings.push(format!("策略组 {owner_name}：不能引用自身，已忽略"));
+            warnings.push(CompileWarning::PolicyGroupSelfReference {
+                group: owner_name.to_owned(),
+            });
             continue;
         }
         let resolved = if trimmed.eq_ignore_ascii_case("DIRECT") {
@@ -523,9 +807,10 @@ fn compile_direct_policies(
         match resolved {
             Some(policy) if !policies.contains(&policy) => policies.push(policy),
             Some(_) => {}
-            None => warnings.push(format!(
-                "策略组 {owner_name}：子策略 {trimmed} 不存在，已忽略"
-            )),
+            None => warnings.push(CompileWarning::PolicyGroupMissingSubPolicy {
+                group: owner_name.to_owned(),
+                policy: trimmed.to_owned(),
+            }),
         }
     }
     policies
@@ -534,7 +819,7 @@ fn compile_direct_policies(
 fn compile_rules(
     config: &MobileConfig,
     group_names: &[String],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Result<Vec<Rule>, String> {
     if config.rule_entries.is_empty() && config.remote_rule_sources.is_empty() {
         return compile_qx_rules(&config.rules, group_names, warnings);
@@ -548,10 +833,17 @@ fn compile_rules(
             }
             RuleBlock::Remote {
                 name,
+                index,
                 policy,
                 content,
             } => {
-                rules.extend(compile_remote_block(&name, content, &policy, warnings));
+                rules.extend(compile_remote_block(
+                    name.as_deref(),
+                    index,
+                    content,
+                    &policy,
+                    warnings,
+                ));
             }
             RuleBlock::Manual(entries) => {
                 rules.extend(compile_manual_block(&entries, group_names, warnings)?);
@@ -566,7 +858,7 @@ fn apply_default_rule_target(
     profile: &mut Profile,
     default_target: Option<&str>,
     group_names: &[String],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) {
     if profile
         .rules
@@ -583,7 +875,9 @@ fn apply_default_rule_target(
     };
     match resolve_policy_ref(target, group_names, MANIS_GLOBAL_GROUP_NAME) {
         Some(policy) => profile.rules.push(Rule::Match { policy }),
-        None => warnings.push(format!("默认兜底策略 {target} 不存在，已改走全局组")),
+        None => warnings.push(CompileWarning::MissingDefaultRuleTarget {
+            target: target.to_owned(),
+        }),
     }
 }
 
@@ -594,7 +888,8 @@ enum RuleBlock<'a> {
         entries: Vec<(usize, &'a MobileRule)>,
     },
     Remote {
-        name: String,
+        name: Option<String>,
+        index: usize,
         policy: PolicyRef,
         content: &'a str,
     },
@@ -603,7 +898,8 @@ enum RuleBlock<'a> {
 
 struct PlannedRemote<'a> {
     id: String,
-    name: String,
+    name: Option<String>,
+    index: usize,
     policy: PolicyRef,
     content: &'a str,
 }
@@ -630,7 +926,7 @@ enum RuleOwner {
 fn plan_rule_blocks<'a>(
     config: &'a MobileConfig,
     group_names: &[String],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Result<Vec<RuleBlock<'a>>, String> {
     let (planned, disabled) = plan_local_groups(&config.rule_groups, group_names, warnings)?;
     let remotes = plan_remote_sources(&config.remote_rule_sources, group_names, warnings)?;
@@ -644,7 +940,9 @@ fn plan_rule_blocks<'a>(
         match rule_owner(entry, &planned, &disabled) {
             RuleOwner::Group(owner) => {
                 if is_final_rule(entry) {
-                    warnings.push(format!("规则组 {} 内的最终规则已忽略", planned[owner].name));
+                    warnings.push(CompileWarning::FinalRuleIgnoredInRuleGroup {
+                        group: planned[owner].name.clone(),
+                    });
                 } else {
                     collected[owner].push((index, entry));
                 }
@@ -670,6 +968,7 @@ fn plan_rule_blocks<'a>(
             remote.id,
             Some(RuleBlock::Remote {
                 name: remote.name,
+                index: remote.index,
                 policy: remote.policy,
                 content: remote.content,
             }),
@@ -683,7 +982,7 @@ fn plan_rule_blocks<'a>(
 fn plan_local_groups(
     rule_groups: &[MobileRuleGroup],
     group_names: &[String],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Result<(Vec<PlannedGroup>, Vec<String>), String> {
     let mut planned: Vec<PlannedGroup> = Vec::new();
     let mut disabled: Vec<String> = Vec::new();
@@ -692,10 +991,9 @@ fn plan_local_groups(
         let policy = group.policy.trim();
         let id = group.id.trim();
         if name.is_empty() || id.is_empty() || policy.is_empty() {
-            warnings.push(format!(
-                "规则组 {}：名称、ID 或策略为空，已忽略",
-                position + 1
-            ));
+            warnings.push(CompileWarning::IncompleteRuleGroup {
+                position: position + 1,
+            });
             continue;
         }
         if !group.enabled {
@@ -703,11 +1001,14 @@ fn plan_local_groups(
             continue;
         }
         if planned.iter().any(|existing| existing.name == name) {
-            warnings.push(format!("规则组 {name}：名称重复，规则仍按 ID 生效"));
+            warnings.push(CompileWarning::DuplicateRuleGroupName {
+                group: name.to_owned(),
+            });
         }
         let policy = resolve_or_global(
             policy,
-            &format!("规则组 {name}"),
+            PolicyOwnerKind::RuleGroup,
+            name,
             group_names,
             MANIS_GLOBAL_GROUP_NAME,
             warnings,
@@ -724,7 +1025,7 @@ fn plan_local_groups(
 fn plan_remote_sources<'a>(
     sources: &'a [MobileRemoteRuleSource],
     group_names: &[String],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Result<Vec<PlannedRemote<'a>>, String> {
     let mut remotes: Vec<PlannedRemote<'a>> = Vec::new();
     for (position, source) in sources.iter().enumerate() {
@@ -732,13 +1033,11 @@ fn plan_remote_sources<'a>(
             continue;
         }
         let id = source.id.trim();
-        let name = if source.name.trim().is_empty() {
-            format!("远程规则集 {}", position + 1)
-        } else {
-            source.name.trim().to_owned()
-        };
+        let index = position + 1;
+        let trimmed_name = source.name.trim();
+        let name = (!trimmed_name.is_empty()).then(|| trimmed_name.to_owned());
         if id.is_empty() {
-            warnings.push(format!("{name}：ID 为空，已忽略"));
+            warnings.push(CompileWarning::RemoteRuleSourceEmptyId { name, index });
             continue;
         }
         let target = if source.target.trim().is_empty() {
@@ -746,9 +1045,13 @@ fn plan_remote_sources<'a>(
         } else {
             source.target.trim()
         };
+        let fallback_owner = name
+            .clone()
+            .unwrap_or_else(|| format!("Remote rule set {index}"));
         let policy = resolve_or_global(
             target,
-            &name,
+            PolicyOwnerKind::RemoteRuleSource,
+            &fallback_owner,
             group_names,
             MANIS_GLOBAL_GROUP_NAME,
             warnings,
@@ -756,6 +1059,7 @@ fn plan_remote_sources<'a>(
         remotes.push(PlannedRemote {
             id: id.to_owned(),
             name,
+            index,
             policy,
             content: source.content.as_str(),
         });
@@ -788,25 +1092,31 @@ fn order_rule_blocks<'a>(
 
 fn resolve_or_global(
     raw_policy: &str,
-    label: &str,
+    owner_kind: PolicyOwnerKind,
+    owner: &str,
     group_names: &[String],
     global: &str,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Result<PolicyRef, String> {
     if let Some(policy) = resolve_policy_ref(raw_policy, group_names, global) {
         return Ok(policy);
     }
-    warnings.push(format!("{label}：策略 {raw_policy} 不存在，已改走全局组"));
+    warnings.push(CompileWarning::MissingPolicyFallbackGlobal {
+        owner_kind,
+        owner: owner.to_owned(),
+        policy: raw_policy.to_owned(),
+    });
     Name::parse(global)
         .map(PolicyRef::Group)
-        .map_err(|error| format!("全局组名称无效：{error}"))
+        .map_err(|error| format!("invalid global group name: {error}"))
 }
 
 fn compile_remote_block(
-    source_name: &str,
+    source_name: Option<&str>,
+    index: usize,
     content: &str,
     policy: &PolicyRef,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Vec<Rule> {
     if content.trim().is_empty() {
         return Vec::new();
@@ -814,10 +1124,11 @@ fn compile_remote_block(
     let normalized = normalize_remote_rule_content(content);
     let parsed = QxRuleList::parse(&normalized);
     if !parsed.diagnostics.is_empty() && parsed.rules.is_empty() {
-        warnings.push(format!(
-            "{source_name}：未解析到有效规则（{} 行跳过）",
-            parsed.diagnostics.len()
-        ));
+        warnings.push(CompileWarning::RemoteRuleSourceNoValidRules {
+            name: source_name.map(str::to_owned),
+            index,
+            skipped: parsed.diagnostics.len(),
+        });
     }
     parsed
         .to_profile_rules(|_| Some(policy.clone()))
@@ -851,7 +1162,7 @@ fn is_final_rule(entry: &MobileRule) -> bool {
 fn compile_group_block(
     entries: &[(usize, &MobileRule)],
     policy: &PolicyRef,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Vec<Rule> {
     entries
         .iter()
@@ -863,7 +1174,7 @@ fn compile_group_block(
 fn compile_manual_block(
     entries: &[(usize, &MobileRule)],
     group_names: &[String],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Result<Vec<Rule>, String> {
     let mut rules = Vec::new();
     let mut final_seen = false;
@@ -871,14 +1182,15 @@ fn compile_manual_block(
         let number = index + 1;
         let policy = resolve_or_global(
             &entry.policy,
-            &format!("规则 {number}"),
+            PolicyOwnerKind::Rule,
+            &number.to_string(),
             group_names,
             MANIS_GLOBAL_GROUP_NAME,
             warnings,
         )?;
         if is_final_rule(entry) {
             if final_seen {
-                warnings.push(format!("规则 {number}：最终规则重复，已忽略"));
+                warnings.push(CompileWarning::DuplicateFinalRule { rule: number });
                 continue;
             }
             final_seen = true;
@@ -886,7 +1198,7 @@ fn compile_manual_block(
             continue;
         }
         if final_seen {
-            warnings.push(format!("规则 {number}：位于最终规则之后，永远不会生效"));
+            warnings.push(CompileWarning::RuleAfterFinal { rule: number });
         }
         if let Some(rule) = rule_from_entry(entry, number, policy, warnings) {
             rules.push(rule);
@@ -903,36 +1215,36 @@ fn rule_from_entry(
     entry: &MobileRule,
     number: usize,
     policy: PolicyRef,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Option<Rule> {
     match parse_structured_rule_entry(&entry.kind, &entry.value, policy) {
         Ok(rule) => Some(rule),
         Err(StructuredRuleError::InvalidValue) => {
-            warnings.push(format!("规则 {number}：匹配内容无效，已忽略"));
+            warnings.push(CompileWarning::RuleInvalidValue { rule: number });
             None
         }
         Err(StructuredRuleError::InvalidCidr) => {
-            warnings.push(format!("规则 {number}：CIDR 格式无效，已忽略"));
+            warnings.push(CompileWarning::RuleInvalidCidr { rule: number });
             None
         }
         Err(StructuredRuleError::InvalidCountryCode) => {
-            warnings.push(format!("规则 {number}：国家代码无效，已忽略"));
+            warnings.push(CompileWarning::RuleInvalidCountryCode { rule: number });
             None
         }
         Err(StructuredRuleError::InvalidAsn) => {
-            warnings.push(format!("规则 {number}：ASN 无效，已忽略"));
+            warnings.push(CompileWarning::RuleInvalidAsn { rule: number });
             None
         }
         Err(StructuredRuleError::InvalidPort) => {
-            warnings.push(format!("规则 {number}：端口无效，已忽略"));
+            warnings.push(CompileWarning::RuleInvalidPort { rule: number });
             None
         }
         Err(StructuredRuleError::InvalidProcessPath) => {
-            warnings.push(format!("规则 {number}：进程路径缺少路径分隔符，已忽略"));
+            warnings.push(CompileWarning::RuleInvalidProcessPath { rule: number });
             None
         }
         Err(StructuredRuleError::UnsupportedKind(kind)) => {
-            warnings.push(format!("规则 {number}：不支持的类型 {kind}"));
+            warnings.push(CompileWarning::RuleUnsupportedKind { rule: number, kind });
             None
         }
     }
@@ -942,17 +1254,17 @@ fn rule_from_entry(
 fn compile_qx_rules(
     source: &str,
     group_names: &[String],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<CompileWarning>,
 ) -> Result<Vec<Rule>, String> {
     if source.trim().is_empty() {
         return Ok(Vec::new());
     }
     let parsed = QxRuleList::parse(source);
     for diagnostic in &parsed.diagnostics {
-        warnings.push(format!(
-            "规则第 {} 行：{}",
-            diagnostic.line_number, diagnostic.detail
-        ));
+        warnings.push(CompileWarning::QxRuleLineDiagnostic {
+            line: diagnostic.line_number,
+            detail: diagnostic.detail.clone(),
+        });
     }
     parsed
         .to_profile_rules(|policy| {
@@ -960,12 +1272,14 @@ fn compile_qx_rules(
             if let Some(policy) = resolve_policy_ref(raw, group_names, MANIS_GLOBAL_GROUP_NAME) {
                 return Some(policy);
             }
-            warnings.push(format!("规则策略 {raw} 不存在，已改走全局组"));
+            warnings.push(CompileWarning::QxRuleMissingPolicy {
+                policy: raw.to_owned(),
+            });
             Name::parse(MANIS_GLOBAL_GROUP_NAME)
                 .ok()
                 .map(PolicyRef::Group)
         })
-        .map_err(|error| format!("规则解析失败：{error}"))
+        .map_err(|error| format!("failed to parse rules: {error}"))
 }
 
 #[cfg(test)]
@@ -1049,7 +1363,7 @@ mod tests {
     #[test]
     fn rejects_an_empty_workspace() {
         let error = compile("{}", 3).expect_err("empty workspace fails");
-        assert!(error.contains("订阅或节点"));
+        assert!(error.contains("subscription or node"), "{error}");
     }
 
     #[test]
@@ -1219,9 +1533,9 @@ mod tests {
             "the group must fall back to the global group:\n{yaml}"
         );
         assert!(
-            warnings
-                .iter()
-                .any(|warning| warning.contains("规则组 工作：策略 不存在的组 不存在")),
+            warnings.iter().any(
+                |warning| warning.contains("Rule group 工作: policy 不存在的组 does not exist")
+            ),
             "missing group policy warning: {warnings:?}"
         );
     }
@@ -1243,7 +1557,7 @@ mod tests {
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则组 工作 内的最终规则已忽略"),
+                .any(|warning| warning == "FINAL rule inside rule group 工作 was ignored"),
             "missing skipped-final warning: {warnings:?}"
         );
         assert!(yaml.contains("DOMAIN-SUFFIX,corp.example,自动选择"));
@@ -1301,7 +1615,7 @@ mod tests {
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning.contains("规则组 工作：名称重复")),
+                .any(|warning| warning.contains("Rule group 工作: duplicate name")),
             "missing duplicate name warning: {warnings:?}"
         );
     }
@@ -1324,13 +1638,13 @@ mod tests {
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning.contains("规则组 1：名称、ID 或策略为空")),
+                .any(|warning| warning.contains("Rule group 1: missing name, ID, or policy")),
             "missing blank group warning: {warnings:?}"
         );
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning.contains("规则组 2：名称、ID 或策略为空")),
+                .any(|warning| warning.contains("Rule group 2: missing name, ID, or policy")),
             "missing blank policy warning: {warnings:?}"
         );
     }
@@ -1352,13 +1666,13 @@ mod tests {
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则 2：匹配内容无效，已忽略"),
+                .any(|warning| warning == "Rule 2: invalid match value, ignored"),
             "a group row keeps its index in rule_entries: {warnings:?}"
         );
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则 3：不支持的类型 NOPE"),
+                .any(|warning| warning == "Rule 3: unsupported kind NOPE"),
             "a manual row keeps its index in rule_entries: {warnings:?}"
         );
     }
@@ -1551,42 +1865,61 @@ mod tests {
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则 1：CIDR 格式无效，已忽略")
+                .any(|warning| warning == "Rule 1: invalid CIDR, ignored")
         );
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则 2：CIDR 格式无效，已忽略")
+                .any(|warning| warning == "Rule 2: invalid CIDR, ignored")
         );
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则 3：CIDR 格式无效，已忽略")
+                .any(|warning| warning == "Rule 3: invalid CIDR, ignored")
         );
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则 4：CIDR 格式无效，已忽略")
+                .any(|warning| warning == "Rule 4: invalid CIDR, ignored")
         );
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则 5：CIDR 格式无效，已忽略")
+                .any(|warning| warning == "Rule 5: invalid CIDR, ignored")
         );
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则 8：进程路径缺少路径分隔符，已忽略")
+                .any(|warning| warning == "Rule 8: process path missing path separator, ignored")
         );
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则 10：ASN 无效，已忽略")
+                .any(|warning| warning == "Rule 10: invalid ASN, ignored")
         );
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning == "规则 12：端口无效，已忽略")
+                .any(|warning| warning == "Rule 12: invalid port, ignored")
         );
+    }
+
+    #[test]
+    fn emits_structured_warning_items_for_android_localization() {
+        let mut value = fixture();
+        value["rule_entries"] = serde_json::json!([
+            {"kind": "IP-CIDR", "value": "not-a-cidr", "policy": "DIRECT"},
+            {"kind": "NOPE", "value": "x", "policy": "DIRECT"}
+        ]);
+
+        let envelope = compile(&value.to_string(), 3).expect("config compiles");
+        let parsed: serde_json::Value = serde_json::from_str(&envelope).expect("json");
+        let items = parsed["warning_items"].as_array().expect("warning_items");
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0]["code"], "rule_invalid_cidr");
+        assert_eq!(items[0]["rule"], 1);
+        assert_eq!(items[1]["code"], "rule_unsupported_kind");
+        assert_eq!(items[1]["rule"], 2);
+        assert_eq!(items[1]["kind"], "NOPE");
     }
 }

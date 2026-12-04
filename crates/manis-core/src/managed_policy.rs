@@ -38,17 +38,6 @@ impl ManagedPolicyIcon {
         }
     }
 
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::None => "首字",
-            Self::Bolt => "闪电",
-            Self::Globe => "地球",
-            Self::Shield => "盾牌",
-            Self::Compass => "罗盘",
-        }
-    }
-
     /// Parses the stable persistence key.
     ///
     /// # Errors
@@ -78,14 +67,6 @@ impl ManagedPolicyStrategy {
         match self {
             Self::Manual => "manual",
             Self::LowestLatency => "latency",
-        }
-    }
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Manual => "手动选择",
-            Self::LowestLatency => "延迟优选",
         }
     }
 

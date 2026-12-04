@@ -257,8 +257,8 @@ fn only_selector_groups_allow_manual_node_selection() {
     assert!(!PolicyGroupKind::Fallback.allows_manual_selection());
     assert!(!PolicyGroupKind::LoadBalance.allows_manual_selection());
     assert!(!PolicyGroupKind::Direct.allows_manual_selection());
-    assert_eq!(PolicyGroupKind::UrlTest.label(), "自动选择");
-    assert_eq!(PolicyGroupKind::Fallback.label(), "故障转移");
+    assert!(PolicyGroupKind::UrlTest.is_automatic());
+    assert!(PolicyGroupKind::Fallback.is_automatic());
 }
 
 #[test]
@@ -305,7 +305,6 @@ fn proxy_mode_cycles_through_off_system_and_tun() {
     assert_eq!(ProxyMode::Off.next(), ProxyMode::System);
     assert_eq!(ProxyMode::System.next(), ProxyMode::Tun);
     assert_eq!(ProxyMode::Tun.next(), ProxyMode::Off);
-    assert_eq!(ProxyMode::System.label(), "系统代理");
 }
 
 #[test]
@@ -329,10 +328,7 @@ fn toggling_off_from_off_stays_off() {
 }
 
 #[test]
-fn routing_mode_has_stable_labels_and_wire_values() {
-    assert_eq!(RoutingMode::Direct.label(), "直连");
-    assert_eq!(RoutingMode::Global.label(), "全局");
-    assert_eq!(RoutingMode::Rule.label(), "规则");
+fn routing_mode_has_stable_wire_values() {
     assert_eq!(RoutingMode::Direct.wire_value(), "direct");
     assert_eq!(RoutingMode::Global.wire_value(), "global");
     assert_eq!(RoutingMode::Rule.wire_value(), "rule");

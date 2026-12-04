@@ -527,7 +527,7 @@ fn language_preference_label(preference: LanguagePreference, language: Language)
     match preference {
         LanguagePreference::FollowSystem => language.localized(copy::configuration::FOLLOW_SYSTEM),
         LanguagePreference::English => "English",
-        LanguagePreference::SimplifiedChinese => "中文",
+        LanguagePreference::SimplifiedChinese => copy::configuration::SIMPLIFIED_CHINESE_ENDONYM,
     }
 }
 

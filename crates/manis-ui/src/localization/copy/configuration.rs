@@ -187,6 +187,7 @@ pub(crate) const FINAL_DOES_NOT_NEED_A_MATCH_PARAMETER: LocalizedText = Localize
     "FINAL 不需要匹配参数",
 );
 pub(crate) const FOLLOW_SYSTEM: LocalizedText = LocalizedText::new("Follow system", "跟随系统");
+pub(crate) const SIMPLIFIED_CHINESE_ENDONYM: &str = "中文";
 pub(crate) const GENERAL: LocalizedText = LocalizedText::new("General", "通用");
 pub(crate) const GLOBAL_EXIT: LocalizedText = LocalizedText::new("Global exit", "全局出口");
 pub(crate) const INSTALLED: LocalizedText = LocalizedText::new("Installed", "已安装");

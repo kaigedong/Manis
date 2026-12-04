@@ -59,15 +59,6 @@ pub enum ProxyMode {
 
 impl ProxyMode {
     #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Off => "关闭代理",
-            Self::System => "系统代理",
-            Self::Tun => "TUN 代理",
-        }
-    }
-
-    #[must_use]
     pub const fn next(self) -> Self {
         match self {
             Self::Off => Self::System,
@@ -102,15 +93,6 @@ pub enum RoutingMode {
 }
 
 impl RoutingMode {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Direct => "直连",
-            Self::Global => "全局",
-            Self::Rule => "规则",
-        }
-    }
-
     #[must_use]
     pub const fn wire_value(self) -> &'static str {
         match self {

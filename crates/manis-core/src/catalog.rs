@@ -103,17 +103,6 @@ pub enum PolicyGroupKind {
 
 impl PolicyGroupKind {
     #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Selector => "手动选择",
-            Self::UrlTest => "自动选择",
-            Self::Fallback => "故障转移",
-            Self::LoadBalance => "负载均衡",
-            Self::Direct => "直连",
-        }
-    }
-
-    #[must_use]
     pub const fn allows_manual_selection(self) -> bool {
         matches!(self, Self::Selector)
     }

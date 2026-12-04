@@ -434,7 +434,7 @@ impl RawProvider {
             .proxies
             .into_iter()
             .enumerate()
-            .map(|(index, proxy)| proxy.into_proxy(format!("节点 {}", index + 1)))
+            .map(|(index, proxy)| proxy.into_proxy(format!("Node {}", index + 1)))
             .collect();
         ProxyProvider {
             name,
