@@ -3,9 +3,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, IntoElement, ParentElement, Pixels, Rgba, Role,
-    SharedString, Stateful, Styled, TouchPhase, UniformList, UniformListScrollHandle, Window, div,
-    point, prelude::*, px,
+    AnyElement, App, Bounds, DispatchPhase, Div, Element, ElementId, EntityId, FontWeight,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
+    ParentElement, Pixels, Rgba, Role, SharedString, Stateful, Styled, TouchPhase, UniformList,
+    UniformListScrollHandle, Window, div, point, prelude::*, px,
 };
 use gpui_component::{
     Disableable as _, Icon, IconName, Sizable as _,
@@ -892,15 +893,17 @@ pub(crate) fn nested_uniform_list_viewport(
     let base_handle = scroll.base_handle();
     let scrollbar_handle = base_handle.clone();
     let driver_handle = base_handle.clone();
+    let capture_handle = base_handle;
     let gesture = scroll.gesture.clone();
     let smooth = scroll.smooth.clone();
     let driver_smooth = smooth.clone();
-    let list = list
-        .track_scroll(&scroll.handle)
-        .size_full()
-        .on_scroll(move |event, window, cx| {
-            handle_nested_vertical_scroll(&base_handle, &gesture, &smooth, event, window, cx);
-        });
+    let list = list.track_scroll(&scroll.handle).size_full();
+    let driven = crate::smooth_scroll::SmoothScrollDriver::without_capture(
+        driver_handle,
+        driver_smooth,
+        None,
+        list,
+    );
 
     div()
         .id(wrapper_id)
@@ -908,12 +911,12 @@ pub(crate) fn nested_uniform_list_viewport(
         .w_full()
         .h(height)
         .flex_shrink_0()
-        .child(crate::smooth_scroll::SmoothScrollDriver::new(
-            driver_handle,
-            driver_smooth,
-            None,
-            list,
-        ))
+        .child(NestedScrollCapture {
+            handle: capture_handle,
+            gesture,
+            smooth,
+            child: driven.into_any_element(),
+        })
         .child(
             div().absolute().inset_0().child(
                 Scrollbar::vertical(&scrollbar_handle)
@@ -923,27 +926,92 @@ pub(crate) fn nested_uniform_list_viewport(
         )
 }
 
+struct NestedScrollCapture {
+    handle: gpui::ScrollHandle,
+    gesture: Rc<Cell<NestedScrollGesture>>,
+    smooth: crate::smooth_scroll::SmoothScrollState,
+    child: AnyElement,
+}
+
+impl Element for NestedScrollCapture {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.child.prepaint(window, cx);
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+        let hitbox = hitbox.clone();
+        let handle = self.handle.clone();
+        let gesture = self.gesture.clone();
+        let smooth = self.smooth.clone();
+        let view = window.current_view();
+        window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                return;
+            }
+            handle_nested_vertical_scroll(&handle, &gesture, &smooth, event, window, view, cx);
+        });
+    }
+}
+
 fn handle_nested_vertical_scroll(
     handle: &gpui::ScrollHandle,
     gesture: &Cell<NestedScrollGesture>,
     smooth: &crate::smooth_scroll::SmoothScrollState,
     event: &gpui::ScrollEvent,
     window: &mut Window,
-    cx: &mut gpui::App,
+    view: EntityId,
+    cx: &mut App,
 ) {
     let max_y = handle.max_offset().y;
     let offset = handle.offset();
     if max_y <= px(0.0) {
         smooth.cancel();
         gesture.set(NestedScrollGesture::default());
-        handle.set_offset(point(offset.x, px(0.0)));
         return;
     }
 
-    let delta = event.delta.pixel_delta(window.line_height());
-    let applied_dy = if delta.y == px(0.0) { delta.x } else { delta.y };
     let now = Instant::now();
-
     if let gpui::ScrollDelta::Lines(lines) = event.delta {
         gesture.set(NestedScrollGesture {
             locked_dir: 0,
@@ -952,15 +1020,21 @@ fn handle_nested_vertical_scroll(
         let lines_y = if lines.y == 0.0 { lines.x } else { lines.y };
         let reduce_motion = cx.reduce_motion();
         if let crate::smooth_scroll::WheelOutcome::Consumed { animate } =
-            smooth.apply_wheel_lines(handle, lines_y, applied_dy, reduce_motion)
+            smooth.apply_wheel_lines(handle, lines_y, reduce_motion)
         {
             cx.stop_propagation();
+            cx.notify(view);
             if animate {
                 window.refresh();
             }
         }
         return;
     }
+
+    let gpui::ScrollDelta::Pixels(delta) = event.delta else {
+        return;
+    };
+    let delta_y = if delta.y == px(0.0) { delta.x } else { delta.y };
 
     smooth.cancel();
     let mut state = gesture.get();
@@ -972,24 +1046,18 @@ fn handle_nested_vertical_scroll(
         state.locked_dir = 0;
     }
 
-    if applied_dy == px(0.0) {
+    if delta_y == px(0.0) {
         state.last_event_at = Some(now);
         gesture.set(state);
         return;
     }
 
-    let dir: i8 = if applied_dy > px(0.0) { 1 } else { -1 };
+    let dir: i8 = if delta_y > px(0.0) { 1 } else { -1 };
     if state.locked_dir != 0 && state.locked_dir != dir {
         state.locked_dir = 0;
     }
 
-    // GPUI's built-in scroll listener already added `applied_dy` to `offset.y` in Bubble phase
-    // before this listener runs. Reconstruct the pre-event offset to check whether this list had
-    // room to scroll in `dir`.
-    let prev_y = offset.y - applied_dy;
-    let clamped_y = offset.y.clamp(-max_y, px(0.0));
-    handle.set_offset(point(offset.x, clamped_y));
-
+    let prev_y = offset.y.clamp(-max_y, px(0.0));
     let had_room = if dir > 0 {
         prev_y < px(0.0)
     } else {
@@ -997,6 +1065,11 @@ fn handle_nested_vertical_scroll(
     };
 
     if had_room {
+        let next_y = (prev_y + delta_y).clamp(-max_y, px(0.0));
+        handle.set_offset(point(offset.x, next_y));
+        if next_y != offset.y {
+            cx.notify(view);
+        }
         state.locked_dir = dir;
         state.last_event_at = Some(now);
         gesture.set(state);
@@ -1633,6 +1706,101 @@ mod tests {
         cx.simulate_event(gpui::ScrollEvent {
             position: inside_list,
             delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(outer_scroll.offset().y > outer_scrolled_y);
+    }
+
+    #[gpui::test]
+    fn nested_uniform_list_coexists_with_outer_smooth_scroll_bounce_viewport(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct SmoothOuterHarness {
+            outer_scroll: gpui::ScrollHandle,
+            inner_scroll: super::NestedUniformListScroll,
+        }
+
+        impl Render for SmoothOuterHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                use gpui::StatefulInteractiveElement as _;
+
+                let list = gpui::uniform_list("nested-smooth-list", 40, |range, _, _| {
+                    range
+                        .map(|index| div().h(px(30.0)).w_full().child(format!("Row {index}")))
+                        .collect()
+                });
+                crate::smooth_scroll::smooth_scroll_viewport(
+                    "outer-smooth-viewport",
+                    &self.outer_scroll,
+                    div()
+                        .id("outer-smooth-scroll")
+                        .debug_selector(|| "outer-smooth-scroll".into())
+                        .size_full()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .child(div().h(px(260.0)).flex_shrink_0().child("Header"))
+                        .child(
+                            super::nested_uniform_list_viewport(
+                                "nested-smooth-viewport",
+                                "nested-smooth-scrollbar",
+                                px(180.0),
+                                list,
+                                &self.inner_scroll,
+                            )
+                            .debug_selector(|| "nested-smooth-viewport".into()),
+                        ),
+                )
+                .w(px(400.0))
+                .h(px(300.0))
+            }
+        }
+
+        cx.update(crate::init);
+        let outer_scroll = gpui::ScrollHandle::new();
+        let inner_scroll = super::NestedUniformListScroll::new();
+        let (_, cx) = cx.add_window_view(|_, _| SmoothOuterHarness {
+            outer_scroll: outer_scroll.clone(),
+            inner_scroll: inner_scroll.clone(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let outer_bounds = cx.debug_bounds("outer-smooth-scroll").unwrap();
+        let outer_top = outer_bounds.origin + gpui::point(px(20.0), px(20.0));
+        cx.simulate_mouse_move(outer_top, None, Modifiers::none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: outer_top,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-200.0))),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let outer_scrolled_y = outer_scroll.offset().y;
+        assert!(outer_scrolled_y < px(-100.0));
+
+        // Pixel scroll inside the nested list scrolls only the inner list, not outer ScrollBounce.
+        let inside_list = cx.debug_bounds("nested-smooth-viewport").unwrap().center();
+        cx.simulate_mouse_move(inside_list, None, Modifiers::none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: inside_list,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-150.0))),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(inner_scroll.base_handle().offset().y < px(-100.0));
+        assert_eq!(outer_scroll.offset().y, outer_scrolled_y);
+
+        // Once back at top of inner list, a fresh upward pixel gesture chains to outer ScrollBounce.
+        inner_scroll
+            .base_handle()
+            .set_offset(gpui::point(px(0.0), px(0.0)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: inside_list,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(60.0))),
+            touch_phase: gpui::TouchPhase::Started,
             ..Default::default()
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));

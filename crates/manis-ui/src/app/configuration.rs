@@ -1053,6 +1053,81 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn configuration_wheel_at_bottom_does_not_jitter_or_jump_to_general(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::ManisApp;
+        use gpui::{AppContext as _, Modifiers, ScrollDelta, ScrollEvent, point, px};
+        use manis_core::PrimaryWorkspace;
+
+        cx.update(crate::init);
+        let mut app = None;
+        let (_, window_cx) = cx.add_window_view(|window, cx| {
+            let entity = cx.new(|_| {
+                let mut app = ManisApp::with_fixture_controller("http://127.0.0.1:9090");
+                app.primary_workspace = PrimaryWorkspace::Configuration;
+                app
+            });
+            app = Some(entity.clone());
+            crate::root(entity, window, cx)
+        });
+        let app = app.expect("fixture app");
+        window_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Scroll to the bottom of the collapsed Settings document (General's bottom card is still
+        // near the top of the viewport, so any upward jitter off `-max_offset` would flip the
+        // directory highlight back to General).
+        let (position, max_y) = window_cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let max_y = app.configuration_scroll.max_offset().y;
+                assert!(max_y > px(0.0), "collapsed settings page should overflow");
+                app.configuration_scroll.set_offset(point(px(0.0), -max_y));
+                app.sync_configuration_directory(cx);
+                assert_eq!(app.configuration_section, ConfigurationSection::Updates);
+            });
+            window.draw(cx).clear(cx);
+            app.read_with(cx, |app, _| {
+                (
+                    app.configuration_scroll.bounds().center(),
+                    app.configuration_scroll.max_offset().y,
+                )
+            })
+        });
+        window_cx.simulate_mouse_move(position, None, Modifiers::none());
+
+        // Repeatedly scrolling further down with both discrete wheel lines and smooth pixel
+        // deltas must keep the scroll offset clamped at `-max_y` and keep Updates selected.
+        for _ in 0..5 {
+            window_cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0.0, -3.0)),
+                ..Default::default()
+            });
+            window_cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                app.read_with(cx, |app, _| {
+                    assert_eq!(app.configuration_scroll.offset().y, -max_y);
+                    assert_eq!(app.configuration_section, ConfigurationSection::Updates);
+                });
+            });
+        }
+        for _ in 0..5 {
+            window_cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-30.0))),
+                ..Default::default()
+            });
+            window_cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                app.read_with(cx, |app, _| {
+                    assert_eq!(app.configuration_scroll.offset().y, -max_y);
+                    assert_eq!(app.configuration_section, ConfigurationSection::Updates);
+                });
+            });
+        }
+    }
+
     #[test]
     fn app_update_checks_only_announce_new_versions_and_keep_known_releases() {
         use crate::app::{AppUpdateState, ManisApp};

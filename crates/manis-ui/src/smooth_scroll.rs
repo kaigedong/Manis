@@ -1,22 +1,27 @@
-//! 120Hz smooth mouse-wheel scrolling, scrollbars, and boundary bounce for Manis scroll viewports.
+//! 120Hz smooth mouse-wheel scrolling, `gpui-base` `ScrollBounce`, and scrollbars for Manis.
 //!
-//! Trackpad and Magic Mouse gestures arrive as `ScrollDelta::Pixels` with native OS 120Hz inertia
-//! and pass straight through to GPUI untouched. Discrete mouse wheels arrive as low-rate
-//! `ScrollDelta::Lines` ticks (~10–30 Hz); without interpolation GPUI teleports `scroll_offset`
-//! once per notch by a single text `line_height` (~17 px). [`SmoothScrollDriver`] intercepts those
-//! discrete ticks, amplifies them to a comfortable distance per notch, and advances the underlying
-//! [`ScrollHandle`] smoothly across every 120Hz display-link frame.
+//! Pixel-precise scrolling (trackpads, Magic Mouse, and macOS smooth-scrolling mice) is owned
+//! directly by [`gpui_base::ScrollBounce`] using its default `scroll_wheel(true)` `Overscroll`
+//! engine (`NSScrollView`-style rubber-band bounce, clean edge stops for phaseless smooth mice,
+//! and nested `ScrollOwner` arbitration).
+//!
+//! Discrete notched mouse wheels arrive as low-rate `ScrollDelta::Lines` ticks (~10–30 Hz);
+//! without interpolation GPUI jumps `scroll_offset` once per notch by a single text `line_height`.
+//! [`SmoothScrollDriver`] intercepts those `Lines` events in the **Capture** phase before any
+//! other listener mutates `scroll_offset` (avoiding any `line_height` mismatch or edge jitter),
+//! amplifies them to a comfortable distance per notch, and advances the underlying [`ScrollHandle`]
+//! smoothly across every 120Hz display-link frame.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
-    InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Refineable as _, RenderOnce,
-    ScrollDelta, ScrollEvent, ScrollHandle, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, UniformList, UniformListScrollHandle, Window, div, point, prelude::FluentBuilder as _,
-    px,
+    AnyElement, App, Bounds, DispatchPhase, Div, Element, ElementId, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
+    Pixels, Refineable as _, RenderOnce, ScrollDelta, ScrollEvent, ScrollHandle, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, UniformList, UniformListScrollHandle,
+    Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::ScrollBounce;
 use gpui_component::scroll::Scrollbar;
@@ -104,74 +109,42 @@ impl SmoothScrollState {
         inner.active.then_some(inner.target_y)
     }
 
-    /// Handles a Bubble-phase `ScrollEvent` right after GPUI's built-in scroll listener ran.
-    ///
-    /// - For `ScrollDelta::Pixels` (trackpad / Magic Mouse), cancels any active wheel animation
-    ///   and leaves GPUI's native offset intact.
-    /// - For `ScrollDelta::Lines` (discrete mouse wheel), undoes GPUI's instantaneous raw step
-    ///   and schedules a smooth 120Hz glide toward the amplified target.
-    pub(crate) fn handle_bubble_scroll(
-        &self,
-        handle: &ScrollHandle,
-        event: &ScrollEvent,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> WheelOutcome {
-        let ScrollDelta::Lines(lines) = event.delta else {
-            self.cancel();
-            return WheelOutcome::PassThrough;
-        };
-        let raw_dy = event.delta.pixel_delta(window.line_height()).y;
-        let outcome = self.apply_wheel_lines(handle, lines.y, raw_dy, cx.reduce_motion());
-        if let WheelOutcome::Consumed { animate } = outcome {
-            cx.stop_propagation();
-            if animate {
-                window.refresh();
-            }
-        }
-        outcome
-    }
-
     /// Core wheel-line update shared by both top-level and nested scroll containers.
     ///
-    /// Expects GPUI's built-in scroll listener to have already added `raw_applied_dy` to
-    /// `handle.offset().y` during the Bubble phase.
+    /// Runs in the **Capture** phase before any other scroll listener touches `handle.offset()`,
+    /// so `handle.offset().y` is always the exact pre-event position with no `line_height`
+    /// reconstruction drift.
     pub(crate) fn apply_wheel_lines(
         &self,
         handle: &ScrollHandle,
         lines_y: f32,
-        raw_applied_dy: Pixels,
         reduce_motion: bool,
     ) -> WheelOutcome {
         let max_y = f32::from(handle.max_offset().y);
         let offset = handle.offset();
         if max_y <= 0.0 {
             self.cancel();
-            handle.set_offset(point(offset.x, px(0.0)));
             return WheelOutcome::PassThrough;
         }
 
-        // Reconstruct the offset before GPUI's built-in Bubble handler applied `raw_applied_dy`.
-        let prev_y = (f32::from(offset.y) - f32::from(raw_applied_dy)).clamp(-max_y, 0.0);
+        let current_y = f32::from(offset.y).clamp(-max_y, 0.0);
         let wheel_dy = lines_y * WHEEL_PIXELS_PER_LINE;
         if wheel_dy.abs() <= f32::EPSILON {
-            handle.set_offset(point(offset.x, px(prev_y)));
             return WheelOutcome::PassThrough;
         }
 
         let has_room = if wheel_dy > 0.0 {
-            prev_y < -0.25
+            current_y < -0.25
         } else {
-            prev_y > -max_y + 0.25
+            current_y > -max_y + 0.25
         };
         if !has_room {
             self.cancel();
-            handle.set_offset(point(offset.x, px(prev_y)));
             return WheelOutcome::PassThrough;
         }
 
         if reduce_motion {
-            let next_y = (prev_y + wheel_dy).clamp(-max_y, 0.0);
+            let next_y = (current_y + wheel_dy).clamp(-max_y, 0.0);
             self.cancel();
             handle.set_offset(point(offset.x, px(next_y)));
             return WheelOutcome::Consumed { animate: false };
@@ -179,16 +152,16 @@ impl SmoothScrollState {
 
         let mut inner = self.inner.borrow_mut();
         let continuing_same_dir = inner.active
-            && (inner.target_y - prev_y).abs() > SETTLE_EPSILON_PX
-            && (inner.target_y - prev_y).signum() == wheel_dy.signum();
+            && (inner.target_y - current_y).abs() > SETTLE_EPSILON_PX
+            && (inner.target_y - current_y).signum() == wheel_dy.signum();
         let base_target = if continuing_same_dir {
             inner.target_y
         } else {
-            prev_y
+            current_y
         };
         let target_y = (base_target + wheel_dy).clamp(-max_y, 0.0);
 
-        if (target_y - prev_y).abs() <= SETTLE_EPSILON_PX {
+        if (target_y - current_y).abs() <= SETTLE_EPSILON_PX {
             inner.active = false;
             inner.sampled_at = None;
             inner.last_applied_y = target_y;
@@ -197,15 +170,14 @@ impl SmoothScrollState {
         }
 
         if inner.active {
-            // Keep current position intact (undoing GPUI's raw jump) and let the next VSync
-            // prepaint step smoothly toward the extended target.
+            // Keep current position intact and extend the target; the next VSync prepaint
+            // continues gliding smoothly without any step discontinuity.
             inner.target_y = target_y;
-            inner.last_applied_y = prev_y;
-            handle.set_offset(point(offset.x, px(prev_y)));
+            inner.last_applied_y = current_y;
         } else {
             // Advance one 120Hz frame immediately so the first notch responds with zero delay.
             let alpha = decay_alpha(INITIAL_STEP_DT_SECS);
-            let next_y = (prev_y + (target_y - prev_y) * alpha).clamp(-max_y, 0.0);
+            let next_y = (current_y + (target_y - current_y) * alpha).clamp(-max_y, 0.0);
             inner.active = true;
             inner.target_y = target_y;
             inner.last_applied_y = next_y;
@@ -277,11 +249,13 @@ fn decay_alpha(dt_secs: f32) -> f32 {
 pub(crate) type SmoothAnimateCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Low-level GPUI `Element` that steps [`SmoothScrollState`] during `prepaint` before painting
-/// its scrollable child so every 120Hz frame renders at the exact interpolated scroll offset.
+/// its scrollable child and (when enabled) intercepts discrete `ScrollDelta::Lines` events in
+/// Capture phase before `ScrollBounce` or GPUI's built-in scroll listener runs.
 pub(crate) struct SmoothScrollDriver {
     handle: ScrollHandle,
     state: SmoothScrollState,
     on_animate: Option<SmoothAnimateCallback>,
+    capture_lines: bool,
     child: AnyElement,
 }
 
@@ -296,6 +270,24 @@ impl SmoothScrollDriver {
             handle,
             state,
             on_animate,
+            capture_lines: true,
+            child: child.into_any_element(),
+        }
+    }
+
+    /// Creates a driver that only advances active 120Hz wheel animations during `prepaint`
+    /// without registering its own Capture listener (used when the caller owns Capture dispatch).
+    pub(crate) fn without_capture(
+        handle: ScrollHandle,
+        state: SmoothScrollState,
+        on_animate: Option<SmoothAnimateCallback>,
+        child: impl IntoElement,
+    ) -> Self {
+        Self {
+            handle,
+            state,
+            on_animate,
+            capture_lines: false,
             child: child.into_any_element(),
         }
     }
@@ -303,7 +295,7 @@ impl SmoothScrollDriver {
 
 impl Element for SmoothScrollDriver {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Option<Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -327,7 +319,7 @@ impl Element for SmoothScrollDriver {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
@@ -339,7 +331,11 @@ impl Element for SmoothScrollDriver {
         {
             on_animate(window, cx);
         }
+        let hitbox = self
+            .capture_lines
+            .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal));
         self.child.prepaint(window, cx);
+        hitbox
     }
 
     fn paint(
@@ -348,11 +344,37 @@ impl Element for SmoothScrollDriver {
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
+        prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         self.child.paint(window, cx);
+        if let Some(hitbox) = prepaint.clone() {
+            let handle = self.handle.clone();
+            let state = self.state.clone();
+            let on_animate = self.on_animate.clone();
+            let view = window.current_view();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                let ScrollDelta::Lines(lines) = event.delta else {
+                    state.cancel();
+                    return;
+                };
+                let outcome = state.apply_wheel_lines(&handle, lines.y, cx.reduce_motion());
+                if let WheelOutcome::Consumed { animate } = outcome {
+                    cx.stop_propagation();
+                    cx.notify(view);
+                    if let Some(callback) = on_animate.as_ref() {
+                        callback(window, cx);
+                    }
+                    if animate {
+                        window.refresh();
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -428,27 +450,14 @@ impl RenderOnce for SmoothScrollViewport {
                 .clone()
         });
         let handle = self.handle;
-        let wheel_handle = handle.clone();
-        let wheel_state = state.clone();
-        let scroll_area =
-            self.scroll_area
-                .track_scroll(&handle)
-                .on_scroll(move |event, window, cx| {
-                    wheel_state.handle_bubble_scroll(&wheel_handle, event, window, cx);
-                });
-
+        let scroll_area = self.scroll_area.track_scroll(&handle);
         let bounce_on_scroll = self.on_animate.clone();
-        let content: AnyElement = if self.bounce {
-            ScrollBounce::new((self.id.clone(), "bounce"), &handle, scroll_area)
-                .scroll_wheel(false)
-                .when_some(bounce_on_scroll, |bounce, callback| {
-                    bounce.on_scroll(move |window, cx| callback(window, cx))
-                })
-                .into_any_element()
-        } else {
-            scroll_area.into_any_element()
-        };
-        let driven = SmoothScrollDriver::new(handle.clone(), state, self.on_animate, content);
+        let driven = SmoothScrollDriver::new(handle.clone(), state, self.on_animate, scroll_area);
+        let content = ScrollBounce::new((self.id.clone(), "bounce"), &handle, driven)
+            .enabled(self.bounce)
+            .when_some(bounce_on_scroll, |bounce, callback| {
+                bounce.on_scroll(move |window, cx| callback(window, cx))
+            });
 
         let mut wrapper = div()
             .id(self.id.clone())
@@ -456,7 +465,7 @@ impl RenderOnce for SmoothScrollViewport {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(driven)
+            .child(content)
             .when(self.scrollbar, |el| {
                 el.child(
                     div().absolute().inset_0().child(
@@ -538,24 +547,10 @@ impl RenderOnce for SmoothUniformListViewport {
                 .read(cx)
                 .clone()
         });
-        let wheel_handle = base_handle.clone();
-        let wheel_state = state.clone();
-        let list =
-            self.list
-                .track_scroll(&self.handle)
-                .size_full()
-                .on_scroll(move |event, window, cx| {
-                    wheel_state.handle_bubble_scroll(&wheel_handle, event, window, cx);
-                });
-
-        let content: AnyElement = if self.bounce {
-            ScrollBounce::new((self.id.clone(), "bounce"), &self.handle, list)
-                .scroll_wheel(false)
-                .into_any_element()
-        } else {
-            list.into_any_element()
-        };
-        let driven = SmoothScrollDriver::new(base_handle.clone(), state, None, content);
+        let list = self.list.track_scroll(&self.handle).size_full();
+        let driven = SmoothScrollDriver::new(base_handle.clone(), state, None, list);
+        let content = ScrollBounce::new((self.id.clone(), "bounce"), &self.handle, driven)
+            .enabled(self.bounce);
 
         let mut wrapper = div()
             .id(self.id.clone())
@@ -563,7 +558,7 @@ impl RenderOnce for SmoothUniformListViewport {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(driven)
+            .child(content)
             .when(self.scrollbar, |el| {
                 el.child(
                     div().absolute().inset_0().child(
@@ -622,24 +617,10 @@ impl RenderOnce for SmoothVerticalScroll {
             })
             .read(cx)
             .clone();
-        let wheel_handle = handle.clone();
-        let wheel_state = state.clone();
-        let scroll_area = self
-            .scroll_area
-            .overflow_y_scroll()
-            .track_scroll(&handle)
-            .on_scroll(move |event, window, cx| {
-                wheel_state.handle_bubble_scroll(&wheel_handle, event, window, cx);
-            });
-
-        let content: AnyElement = if self.bounce {
-            ScrollBounce::new((self.id.clone(), "bounce"), &handle, scroll_area)
-                .scroll_wheel(false)
-                .into_any_element()
-        } else {
-            scroll_area.into_any_element()
-        };
-        let driven = SmoothScrollDriver::new(handle.clone(), state, None, content);
+        let scroll_area = self.scroll_area.overflow_y_scroll().track_scroll(&handle);
+        let driven = SmoothScrollDriver::new(handle.clone(), state, None, scroll_area);
+        let content =
+            ScrollBounce::new((self.id.clone(), "bounce"), &handle, driven).enabled(self.bounce);
 
         let mut wrapper = div()
             .id(self.id.clone())
@@ -647,7 +628,7 @@ impl RenderOnce for SmoothVerticalScroll {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(driven)
+            .child(content)
             .when(self.scrollbar, |el| {
                 el.child(
                     div().absolute().inset_0().child(
@@ -851,5 +832,90 @@ mod tests {
         )
         .scrollbar(false);
         assert!(!list.scrollbar);
+    }
+
+    #[gpui::test]
+    fn boundary_wheel_scrolling_never_jumps_back_under_non_default_text_size(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct StyledHarness {
+            handle: ScrollHandle,
+            state: SmoothScrollState,
+        }
+
+        impl Render for StyledHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let mut viewport = smooth_scroll_viewport(
+                    "styled-harness-viewport",
+                    &self.handle,
+                    div()
+                        .id("styled-harness-scroll")
+                        .debug_selector(|| "styled-harness-scroll".to_owned())
+                        .size_full()
+                        .overflow_y_scroll()
+                        .child(div().w_full().h(px(2_400.0))),
+                );
+                viewport.state = Some(self.state.clone());
+                div()
+                    .size_full()
+                    .text_size(px(13.0))
+                    .flex()
+                    .flex_col()
+                    .child(viewport.flex_1().min_h_0().w_full())
+            }
+        }
+
+        cx.update(crate::init);
+        let handle = ScrollHandle::new();
+        let state = SmoothScrollState::new();
+        let (_, cx) = cx.add_window_view(|_, _| StyledHarness {
+            handle: handle.clone(),
+            state: state.clone(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let center = cx
+            .debug_bounds("styled-harness-scroll")
+            .expect("scroll area renders")
+            .center();
+        cx.simulate_mouse_move(center, None, Modifiers::none());
+
+        // Scrolling UP at the very top must never pull the viewport downward or start an animation.
+        for _ in 0..4 {
+            cx.simulate_event(ScrollEvent {
+                position: center,
+                delta: ScrollDelta::Lines(point(0.0, 3.0)),
+                ..Default::default()
+            });
+            assert!(!state.is_active());
+            assert_eq!(handle.offset().y, px(0.0));
+        }
+
+        // Scroll to the bottom edge and keep scrolling DOWN: offset must stay pinned at `-max_y`.
+        let max_y = handle.max_offset().y;
+        assert!(max_y > px(0.0));
+        handle.set_offset(point(px(0.0), -max_y));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        for _ in 0..4 {
+            cx.simulate_event(ScrollEvent {
+                position: center,
+                delta: ScrollDelta::Lines(point(0.0, -3.0)),
+                ..Default::default()
+            });
+            assert!(
+                !state.is_active(),
+                "downward wheel at bottom must not restart smooth glide"
+            );
+            assert_eq!(
+                handle.offset().y,
+                -max_y,
+                "downward wheel at bottom must not jump upward off -max_y"
+            );
+        }
     }
 }
