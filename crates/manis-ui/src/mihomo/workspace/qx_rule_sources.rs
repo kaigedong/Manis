@@ -5,12 +5,11 @@ use std::path::{Path, PathBuf};
 use crate::config_jsonc::RuleSourceRecord;
 
 use super::{
-    LEGACY_GENERATED_PROXY_GROUP_NAME, LoadError, MANIS_GLOBAL_GROUP_NAME,
-    MAX_QX_RULE_SOURCE_CONTENT_BYTES, Name, PolicyRef, Profile, QX_RULE_SOURCE_PREFIX, QxRuleList,
-    RemoteSourceRefreshInterval, Rule, SaveQxRuleSourceOutcome, SecretUrl, StoredQxRuleSource,
-    SubscriptionStoreError, current_unix_secs, next_stored_source_id,
-    normalize_qx_rule_source_name, require_clean_absolute_store, valid_stored_id,
-    validate_subscription_source_name,
+    LEGACY_GENERATED_PROXY_GROUP_NAME, LoadError, MAX_QX_RULE_SOURCE_CONTENT_BYTES, Name,
+    PolicyRef, Profile, QX_RULE_SOURCE_PREFIX, QxRuleList, RemoteSourceRefreshInterval,
+    SaveQxRuleSourceOutcome, SecretUrl, StoredQxRuleSource, SubscriptionStoreError,
+    current_unix_secs, next_stored_source_id, normalize_qx_rule_source_name,
+    require_clean_absolute_store, valid_stored_id, validate_subscription_source_name,
 };
 
 const QX_RULE_CACHE_DIR_NAME: &str = "qx-rule-cache";
@@ -296,20 +295,7 @@ pub(crate) fn apply_qx_rule_sources(
     profile: &mut Profile,
     sources: &[StoredQxRuleSource],
 ) -> Result<(), LoadError> {
-    let has_user_named_proxy = profile
-        .groups
-        .iter()
-        .any(|group| group.name.as_str() == LEGACY_GENERATED_PROXY_GROUP_NAME);
-    let legacy_proxy_target = (!has_user_named_proxy)
-        .then(|| {
-            profile
-                .groups
-                .iter()
-                .find(|group| group.name.as_str() != MANIS_GLOBAL_GROUP_NAME)
-                .or_else(|| profile.groups.first())
-                .map(|group| PolicyRef::Group(group.name.clone()))
-        })
-        .flatten();
+    let legacy_proxy_target = manis_profile::legacy_proxy_target(profile);
     let mut imported_rules = Vec::new();
     for source in sources {
         if !source.enabled {
@@ -331,12 +317,7 @@ pub(crate) fn apply_qx_rule_sources(
     if imported_rules.is_empty() {
         return Ok(());
     }
-    let insert_at = profile
-        .rules
-        .iter()
-        .position(|rule| matches!(rule, Rule::Match { .. }))
-        .unwrap_or(profile.rules.len());
-    profile.rules.splice(insert_at..insert_at, imported_rules);
+    manis_profile::insert_rules_before_match(profile, imported_rules);
     profile
         .validate()
         .map_err(|error| LoadError::Runtime(error.to_string()))

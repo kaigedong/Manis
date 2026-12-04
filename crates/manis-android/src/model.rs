@@ -6,12 +6,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::net::IpAddr;
-
 use manis_profile::{
-    MANIS_GLOBAL_GROUP_NAME, Name, PolicyRef, Profile, ProfileMode, ProxyDnsServer, QxRuleList,
-    Rule, SecretAuthKey, SecretUrl, TailscaleProxy, UserPolicyGroup, UserPolicyGroupKind,
-    VlessProxy, render_mihomo_yaml_for_android,
+    MANIS_GLOBAL_GROUP_NAME, Name, PolicyRef, Profile, ProxyDnsServer, QxRuleList, Rule,
+    SecretAuthKey, SecretUrl, StructuredRuleError, TailscaleProxy, UserPolicyGroup, VlessProxy,
+    normalize_remote_rule_content, parse_profile_mode, parse_structured_rule_entry,
+    render_mihomo_yaml_for_android, resolve_policy_group_kind, resolve_policy_ref,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -205,7 +204,7 @@ pub fn compile(config_json: &str, file_descriptor: i32) -> Result<String, String
         build_sources_profile(&config, subscriptions, nodes, mixed_port, &mut warnings)?
     };
 
-    profile.mode = parse_mode(&config.mode);
+    profile.mode = parse_profile_mode(&config.mode);
     apply_system_dns(&mut profile, &config.system_dns, &mut warnings);
 
     let group_names = profile
@@ -481,7 +480,7 @@ fn compile_groups(
         groups.push(UserPolicyGroup {
             name,
             icon,
-            kind: resolve_group_kind(group),
+            kind: resolve_policy_group_kind(&group.strategy, group.tolerance, group.interval_secs),
             provider_indexes: providers,
             direct_proxies: proxies,
             direct_policies,
@@ -492,22 +491,6 @@ fn compile_groups(
         });
     }
     Ok(groups)
-}
-
-fn resolve_group_kind(group: &MobileGroup) -> UserPolicyGroupKind {
-    let strategy = group.strategy.trim();
-    if strategy.eq_ignore_ascii_case("urltest")
-        || strategy.eq_ignore_ascii_case("url-test")
-        || strategy.eq_ignore_ascii_case("lowest-latency")
-        || strategy.eq_ignore_ascii_case("url-latency-benchmark")
-    {
-        UserPolicyGroupKind::UrlTest {
-            tolerance: group.tolerance.unwrap_or(50),
-            interval_secs: group.interval_secs.unwrap_or(300),
-        }
-    } else {
-        UserPolicyGroupKind::Select
-    }
 }
 
 fn compile_direct_policies(
@@ -598,7 +581,7 @@ fn apply_default_rule_target(
     else {
         return;
     };
-    match resolve_policy(target, group_names, MANIS_GLOBAL_GROUP_NAME) {
+    match resolve_policy_ref(target, group_names, MANIS_GLOBAL_GROUP_NAME) {
         Some(policy) => profile.rules.push(Rule::Match { policy }),
         None => warnings.push(format!("默认兜底策略 {target} 不存在，已改走全局组")),
     }
@@ -810,7 +793,7 @@ fn resolve_or_global(
     global: &str,
     warnings: &mut Vec<String>,
 ) -> Result<PolicyRef, String> {
-    if let Some(policy) = resolve_policy(raw_policy, group_names, global) {
+    if let Some(policy) = resolve_policy_ref(raw_policy, group_names, global) {
         return Ok(policy);
     }
     warnings.push(format!("{label}：策略 {raw_policy} 不存在，已改走全局组"));
@@ -839,77 +822,6 @@ fn compile_remote_block(
     parsed
         .to_profile_rules(|_| Some(policy.clone()))
         .unwrap_or_default()
-}
-
-/// Accepts both Quantumult X (`HOST-SUFFIX,example.com,Policy`) and Clash rule-provider payload
-/// (`- DOMAIN-SUFFIX,example.com` or `- '+.example.com'`) lines by normalizing them into 3-field
-/// QX lines whose policy column is overridden by the remote source's target.
-fn normalize_remote_rule_content(content: &str) -> String {
-    let mut out = String::with_capacity(content.len());
-    for raw_line in content.lines() {
-        let mut line = raw_line.trim();
-        if line.is_empty()
-            || line.starts_with('#')
-            || line.starts_with("//")
-            || line.starts_with(';')
-            || line.eq_ignore_ascii_case("payload:")
-        {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('-') {
-            line = rest.trim();
-        }
-        if let Some(unquoted) = line
-            .strip_prefix('\'')
-            .and_then(|rest| rest.strip_suffix('\''))
-            .or_else(|| {
-                line.strip_prefix('"')
-                    .and_then(|rest| rest.strip_suffix('"'))
-            })
-        {
-            line = unquoted.trim();
-        }
-        if line.is_empty() {
-            continue;
-        }
-        let fields = line.split(',').map(str::trim).collect::<Vec<_>>();
-        match fields.as_slice() {
-            [] => {}
-            [single] => {
-                // Clash domain behavior shorthand: `+.example.com` or `example.com`
-                if let Some(suffix) = single.strip_prefix("+.") {
-                    if !suffix.is_empty() {
-                        out.push_str("DOMAIN-SUFFIX,");
-                        out.push_str(suffix);
-                        out.push_str(",TARGET\n");
-                    }
-                } else if single.contains('/') {
-                    let kind = if single.contains(':') {
-                        "IP6-CIDR"
-                    } else {
-                        "IP-CIDR"
-                    };
-                    out.push_str(kind);
-                    out.push(',');
-                    out.push_str(single);
-                    out.push_str(",TARGET\n");
-                } else {
-                    out.push_str("DOMAIN,");
-                    out.push_str(single);
-                    out.push_str(",TARGET\n");
-                }
-            }
-            [kind, value, ..] => {
-                if !kind.eq_ignore_ascii_case("FINAL") && !kind.eq_ignore_ascii_case("MATCH") {
-                    out.push_str(kind);
-                    out.push(',');
-                    out.push_str(value);
-                    out.push_str(",TARGET\n");
-                }
-            }
-        }
-    }
-    out
 }
 
 fn rule_owner(entry: &MobileRule, planned: &[PlannedGroup], disabled: &[String]) -> RuleOwner {
@@ -993,147 +905,37 @@ fn rule_from_entry(
     policy: PolicyRef,
     warnings: &mut Vec<String>,
 ) -> Option<Rule> {
-    let kind = entry.kind.trim().to_ascii_uppercase();
-    let value = entry.value.trim();
-    if value.is_empty()
-        || value.len() > 1_024
-        || value.contains(',')
-        || value.chars().any(char::is_control)
-    {
-        warnings.push(format!("规则 {number}：匹配内容无效，已忽略"));
-        return None;
-    }
-    Some(match kind.as_str() {
-        "DOMAIN" | "HOST" => Rule::Domain {
-            value: value.to_owned(),
-            policy,
-        },
-        "DOMAIN-SUFFIX" | "HOST-SUFFIX" => Rule::DomainSuffix {
-            value: value.to_owned(),
-            policy,
-        },
-        "DOMAIN-KEYWORD" | "HOST-KEYWORD" => Rule::DomainKeyword {
-            value: value.to_owned(),
-            policy,
-        },
-        "DOMAIN-WILDCARD" | "HOST-WILDCARD" => Rule::DomainWildcard {
-            value: value.to_owned(),
-            policy,
-        },
-        "IP-CIDR" | "IP6-CIDR" => {
-            if !is_ip_cidr(value) {
-                warnings.push(format!("规则 {number}：CIDR 格式无效，已忽略"));
-                return None;
-            }
-            Rule::IpCidr {
-                value: value.to_owned(),
-                policy,
-                no_resolve: true,
-            }
+    match parse_structured_rule_entry(&entry.kind, &entry.value, policy) {
+        Ok(rule) => Some(rule),
+        Err(StructuredRuleError::InvalidValue) => {
+            warnings.push(format!("规则 {number}：匹配内容无效，已忽略"));
+            None
         }
-        "GEOIP" => {
-            if !is_country_code(value) {
-                warnings.push(format!("规则 {number}：国家代码无效，已忽略"));
-                return None;
-            }
-            Rule::GeoIp {
-                country: value.to_ascii_uppercase(),
-                policy,
-                no_resolve: false,
-            }
+        Err(StructuredRuleError::InvalidCidr) => {
+            warnings.push(format!("规则 {number}：CIDR 格式无效，已忽略"));
+            None
         }
-        "IP-ASN" => {
-            let Some(asn) = parse_asn(value) else {
-                warnings.push(format!("规则 {number}：ASN 无效，已忽略"));
-                return None;
-            };
-            Rule::IpAsn {
-                asn,
-                policy,
-                no_resolve: true,
-            }
+        Err(StructuredRuleError::InvalidCountryCode) => {
+            warnings.push(format!("规则 {number}：国家代码无效，已忽略"));
+            None
         }
-        "DST-PORT" => {
-            let Some(port) = value.parse::<u16>().ok().filter(|&port| port != 0) else {
-                warnings.push(format!("规则 {number}：端口无效，已忽略"));
-                return None;
-            };
-            Rule::DstPort { port, policy }
+        Err(StructuredRuleError::InvalidAsn) => {
+            warnings.push(format!("规则 {number}：ASN 无效，已忽略"));
+            None
         }
-        "PROCESS-NAME" => Rule::ProcessName {
-            value: value.to_owned(),
-            policy,
-        },
-        "PROCESS-PATH" => {
-            if !is_process_path(value) {
-                warnings.push(format!("规则 {number}：进程路径缺少路径分隔符，已忽略"));
-                return None;
-            }
-            Rule::ProcessPath {
-                value: value.to_owned(),
-                policy,
-            }
+        Err(StructuredRuleError::InvalidPort) => {
+            warnings.push(format!("规则 {number}：端口无效，已忽略"));
+            None
         }
-        _ => {
-            warnings.push(format!("规则 {number}：不支持的类型 {}", entry.kind));
-            return None;
+        Err(StructuredRuleError::InvalidProcessPath) => {
+            warnings.push(format!("规则 {number}：进程路径缺少路径分隔符，已忽略"));
+            None
         }
-    })
-}
-
-fn is_ip_cidr(value: &str) -> bool {
-    let Some((address, prefix)) = value.split_once('/') else {
-        return false;
-    };
-    if prefix.is_empty() || !prefix.as_bytes().iter().all(u8::is_ascii_digit) {
-        return false;
+        Err(StructuredRuleError::UnsupportedKind(kind)) => {
+            warnings.push(format!("规则 {number}：不支持的类型 {kind}"));
+            None
+        }
     }
-    let Ok(address) = address.parse::<IpAddr>() else {
-        return false;
-    };
-    let Ok(prefix) = prefix.parse::<u8>() else {
-        return false;
-    };
-    match address {
-        IpAddr::V4(_) => prefix <= 32,
-        IpAddr::V6(_) => prefix <= 128,
-    }
-}
-
-fn is_country_code(value: &str) -> bool {
-    value.len() == 2 && value.as_bytes().iter().all(u8::is_ascii_alphabetic)
-}
-
-fn is_process_path(value: &str) -> bool {
-    value.contains('/') || value.contains('\\')
-}
-
-fn parse_asn(value: &str) -> Option<u32> {
-    value
-        .strip_prefix("AS")
-        .or_else(|| value.strip_prefix("as"))
-        .unwrap_or(value)
-        .parse::<u32>()
-        .ok()
-        .filter(|&asn| asn != 0)
-}
-
-fn resolve_policy(raw: &str, group_names: &[String], global: &str) -> Option<PolicyRef> {
-    let raw = raw.trim();
-    if raw.eq_ignore_ascii_case("DIRECT") {
-        return Some(PolicyRef::Direct);
-    }
-    if raw.eq_ignore_ascii_case("REJECT") {
-        return Some(PolicyRef::Reject);
-    }
-    if raw.eq_ignore_ascii_case("PROXY") || raw.eq_ignore_ascii_case("GLOBAL") {
-        return Name::parse(global).ok().map(PolicyRef::Group);
-    }
-    group_names
-        .iter()
-        .find(|name| name.eq_ignore_ascii_case(raw))
-        .and_then(|name| Name::parse(name).ok())
-        .map(PolicyRef::Group)
 }
 
 /// Legacy path for workspaces written before the structured editor.
@@ -1155,7 +957,7 @@ fn compile_qx_rules(
     parsed
         .to_profile_rules(|policy| {
             let raw = policy.as_str();
-            if let Some(policy) = resolve_policy(raw, group_names, MANIS_GLOBAL_GROUP_NAME) {
+            if let Some(policy) = resolve_policy_ref(raw, group_names, MANIS_GLOBAL_GROUP_NAME) {
                 return Some(policy);
             }
             warnings.push(format!("规则策略 {raw} 不存在，已改走全局组"));
@@ -1164,14 +966,6 @@ fn compile_qx_rules(
                 .map(PolicyRef::Group)
         })
         .map_err(|error| format!("规则解析失败：{error}"))
-}
-
-fn parse_mode(value: &str) -> ProfileMode {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "global" => ProfileMode::Global,
-        "direct" => ProfileMode::Direct,
-        _ => ProfileMode::Rule,
-    }
 }
 
 #[cfg(test)]

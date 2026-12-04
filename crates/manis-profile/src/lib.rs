@@ -3,6 +3,7 @@
 mod dns;
 mod error;
 mod loopback_filter;
+mod manual_rule;
 mod parsing;
 mod policy;
 mod profile;
@@ -22,6 +23,14 @@ pub use dns::{LINUX_TUN_DEVICE, LINUX_TUN_DNS_SERVER};
 pub use error::{ProfileError, WriteError};
 pub use loopback_filter::{
     loopback_proxy_exclude_filter_from_provider_files, loopback_proxy_exclude_filter_from_yamls,
+};
+pub use manual_rule::{
+    LEGACY_GENERATED_PROXY_GROUP_NAME, MAX_CONDITIONS, ManualRule, ManualRuleCompileError,
+    ManualRuleCondition, ManualRuleEditError, ManualRuleError, ManualRuleKind, StructuredRuleError,
+    append_local_routing_group_rules, append_manual_non_final_rules, append_manual_rules,
+    apply_manual_final_rule, insert_rules_before_match, legacy_proxy_target,
+    normalize_remote_rule_content, parse_profile_mode, parse_structured_rule_entry,
+    replace_manual_rule, resolve_policy_group_kind, resolve_policy_ref,
 };
 pub use parsing::{
     QxRule, QxRuleDiagnostic, QxRuleDiagnosticKind, QxRuleImportError, QxRuleKind, QxRuleList,

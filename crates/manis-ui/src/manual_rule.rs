@@ -1,29 +1,40 @@
 //! User-authored routing rules with QX-compatible match types.
+//!
+//! Pure rule model, validation, and profile compilation live in [`manis_profile`] so desktop
+//! and Android share one canonical implementation. This module adds JSONC workspace persistence.
 
 use std::fmt;
 
-use manis_core::KernelKind;
-
-mod compiler;
 mod store;
 
-mod model;
-
-pub(super) use model::LEGACY_GENERATED_PROXY_GROUP_NAME;
-pub(crate) use model::{
-    MAX_CONDITIONS, ManualRule, ManualRuleCompileError, ManualRuleCondition, ManualRuleEditError,
-    ManualRuleError, ManualRuleKind, ManualRuleStoreError, replace_manual_rule,
+pub(crate) use manis_profile::{
+    MAX_CONDITIONS, ManualRule, ManualRuleCondition, ManualRuleEditError, ManualRuleError,
+    ManualRuleKind, append_local_routing_group_rules, append_manual_non_final_rules,
+    apply_manual_final_rule, replace_manual_rule,
 };
-
 #[cfg(test)]
-pub(crate) use compiler::append_manual_rules;
-pub(crate) use compiler::{
-    append_local_routing_group_rules, append_manual_non_final_rules, apply_manual_final_rule,
-};
+pub(crate) use manis_profile::{ManualRuleCompileError, append_manual_rules};
 pub(crate) use store::{
     decode_manual_rule_record, encode_manual_rule_record, load_manual_rules_in,
     save_manual_rules_in,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ManualRuleStoreError {
+    Unavailable,
+    Corrupt,
+}
+
+impl fmt::Display for ManualRuleStoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable => formatter.write_str("manual routing rule store is unavailable"),
+            Self::Corrupt => formatter.write_str("manual routing rule file is corrupt"),
+        }
+    }
+}
+
+impl std::error::Error for ManualRuleStoreError {}
 
 #[cfg(test)]
 mod tests {
@@ -551,12 +562,4 @@ mod tests {
         fs::remove_dir_all(root)?;
         Ok(())
     }
-
-    impl std::fmt::Display for ManualRuleError {
-        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(formatter, "{self:?}")
-        }
-    }
-
-    impl std::error::Error for ManualRuleError {}
 }
