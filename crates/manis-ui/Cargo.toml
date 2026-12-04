@@ -67,7 +67,7 @@ rustix = { version = "1.1.6", features = ["process"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "=0.3.7", default-features = false, features = ["async-io", "blocking"] }
+ksni = { version = "=0.3.8", default-features = false, features = ["async-io", "blocking"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 # Keep GTK and libxdo out of the lockfile, including their optional Linux dependencies.
