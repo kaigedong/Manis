@@ -1,4 +1,4 @@
-use super::{IpAddr, KernelKind, fmt};
+use super::{KernelKind, fmt};
 use manis_profile::Name;
 
 const MAX_PARAMETER_BYTES: usize = 1_024;
@@ -447,17 +447,21 @@ fn normalize_cidr(value: &str, ipv6: bool) -> Result<String, ManualRuleError> {
     } else {
         ManualRuleError::InvalidIpv4Cidr
     };
-    let Some((address, prefix)) = value.split_once('/') else {
-        return Err(error);
-    };
-    if value.matches('/').count() != 1 {
+    if value
+        .split_once('/')
+        .is_none_or(|(_, prefix)| prefix.starts_with('+'))
+    {
         return Err(error);
     }
-    let address = address.parse::<IpAddr>().map_err(|_error| error)?;
-    let prefix = prefix.parse::<u8>().map_err(|_error| error)?;
-    match (address, ipv6) {
-        (IpAddr::V4(address), false) if prefix <= 32 => Ok(format!("{address}/{prefix}")),
-        (IpAddr::V6(address), true) if prefix <= 128 => Ok(format!("{address}/{prefix}")),
-        _ => Err(error),
+    if ipv6 {
+        value
+            .parse::<ipnet::Ipv6Net>()
+            .map(|net| net.to_string())
+            .map_err(|_| error)
+    } else {
+        value
+            .parse::<ipnet::Ipv4Net>()
+            .map(|net| net.to_string())
+            .map_err(|_| error)
     }
 }

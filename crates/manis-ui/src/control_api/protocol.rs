@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
@@ -20,97 +21,142 @@ pub(crate) enum ControlRequest {
     ValidateConfig(ValidateConfigParams),
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EmptyToolParams {}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct LogsFilter {
+    /// Log origin filter: `"all"`, `"kernel"`, or `"app"` (default `"all"`).
     #[serde(default)]
     pub(crate) source: Option<String>,
+    /// Severity filter: `"error"`, `"warn"`, `"info"`, or `"debug"`.
     #[serde(default)]
     pub(crate) level: Option<String>,
+    /// Case-insensitive substring match against target host or message.
     #[serde(default)]
     pub(crate) host: Option<String>,
+    /// Case-insensitive substring match against process name or message.
     #[serde(default)]
     pub(crate) process: Option<String>,
+    /// Case-insensitive substring match against policy group or exit node.
     #[serde(default)]
     pub(crate) exit: Option<String>,
+    /// General case-insensitive substring match.
     #[serde(default)]
     pub(crate) query: Option<String>,
+    /// Maximum log entries to return (1..=500, default 50).
     #[serde(default)]
     pub(crate) limit: Option<usize>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DnsQueryParams {
+    /// Domain name to resolve (e.g. `clientservices.googleapis.com`).
     pub(crate) host: String,
+    /// DNS record type (`A`, `AAAA`, `TXT`, `CNAME`, `HTTPS`; default `A`).
     #[serde(default)]
     pub(crate) record_type: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AuditRoutesParams {
+    /// Optional case-insensitive process name substring filter (e.g. `Chrome`).
     #[serde(default)]
     pub(crate) process: Option<String>,
+    /// Optional case-insensitive host or domain family filter (e.g. `google`).
     #[serde(default)]
     pub(crate) domain: Option<String>,
+    /// Maximum host route rows to return (1..=300, default 60).
     #[serde(default)]
     pub(crate) limit: Option<usize>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TrafficParams {
+    /// Time window to aggregate: `today`, `24h`, `7d`, `30d`, `cycle`, or `all` (default `24h`).
     #[serde(default)]
     pub(crate) range: Option<String>,
+    /// Primary ranking dimension: `node`, `app`, `rule`, or `domain` (default `node`).
     #[serde(default)]
     pub(crate) group_by: Option<String>,
+    /// Optional exit node name to return its app cross-breakdown.
     #[serde(default)]
     pub(crate) node: Option<String>,
+    /// Optional application name to return its exit-node cross-breakdown.
     #[serde(default)]
     pub(crate) app: Option<String>,
+    /// Optional monthly billing reset day override (`1..=31`) when `range="cycle"`.
     #[serde(default)]
     pub(crate) reset_day: Option<u8>,
+    /// Maximum ranking rows to return (1..=200, default 20).
     #[serde(default)]
     pub(crate) limit: Option<usize>,
+    /// Whether to include hourly/daily time-series buckets (default `true`).
     #[serde(default)]
     pub(crate) include_series: Option<bool>,
+    /// Whether to include `DIRECT` traffic in rankings and cross-breakdowns (default `true`).
     #[serde(default)]
     pub(crate) include_direct: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ConnectionsFilter {
+    /// Case-insensitive substring match against host or destination IP.
     #[serde(default)]
     pub(crate) host: Option<String>,
+    /// Case-insensitive substring match against process name or path.
     #[serde(default)]
     pub(crate) process: Option<String>,
+    /// Case-insensitive substring match against policy/exit chain.
     #[serde(default)]
     pub(crate) policy: Option<String>,
+    /// Maximum connections to return (1..=500, default 50).
     #[serde(default)]
     pub(crate) limit: Option<usize>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ExplainParams {
+    /// Hostname (e.g. `api.openai.com`) or IP address (e.g. `8.133.123.137`).
     pub(crate) target: String,
+    /// Optional process name (e.g. `agy`).
     #[serde(default)]
     pub(crate) process: Option<String>,
+    /// Optional full executable path.
     #[serde(default)]
     pub(crate) process_path: Option<String>,
+    /// Optional destination port (`1..=65535`).
     #[serde(default)]
     pub(crate) port: Option<u16>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SelectPolicyParams {
+    /// Exact policy group name (e.g. `Proxy` or `🤖 AI Platforms`).
     pub(crate) group: String,
+    /// Exact candidate node or sub-group name.
     pub(crate) node: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SetRoutingModeParams {
+    /// Target routing mode: `rule`, `global`, or `direct`.
     pub(crate) mode: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ValidateConfigParams {
+    /// Full Manis JSONC configuration text to validate.
     pub(crate) content: String,
 }
 

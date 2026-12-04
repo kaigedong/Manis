@@ -239,270 +239,103 @@ fn parse_tool_request(name: &str, args: &Value) -> Result<ControlRequest, String
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Single declarative MCP tool catalog keeps schemas, hints, and names aligned"
-)]
-fn tool_definitions() -> Value {
-    json!([
-        {
-            "name": "manis_status",
-            "description": "Inspect Manis runtime status: app version, Mihomo core version, controller state, proxy mode, routing mode, active connection count, and DoH count.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_list_policies",
-            "description": "List all policy groups with their strategy (manual/latency/fallback/load_balance), current selected exit, saved target, latency, and candidates.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_list_connections",
-            "description": "List active live network connections observed by Mihomo, optionally filtered by host/IP, process name, or policy chain.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "host": { "type": "string", "description": "Case-insensitive substring match against host or destination IP" },
-                    "process": { "type": "string", "description": "Case-insensitive substring match against process name or path" },
-                    "policy": { "type": "string", "description": "Case-insensitive substring match against policy/exit chain" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum connections to return (default 50)" }
-                },
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_list_logs",
-            "description": "Query recent Mihomo routing logs and Manis app diagnostic logs chronologically (newest first), with structured target host, process, matched rule, policy group, and exit node parsed out. Essential for inspecting short-lived or closed connections not visible in manis_list_connections.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "source": { "type": "string", "enum": ["all", "kernel", "app"], "description": "Log origin filter (default 'all')" },
-                    "level": { "type": "string", "enum": ["error", "warn", "info", "debug"], "description": "Severity filter" },
-                    "host": { "type": "string", "description": "Case-insensitive substring match against target host or message" },
-                    "process": { "type": "string", "description": "Case-insensitive substring match against process name or message" },
-                    "exit": { "type": "string", "description": "Case-insensitive substring match against policy group or exit node" },
-                    "query": { "type": "string", "description": "General case-insensitive substring match" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum log entries to return (default 50)" }
-                },
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_query_dns",
-            "description": "Resolve a domain name directly through Mihomo's live DNS engine (/dns/query), returning raw DNS answers, resolved IPs, and whether Fake-IP (198.18.0.0/15) was returned. Essential for diagnosing GeoIP(cn) leaks and DNS routing issues.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "host": { "type": "string", "description": "Domain name to resolve (e.g. 'clientservices.googleapis.com')" },
-                    "record_type": { "type": "string", "enum": ["A", "AAAA", "TXT", "CNAME", "HTTPS"], "description": "DNS record type (default 'A')" }
-                },
-                "required": ["host"],
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_audit_routes",
-            "description": "Audit observed routing across both active live connections and recent Mihomo kernel logs, grouped by process and domain ecosystem (e.g. google, openai, anthropic, apple). Automatically flags split-routing leaks where one app sends related domains across DIRECT and proxy exits or multiple different proxy exits.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "process": { "type": "string", "description": "Optional case-insensitive process name substring filter (e.g. 'Chrome')" },
-                    "domain": { "type": "string", "description": "Optional case-insensitive host or domain family filter (e.g. 'google')" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 300, "description": "Maximum host route rows to return (default 60)" }
-                },
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_get_traffic_stats",
-            "description": "Query time-bucketed traffic statistics (exact global totals, proxy/direct split, attribution coverage, time series, and rankings by exit node, app, rule, or root domain) with optional Node<->App cross-breakdown and billing-cycle windows. Works live or offline from persisted telemetry.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "range": {
-                        "type": "string",
-                        "enum": ["today", "24h", "7d", "30d", "cycle", "all"],
-                        "description": "Time window to aggregate (default '24h')"
-                    },
-                    "group_by": {
-                        "type": "string",
-                        "enum": ["node", "app", "rule", "domain"],
-                        "description": "Primary ranking dimension (default 'node', or 'app' when 'app' filter is set)"
-                    },
-                    "node": {
-                        "type": "string",
-                        "description": "Optional exit node name to return its app cross-breakdown"
-                    },
-                    "app": {
-                        "type": "string",
-                        "description": "Optional application name to return its exit-node cross-breakdown"
-                    },
-                    "reset_day": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 31,
-                        "description": "Optional monthly billing reset day override when range='cycle'"
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 200,
-                        "description": "Maximum ranking rows to return (default 20)"
-                    },
-                    "include_series": {
-                        "type": "boolean",
-                        "description": "Whether to include hourly/daily time-series buckets (default true)"
-                    },
-                    "include_direct": {
-                        "type": "boolean",
-                        "description": "Whether to include DIRECT traffic in rankings and cross-breakdowns (default true; set false for proxy-only)"
-                    }
-                },
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_list_rules",
-            "description": "List ordered manual routing rules, local rule groups, remote rule sources, and the final fallback policy.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_explain_route",
-            "description": "Deterministically explain how a host, IP, or process is routed: matching rule -> policy group -> multi-hop resolved exit node, plus any matching live connections.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "target": { "type": "string", "description": "Hostname (e.g. api.openai.com) or IP address (e.g. 8.133.123.137)" },
-                    "process": { "type": "string", "description": "Optional process name (e.g. agy)" },
-                    "process_path": { "type": "string", "description": "Optional full executable path" },
-                    "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Optional destination port" }
-                },
-                "required": ["target"],
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_select_policy",
-            "description": "Switch a manual-selection policy group to a validated candidate node or sub-group. Persists to config.toml and applies immediately if Manis is running.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "group": { "type": "string", "description": "Exact policy group name (e.g. Proxy or 🤖 AI Platforms)" },
-                    "node": { "type": "string", "description": "Exact candidate node or sub-group name" }
-                },
-                "required": ["group", "node"],
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_set_routing_mode",
-            "description": "Switch Manis routing mode between 'rule', 'global', and 'direct'. Persists to config.toml and applies live when running.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "mode": { "type": "string", "enum": ["rule", "global", "direct"] }
-                },
-                "required": ["mode"],
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_config_summary",
-            "description": "Return a redacted summary of the Manis configuration (subscription names/hosts without tokens, DoH servers, policy groups, rule counts).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
-        },
-        {
-            "name": "manis_validate_config",
-            "description": "Dry-run validate a Manis JSONC configuration document without modifying disk state, returning counts or validation errors.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "content": { "type": "string", "description": "Full Manis JSONC configuration text to validate" }
-                },
-                "required": ["content"],
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true
-            }
+fn tool_schema<T: schemars::JsonSchema>() -> Value {
+    let mut value = serde_json::to_value(schemars::schema_for!(T))
+        .unwrap_or_else(|_| json!({ "type": "object" }));
+    if let Some(map) = value.as_object_mut() {
+        map.remove("$schema");
+        map.remove("title");
+        map.entry("properties").or_insert_with(|| json!({}));
+    }
+    value
+}
+
+fn tool_def<T: schemars::JsonSchema>(
+    name: &'static str,
+    description: &'static str,
+    read_only: bool,
+) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": tool_schema::<T>(),
+        "annotations": {
+            "readOnlyHint": read_only,
+            "destructiveHint": false,
+            "idempotentHint": true
         }
+    })
+}
+
+fn tool_definitions() -> Value {
+    use crate::control_api::protocol::EmptyToolParams;
+
+    Value::Array(vec![
+        tool_def::<EmptyToolParams>(
+            "manis_status",
+            "Inspect Manis runtime status: app version, Mihomo core version, controller state, proxy mode, routing mode, active connection count, and DoH count.",
+            true,
+        ),
+        tool_def::<EmptyToolParams>(
+            "manis_list_policies",
+            "List all policy groups with their strategy (manual/latency/fallback/load_balance), current selected exit, saved target, latency, and candidates.",
+            true,
+        ),
+        tool_def::<ConnectionsFilter>(
+            "manis_list_connections",
+            "List active live network connections observed by Mihomo, optionally filtered by host/IP, process name, or policy chain.",
+            true,
+        ),
+        tool_def::<LogsFilter>(
+            "manis_list_logs",
+            "Query recent Mihomo routing logs and Manis app diagnostic logs chronologically (newest first), with structured target host, process, matched rule, policy group, and exit node parsed out. Essential for inspecting short-lived or closed connections not visible in manis_list_connections.",
+            true,
+        ),
+        tool_def::<DnsQueryParams>(
+            "manis_query_dns",
+            "Resolve a domain name directly through Mihomo's live DNS engine (/dns/query), returning raw DNS answers, resolved IPs, and whether Fake-IP (198.18.0.0/15) was returned. Essential for diagnosing GeoIP(cn) leaks and DNS routing issues.",
+            true,
+        ),
+        tool_def::<AuditRoutesParams>(
+            "manis_audit_routes",
+            "Audit observed routing across both active live connections and recent Mihomo kernel logs, grouped by process and domain ecosystem (e.g. google, openai, anthropic, apple). Automatically flags split-routing leaks where one app sends related domains across DIRECT and proxy exits or multiple different proxy exits.",
+            true,
+        ),
+        tool_def::<TrafficParams>(
+            "manis_get_traffic_stats",
+            "Query time-bucketed traffic statistics (exact global totals, proxy/direct split, attribution coverage, time series, and rankings by exit node, app, rule, or root domain) with optional Node<->App cross-breakdown and billing-cycle windows. Works live or offline from persisted telemetry.",
+            true,
+        ),
+        tool_def::<EmptyToolParams>(
+            "manis_list_rules",
+            "List ordered manual routing rules, local rule groups, remote rule sources, and the final fallback policy.",
+            true,
+        ),
+        tool_def::<ExplainParams>(
+            "manis_explain_route",
+            "Deterministically explain how a host, IP, or process is routed: matching rule -> policy group -> multi-hop resolved exit node, plus any matching live connections.",
+            true,
+        ),
+        tool_def::<SelectPolicyParams>(
+            "manis_select_policy",
+            "Switch a manual-selection policy group to a validated candidate node or sub-group. Persists to config.toml and applies immediately if Manis is running.",
+            false,
+        ),
+        tool_def::<SetRoutingModeParams>(
+            "manis_set_routing_mode",
+            "Switch Manis routing mode between 'rule', 'global', and 'direct'. Persists to config.toml and applies live when running.",
+            false,
+        ),
+        tool_def::<EmptyToolParams>(
+            "manis_config_summary",
+            "Return a redacted summary of the Manis configuration (subscription names/hosts without tokens, DoH servers, policy groups, rule counts).",
+            true,
+        ),
+        tool_def::<ValidateConfigParams>(
+            "manis_validate_config",
+            "Dry-run validate a Manis JSONC configuration document without modifying disk state, returning counts or validation errors.",
+            true,
+        ),
     ])
 }
 

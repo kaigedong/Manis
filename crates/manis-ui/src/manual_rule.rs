@@ -1,7 +1,6 @@
 //! User-authored routing rules with QX-compatible match types.
 
 use std::fmt;
-use std::net::IpAddr;
 
 use manis_core::KernelKind;
 

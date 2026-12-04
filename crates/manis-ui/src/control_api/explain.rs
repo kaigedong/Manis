@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 use manis_core::RoutingMode;
 use manis_profile::{
@@ -572,42 +572,16 @@ fn matches_ipv4_cidr(ip: IpAddr, cidr: &str) -> bool {
     let IpAddr::V4(addr) = ip else {
         return false;
     };
-    let Some((net_str, prefix_str)) = cidr.split_once('/') else {
-        return false;
-    };
-    let (Ok(network), Ok(prefix)) = (net_str.parse::<Ipv4Addr>(), prefix_str.parse::<u32>()) else {
-        return false;
-    };
-    if prefix > 32 {
-        return false;
-    }
-    let mask = if prefix == 0 {
-        0
-    } else {
-        u32::MAX << (32 - prefix)
-    };
-    (u32::from(addr) & mask) == (u32::from(network) & mask)
+    cidr.parse::<ipnet::Ipv4Net>()
+        .is_ok_and(|net| net.contains(&addr))
 }
 
 fn matches_ipv6_cidr(ip: IpAddr, cidr: &str) -> bool {
     let IpAddr::V6(addr) = ip else {
         return false;
     };
-    let Some((net_str, prefix_str)) = cidr.split_once('/') else {
-        return false;
-    };
-    let (Ok(network), Ok(prefix)) = (net_str.parse::<Ipv6Addr>(), prefix_str.parse::<u32>()) else {
-        return false;
-    };
-    if prefix > 128 {
-        return false;
-    }
-    let mask = if prefix == 0 {
-        0
-    } else {
-        u128::MAX << (128 - prefix)
-    };
-    (u128::from(addr) & mask) == (u128::from(network) & mask)
+    cidr.parse::<ipnet::Ipv6Net>()
+        .is_ok_and(|net| net.contains(&addr))
 }
 
 /// Matches a Mihomo `DOMAIN-WILDCARD` pattern against a lowercased domain name.

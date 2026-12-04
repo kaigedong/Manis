@@ -978,6 +978,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
+ "clap_derive",
 ]
 
 [[package]]
@@ -988,6 +989,18 @@ checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
  "anstyle",
  "clap_lex",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3675,6 +3688,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonc-parser"
+version = "0.33.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ff5a48f48971be8e762a6ff955725a0802b6e46c441057992da5a673db9fd3a"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4031,6 +4053,9 @@ dependencies = [
 name = "manis-ui"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "clap",
+ "dirs 5.0.1",
  "flate2",
  "gpui-base",
  "gpui-component",
@@ -4038,7 +4063,9 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "hex",
+ "ipnet",
  "jiff",
+ "jsonc-parser",
  "ksni",
  "libc",
  "libproc",
@@ -4047,17 +4074,27 @@ dependencies = [
  "manis-mihomo",
  "manis-profile",
  "memory-stats",
+ "percent-encoding",
  "regex",
  "resvg 0.46.0",
+ "rustix",
+ "schemars",
+ "semver",
  "serde",
+ "serde-saphyr 2.2.0",
  "serde_json",
  "sha2 0.11.1",
+ "smol",
+ "sys-locale",
+ "tempfile",
  "thiserror 2.0.21",
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "tray-icon",
  "ureq",
+ "url",
+ "winreg",
  "zbus 6.5.0",
  "zip",
 ]

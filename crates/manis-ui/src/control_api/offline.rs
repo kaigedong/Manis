@@ -83,21 +83,9 @@ pub(crate) fn validate_config(content: &str) -> ControlResponse {
     }
 }
 
-pub(crate) fn redact_url_host(url: &str) -> Option<String> {
-    let (_, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit('@').next()?;
-    let host = if host_port.starts_with('[') {
-        host_port
-            .split_once(']')
-            .map_or_else(|| host_port.to_owned(), |(ip, _)| format!("{ip}]"))
-    } else {
-        host_port
-            .split_once(':')
-            .map_or(host_port, |(host, _)| host)
-            .to_owned()
-    };
-    (!host.is_empty()).then_some(host)
+pub(crate) fn redact_url_host(raw_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw_url).ok()?;
+    parsed.host_str().map(str::to_owned)
 }
 
 pub(crate) fn parse_routing_mode(input: &str) -> Option<RoutingMode> {
