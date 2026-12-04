@@ -38,7 +38,7 @@ jiff = "1.0.3"
 jsonc-parser = { version = "0.33.1", features = ["serde"] }
 percent-encoding = "2.3.2"
 regex = "1.13.2"
-resvg = { version = "0.46.0", default-features = false }
+resvg = { version = "0.50.0", default-features = false }
 schemars = "1.2.3"
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
