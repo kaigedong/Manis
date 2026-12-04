@@ -14,7 +14,7 @@ use super::{
     BezierEdge, EdgeOrientation, LayoutRegistry, PortSide, RulesTreeFocus,
     build_column_auto_scroll_track, card_port_tracker, col_tag, compact_protocol_label,
     legend_entry, new_layout_registry, paint_edges_canvas, port_dot, scrollable_tree_column,
-    with_alpha,
+    topology_arrow_sep as arrow_sep, topology_card_shell, topology_inspector_bar, with_alpha,
 };
 use crate::{
     app::{
@@ -1241,23 +1241,14 @@ impl ManisApp {
                 })),
             );
 
-        card_surface(theme)
-            .id("rules-tree-inspector")
-            .debug_selector(|| "rules-tree-inspector".to_owned())
-            .px(px(14.0))
-            .py(px(10.0))
-            .border_color(if focus.is_some() {
-                theme.route_trace
-            } else {
-                theme.outline_subtle
-            })
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(Space::Md.px())
-            .flex_wrap()
-            .child(summary)
-            .child(actions)
+        topology_inspector_bar(
+            "rules-tree-inspector",
+            theme.route_trace,
+            focus.is_some(),
+            summary,
+            actions,
+            theme,
+        )
     }
 
     #[expect(
@@ -1653,14 +1644,10 @@ impl ManisApp {
             .flex_col()
             .gap(px(2.5))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.topology.hovered_rules = Some(RulesTreeFocus::Rule(hover_id.clone()));
-                    cx.notify();
-                } else if matches!(
-                    this.topology.hovered_rules.as_ref(),
-                    Some(RulesTreeFocus::Rule(current)) if current == &hover_id
-                ) {
-                    this.topology.hovered_rules = None;
+                if this
+                    .topology
+                    .update_hovered_rules(RulesTreeFocus::Rule(hover_id.clone()), *hovered)
+                {
                     cx.notify();
                 }
             }))
@@ -1922,14 +1909,10 @@ impl ManisApp {
                 if this.topology.rules_manual_group_expanded || cx.has_active_drag() {
                     return;
                 }
-                if *hovered {
-                    this.topology.hovered_rules = Some(RulesTreeFocus::Rule(hover_id.clone()));
-                    cx.notify();
-                } else if matches!(
-                    this.topology.hovered_rules.as_ref(),
-                    Some(RulesTreeFocus::Rule(current)) if current == &hover_id
-                ) {
-                    this.topology.hovered_rules = None;
+                if this
+                    .topology
+                    .update_hovered_rules(RulesTreeFocus::Rule(hover_id.clone()), *hovered)
+                {
                     cx.notify();
                 }
             }))
@@ -2205,201 +2188,189 @@ impl ManisApp {
             status_badge(slot.strategy.clone(), StatusTone::Neutral, theme).into_any_element()
         };
 
-        div()
-            .id(format!("tree-rule-policy-card-{index}"))
-            .debug_selector(move || selector)
-            .relative()
-            .px(px(11.0))
-            .py(px(7.5))
-            .rounded(px(10.0))
-            .bg(card_bg)
-            .border_1()
-            .border_color(card_border)
-            .when(dimmed, |el| el.opacity(0.28))
-            .cursor_pointer()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.topology.hovered_rules = Some(RulesTreeFocus::Policy(hover_name.clone()));
-                    cx.notify();
-                } else if matches!(
-                    this.topology.hovered_rules.as_ref(),
-                    Some(RulesTreeFocus::Policy(current)) if current == &hover_name
-                ) {
-                    this.topology.hovered_rules = None;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                if let Some(action) = switch_action.clone() {
-                    this.topology.cancel_auto_scroll();
-                    match action {
-                        RuleRetargetAction::ManualRule(rule_index) => {
-                            this.update_manual_rule_target(rule_index, &click_name, cx);
-                        }
-                        RuleRetargetAction::RemoteSource(source_id) => {
-                            this.update_qx_rule_source_target(source_id, click_name.clone(), cx);
-                        }
-                        RuleRetargetAction::LocalGroup(group_index) => {
-                            this.update_local_rule_group_target(group_index, &click_name, cx);
-                        }
-                        RuleRetargetAction::FinalFallback => {
-                            let target =
-                                (click_name != global_label_owned).then_some(click_name.as_str());
-                            this.set_final_fallback_target(target, cx);
-                        }
+        topology_card_shell(
+            format!("tree-rule-policy-card-{index}"),
+            selector,
+            card_bg,
+            card_border,
+            dimmed,
+        )
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if this
+                .topology
+                .update_hovered_rules(RulesTreeFocus::Policy(hover_name.clone()), *hovered)
+            {
+                cx.notify();
+            }
+        }))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if let Some(action) = switch_action.clone() {
+                this.topology.cancel_auto_scroll();
+                match action {
+                    RuleRetargetAction::ManualRule(rule_index) => {
+                        this.update_manual_rule_target(rule_index, &click_name, cx);
                     }
-                    cx.notify();
-                    return;
-                }
-                if matches!(
-                    this.topology.pinned_rules.as_ref(),
-                    Some(RulesTreeFocus::Policy(current)) if current == &click_name
-                ) {
-                    this.topology.pinned_rules = None;
-                    this.topology.cancel_auto_scroll();
-                } else {
-                    let focus = RulesTreeFocus::Policy(click_name.clone());
-                    this.topology.pinned_rules = Some(focus.clone());
-                    this.start_rules_tree_auto_scroll(&focus, cx);
+                    RuleRetargetAction::RemoteSource(source_id) => {
+                        this.update_qx_rule_source_target(source_id, click_name.clone(), cx);
+                    }
+                    RuleRetargetAction::LocalGroup(group_index) => {
+                        this.update_local_rule_group_target(group_index, &click_name, cx);
+                    }
+                    RuleRetargetAction::FinalFallback => {
+                        let target =
+                            (click_name != global_label_owned).then_some(click_name.as_str());
+                        this.set_final_fallback_target(target, cx);
+                    }
                 }
                 cx.notify();
-            }))
-            .child(card_port_tracker(
-                registry,
-                format!("rp:{}", slot.name),
-                "col:policies".to_owned(),
-            ))
-            .child(port_dot(
-                PortSide::Left,
-                if highlighted || is_hovered_switch {
-                    theme.route_trace
-                } else {
-                    theme.surface_elevated
-                },
-                if highlighted || is_hovered_switch {
-                    theme.route_trace
-                } else {
-                    theme.outline_strong
-                },
-                highlighted || is_hovered_switch,
-            ))
-            .child({
-                let benchmark_policy_name = slot.name.clone();
-                let is_testable = !slot.is_direct && !slot.is_reject;
-                let dblclick_hint = match language {
-                    Language::English => "Double-click name to test latency",
-                    Language::SimplifiedChinese => "双击名称测速",
-                };
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .id(format!("tree-rule-policy-title-{index}"))
-                            .debug_selector(move || format!("tree-rule-policy-title-{index}"))
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_primary)
-                            .when(is_testable, |el| {
-                                el.tooltip(move |window, cx| {
-                                    Tooltip::new(dblclick_hint).build(window, cx)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                        if event.click_count >= 2 {
-                                            cx.stop_propagation();
-                                            this.benchmark_tree_policy_or_target(
-                                                &benchmark_policy_name,
-                                                cx,
-                                            );
-                                        }
-                                    }),
-                                )
+                return;
+            }
+            if matches!(
+                this.topology.pinned_rules.as_ref(),
+                Some(RulesTreeFocus::Policy(current)) if current == &click_name
+            ) {
+                this.topology.pinned_rules = None;
+                this.topology.cancel_auto_scroll();
+            } else {
+                let focus = RulesTreeFocus::Policy(click_name.clone());
+                this.topology.pinned_rules = Some(focus.clone());
+                this.start_rules_tree_auto_scroll(&focus, cx);
+            }
+            cx.notify();
+        }))
+        .child(card_port_tracker(
+            registry,
+            format!("rp:{}", slot.name),
+            "col:policies".to_owned(),
+        ))
+        .child(port_dot(
+            PortSide::Left,
+            if highlighted || is_hovered_switch {
+                theme.route_trace
+            } else {
+                theme.surface_elevated
+            },
+            if highlighted || is_hovered_switch {
+                theme.route_trace
+            } else {
+                theme.outline_strong
+            },
+            highlighted || is_hovered_switch,
+        ))
+        .child({
+            let benchmark_policy_name = slot.name.clone();
+            let is_testable = !slot.is_direct && !slot.is_reject;
+            let dblclick_hint = match language {
+                Language::English => "Double-click name to test latency",
+                Language::SimplifiedChinese => "双击名称测速",
+            };
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .id(format!("tree-rule-policy-title-{index}"))
+                        .debug_selector(move || format!("tree-rule-policy-title-{index}"))
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .when(is_testable, |el| {
+                            el.tooltip(move |window, cx| {
+                                Tooltip::new(dblclick_hint).build(window, cx)
                             })
-                            .child(slot.name.clone()),
-                    )
-                    .child(right_badge)
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_tertiary)
-                            .child(exit_display),
-                    )
-                    .child(if slot.is_direct || slot.is_reject {
-                        div()
-                            .flex_shrink_0()
-                            .font_family(MONO_FAMILY)
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_tertiary)
-                            .child(latency_label)
-                            .into_any_element()
-                    } else if slot.is_testing {
-                        Self::benchmark_latency_spinner(
-                            format!("tree-rule-policy-spinner-{index}"),
-                            theme,
-                        )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    if event.click_count >= 2 {
+                                        cx.stop_propagation();
+                                        this.benchmark_tree_policy_or_target(
+                                            &benchmark_policy_name,
+                                            cx,
+                                        );
+                                    }
+                                }),
+                            )
+                        })
+                        .child(slot.name.clone()),
+                )
+                .child(right_badge)
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_tertiary)
+                        .child(exit_display),
+                )
+                .child(if slot.is_direct || slot.is_reject {
+                    div()
+                        .flex_shrink_0()
+                        .font_family(MONO_FAMILY)
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_tertiary)
+                        .child(latency_label)
                         .into_any_element()
-                    } else {
-                        compact_latency_badge(
-                            format!("tree-rule-policy-latency-{index}"),
-                            slot.latency_ms,
-                            slot.latency_measured_at,
-                            latency_label,
-                            latency_color,
-                            px(11.0),
-                            language,
-                        )
-                        .into_any_element()
-                    }),
-            )
-            .child(port_dot(
-                PortSide::Right,
-                if highlighted || is_hovered_switch {
-                    if neutral_builtin {
-                        theme.text_primary
-                    } else {
-                        theme.status_success
-                    }
+                } else if slot.is_testing {
+                    Self::benchmark_latency_spinner(
+                        format!("tree-rule-policy-spinner-{index}"),
+                        theme,
+                    )
+                    .into_any_element()
                 } else {
-                    theme.surface_elevated
-                },
-                if highlighted || is_hovered_switch {
-                    if neutral_builtin {
-                        theme.text_primary
-                    } else {
-                        theme.status_success
-                    }
+                    compact_latency_badge(
+                        format!("tree-rule-policy-latency-{index}"),
+                        slot.latency_ms,
+                        slot.latency_measured_at,
+                        latency_label,
+                        latency_color,
+                        px(11.0),
+                        language,
+                    )
+                    .into_any_element()
+                }),
+        )
+        .child(port_dot(
+            PortSide::Right,
+            if highlighted || is_hovered_switch {
+                if neutral_builtin {
+                    theme.text_primary
                 } else {
-                    theme.outline_strong
-                },
-                highlighted || is_hovered_switch,
-            ))
-            .into_any_element()
+                    theme.status_success
+                }
+            } else {
+                theme.surface_elevated
+            },
+            if highlighted || is_hovered_switch {
+                if neutral_builtin {
+                    theme.text_primary
+                } else {
+                    theme.status_success
+                }
+            } else {
+                theme.outline_strong
+            },
+            highlighted || is_hovered_switch,
+        ))
+        .into_any_element()
     }
 
     #[expect(
@@ -2481,159 +2452,145 @@ impl ManisApp {
             Language::SimplifiedChinese => "双击名称测速并检测 IP",
         };
 
-        div()
-            .id(format!("tree-rule-exit-card-{index}"))
-            .debug_selector(move || selector)
-            .relative()
-            .px(px(11.0))
-            .py(px(7.5))
-            .rounded(px(10.0))
-            .bg(card_bg)
-            .border_1()
-            .border_color(card_border)
-            .when(dimmed, |el| el.opacity(0.28))
-            .cursor_pointer()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.topology.hovered_rules = Some(RulesTreeFocus::Exit(hover_name.clone()));
-                    cx.notify();
-                } else if matches!(
-                    this.topology.hovered_rules.as_ref(),
-                    Some(RulesTreeFocus::Exit(current)) if current == &hover_name
-                ) {
-                    this.topology.hovered_rules = None;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                if matches!(
-                    this.topology.pinned_rules.as_ref(),
-                    Some(RulesTreeFocus::Exit(current)) if current == &click_name
-                ) {
-                    this.topology.pinned_rules = None;
-                    this.topology.cancel_auto_scroll();
-                } else {
-                    let focus = RulesTreeFocus::Exit(click_name.clone());
-                    this.topology.pinned_rules = Some(focus.clone());
-                    this.start_rules_tree_auto_scroll(&focus, cx);
-                }
+        topology_card_shell(
+            format!("tree-rule-exit-card-{index}"),
+            selector,
+            card_bg,
+            card_border,
+            dimmed,
+        )
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if this
+                .topology
+                .update_hovered_rules(RulesTreeFocus::Exit(hover_name.clone()), *hovered)
+            {
                 cx.notify();
-            }))
-            .child(card_port_tracker(
-                registry,
-                format!("re:{}", exit.name),
-                "col:exits".to_owned(),
-            ))
-            .child(port_dot(
-                PortSide::Left,
-                if highlighted {
-                    if neutral_builtin {
-                        theme.text_primary
-                    } else {
-                        theme.status_success
-                    }
+            }
+        }))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if matches!(
+                this.topology.pinned_rules.as_ref(),
+                Some(RulesTreeFocus::Exit(current)) if current == &click_name
+            ) {
+                this.topology.pinned_rules = None;
+                this.topology.cancel_auto_scroll();
+            } else {
+                let focus = RulesTreeFocus::Exit(click_name.clone());
+                this.topology.pinned_rules = Some(focus.clone());
+                this.start_rules_tree_auto_scroll(&focus, cx);
+            }
+            cx.notify();
+        }))
+        .child(card_port_tracker(
+            registry,
+            format!("re:{}", exit.name),
+            "col:exits".to_owned(),
+        ))
+        .child(port_dot(
+            PortSide::Left,
+            if highlighted {
+                if neutral_builtin {
+                    theme.text_primary
                 } else {
-                    theme.surface_elevated
-                },
-                if highlighted {
-                    if neutral_builtin {
-                        theme.text_primary
-                    } else {
-                        theme.status_success
-                    }
+                    theme.status_success
+                }
+            } else {
+                theme.surface_elevated
+            },
+            if highlighted {
+                if neutral_builtin {
+                    theme.text_primary
                 } else {
-                    theme.outline_strong
-                },
-                highlighted,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .flex_1()
-                            .min_w_0()
-                            .child(region_code_badge(exit.region.clone(), theme))
-                            .child(
-                                div()
-                                    .id(format!("tree-rule-exit-title-{index}"))
-                                    .debug_selector(move || format!("tree-rule-exit-title-{index}"))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_primary)
-                                    .when(exit_is_testable, |el| {
-                                        el.tooltip(move |window, cx| {
-                                            Tooltip::new(exit_dblclick_hint).build(window, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                move |this, event: &MouseDownEvent, _, cx| {
-                                                    if event.click_count >= 2 {
-                                                        cx.stop_propagation();
-                                                        this.start_single_node_benchmark(
-                                                            &benchmark_exit_name,
-                                                            cx,
-                                                        );
-                                                    }
-                                                },
-                                            ),
-                                        )
-                                    })
-                                    .child(title),
-                            ),
-                    )
-                    .child(right_pill),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_tertiary)
-                    .child(div().font_family(MONO_FAMILY).child(exit.protocol.clone()))
-                    .child(match language {
-                        Language::English => format!("Serves {} groups", exit.serving_count),
-                        Language::SimplifiedChinese => {
-                            format!("承接 {} 个策略组", exit.serving_count)
-                        }
-                    }),
-            )
-            .when_some(exit_ip_label, |card, ip_text| {
-                card.child(
+                    theme.status_success
+                }
+            } else {
+                theme.outline_strong
+            },
+            highlighted,
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
                     div()
-                        .w_full()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .font_family(MONO_FAMILY)
-                        .text_size(px(10.5))
-                        .line_height(px(14.0))
-                        .text_color(if exit.exit_ip.is_some() {
-                            theme.text_secondary
-                        } else {
-                            theme.text_tertiary
-                        })
-                        .child(ip_text),
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .flex_1()
+                        .min_w_0()
+                        .child(region_code_badge(exit.region.clone(), theme))
+                        .child(
+                            div()
+                                .id(format!("tree-rule-exit-title-{index}"))
+                                .debug_selector(move || format!("tree-rule-exit-title-{index}"))
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_primary)
+                                .when(exit_is_testable, |el| {
+                                    el.tooltip(move |window, cx| {
+                                        Tooltip::new(exit_dblclick_hint).build(window, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                            if event.click_count >= 2 {
+                                                cx.stop_propagation();
+                                                this.start_single_node_benchmark(
+                                                    &benchmark_exit_name,
+                                                    cx,
+                                                );
+                                            }
+                                        }),
+                                    )
+                                })
+                                .child(title),
+                        ),
                 )
-            })
-            .into_any_element()
+                .child(right_pill),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(11.0))
+                .text_color(theme.text_tertiary)
+                .child(div().font_family(MONO_FAMILY).child(exit.protocol.clone()))
+                .child(match language {
+                    Language::English => format!("Serves {} groups", exit.serving_count),
+                    Language::SimplifiedChinese => {
+                        format!("承接 {} 个策略组", exit.serving_count)
+                    }
+                }),
+        )
+        .when_some(exit_ip_label, |card, ip_text| {
+            card.child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .font_family(MONO_FAMILY)
+                    .text_size(px(10.5))
+                    .line_height(px(14.0))
+                    .text_color(if exit.exit_ip.is_some() {
+                        theme.text_secondary
+                    } else {
+                        theme.text_tertiary
+                    })
+                    .child(ip_text),
+            )
+        })
+        .into_any_element()
     }
 }
 
@@ -2779,13 +2736,6 @@ fn build_rules_tree_edges(
     }
 
     edges
-}
-
-fn arrow_sep(theme: Theme) -> Div {
-    div()
-        .text_size(px(11.0))
-        .text_color(theme.text_tertiary)
-        .child("→")
 }
 
 fn format_manual_rule_summary(rule: &ManualRule) -> String {

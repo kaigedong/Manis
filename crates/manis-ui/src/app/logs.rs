@@ -9,10 +9,7 @@ use gpui::{
     ClipboardItem, Div, FontWeight, ParentElement, Rgba, Styled, UniformListScrollHandle, div,
     point, prelude::*, px,
 };
-use gpui_component::{
-    IconName, Selectable as _, Sizable as _,
-    button::{Button, ButtonVariant, ButtonVariants},
-};
+use gpui_component::{IconName, button::Button};
 use manis_core::WindowSizeClass;
 use manis_profile::{MANIS_EXIT_IP_PROBE_GROUP_NAME, MANIS_GLOBAL_GROUP_NAME};
 
@@ -1057,63 +1054,34 @@ fn logs_search_query(app: &ManisApp, cx: &gpui::App) -> String {
         .unwrap_or_default()
 }
 
-fn segment_selected_fill(theme: Theme) -> Rgba {
-    if theme.surface_elevated == theme.surface_base {
-        theme.surface_high
-    } else {
-        theme.surface_elevated
-    }
-}
-
 fn log_source_segments(
     current: LogSourceFilter,
     language: Language,
     theme: Theme,
     cx: &mut gpui::Context<ManisApp>,
 ) -> Div {
-    let selected_fill = segment_selected_fill(theme);
-    let mut segments = div().flex().items_center().gap(px(2.0)).h_full();
+    let mut track = crate::components::segmented_track(theme).h(px(28.0));
     for filter in LogSourceFilter::ALL {
         let selected = filter == current;
         let label = filter.label(language);
-        segments = segments.child(
-            Button::new(format!("log-source-filter-{}", filter.slot()))
-                .map(crate::components::primary_button_interaction)
-                .debug_selector(move || format!("log-source-filter-{}", filter.slot()))
-                .accessibility_label(label)
-                .label(label)
-                .selected(selected)
-                .with_variant(ButtonVariant::Ghost)
-                .with_size(gpui_component::Size::Small)
-                .h_full()
-                .px(px(9.0))
-                .rounded(px(6.0))
-                .text_size(TextRole::Metadata.size())
-                .line_height(TextRole::Metadata.line_height())
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    TextRole::Label.weight()
-                })
-                .when(selected, |button| {
-                    button
-                        .bg(selected_fill)
-                        .text_color(theme.text_primary)
-                        .cursor_pointer()
-                })
-                .when(!selected, |button| {
-                    button.text_color(theme.text_secondary).cursor_pointer()
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if this.logs_state.source_filter != filter {
-                        this.logs_state.source_filter = filter;
-                        cx.notify();
-                    }
-                })),
+        track = track.child(
+            crate::components::segmented_button(
+                format!("log-source-filter-{}", filter.slot()),
+                label,
+                selected,
+                theme,
+            )
+            .label(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if this.logs_state.source_filter != filter {
+                    this.logs_state.source_filter = filter;
+                    cx.notify();
+                }
+            })),
         );
     }
-    segmented_container(segments, theme)
+    track
 }
 
 fn log_level_segments(
@@ -1123,8 +1091,7 @@ fn log_level_segments(
     theme: Theme,
     cx: &mut gpui::Context<ManisApp>,
 ) -> Div {
-    let selected_fill = segment_selected_fill(theme);
-    let mut segments = div().flex().items_center().gap(px(2.0)).h_full();
+    let mut track = crate::components::segmented_track(theme).h(px(28.0));
     for filter in LogLevelFilter::ALL {
         let selected = filter == current;
         let base_label = filter.label(language);
@@ -1146,56 +1113,22 @@ fn log_level_segments(
                     .child(count.to_string()),
             );
         }
-        segments = segments.child(
-            Button::new(format!("log-level-filter-{}", filter.slot()))
-                .map(crate::components::primary_button_interaction)
-                .debug_selector(move || format!("log-level-filter-{}", filter.slot()))
-                .accessibility_label(base_label)
-                .selected(selected)
-                .with_variant(ButtonVariant::Ghost)
-                .with_size(gpui_component::Size::Small)
-                .h_full()
-                .px(px(9.0))
-                .rounded(px(6.0))
-                .text_size(TextRole::Metadata.size())
-                .line_height(TextRole::Metadata.line_height())
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    TextRole::Label.weight()
-                })
-                .when(selected, |button| {
-                    button
-                        .bg(selected_fill)
-                        .text_color(theme.text_primary)
-                        .cursor_pointer()
-                })
-                .when(!selected, |button| {
-                    button.text_color(theme.text_secondary).cursor_pointer()
-                })
-                .child(content)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.logs_state.level_filter = filter;
-                    cx.notify();
-                })),
+        track = track.child(
+            crate::components::segmented_button(
+                format!("log-level-filter-{}", filter.slot()),
+                base_label,
+                selected,
+                theme,
+            )
+            .child(content)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.logs_state.level_filter = filter;
+                cx.notify();
+            })),
         );
     }
-    segmented_container(segments, theme)
-}
-
-fn segmented_container(segments: Div, theme: Theme) -> Div {
-    div()
-        .flex_shrink_0()
-        .h(px(28.0))
-        .p(px(2.0))
-        .rounded(Radius::Control.px())
-        .border_1()
-        .border_color(theme.outline_subtle)
-        .bg(theme.surface_low)
-        .flex()
-        .items_center()
-        .child(segments)
+    track
 }
 
 fn pause_resume_button(
@@ -1912,10 +1845,7 @@ fn logs_copy_label(language: Language) -> &'static str {
 }
 
 fn local_utc_offset_seconds() -> i32 {
-    // `ZonedDateTime` falls back to an unknown UTC zone when the system zone is unreadable,
-    // and `try_from` avoids panicking if the system clock is out of range.
-    jiff::ZonedDateTime::try_from(std::time::SystemTime::now())
-        .map_or(0, |zdt| zdt.offset().seconds())
+    crate::telemetry::local_utc_offset_seconds()
 }
 
 /// Renders a timestamp on the viewer's own wall clock.

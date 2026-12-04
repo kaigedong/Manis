@@ -1,20 +1,16 @@
-use std::cell::Cell;
-use std::rc::Rc;
-use std::time::{Duration, Instant};
-
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, IntoElement, ParentElement, Pixels, Rgba, Role,
-    SharedString, Stateful, Styled, TouchPhase, UniformList, UniformListScrollHandle, Window, div,
-    point, prelude::*, px,
+    AnyElement, Div, ElementId, FontWeight, IntoElement, ParentElement, Rgba, Role, SharedString,
+    Stateful, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    Disableable as _, Icon, IconName, Sizable as _,
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::Dialog,
     popover::Popover,
-    scroll::Scrollbar,
     switch::Switch,
 };
+
+pub(crate) use crate::smooth_scroll::{NestedUniformListScroll, nested_uniform_list_viewport};
 
 use crate::{
     localization::{Language, copy},
@@ -142,6 +138,94 @@ pub(crate) fn toggle_switch(
         .accessibility_label(label)
         .when(!disabled, Styled::cursor_pointer)
         .on_change(on_change)
+}
+
+/// Active segment surface color inside a recessed segmented control track.
+pub(crate) fn segment_selected_fill(theme: Theme) -> Rgba {
+    if theme.surface_elevated == theme.surface_base {
+        theme.surface_high
+    } else {
+        theme.surface_elevated
+    }
+}
+
+/// Recessed outer track shared by segmented tab, mode, and filter controls.
+pub(crate) fn segmented_track(theme: Theme) -> Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(Radius::Control.px())
+        .border_1()
+        .border_color(theme.outline_subtle)
+        .bg(theme.surface_low)
+}
+
+/// Styled segment button inside [`segmented_track`] for controls built on `gpui_component::Button`.
+pub(crate) fn segmented_button(
+    id: impl Into<SharedString>,
+    accessibility_label: impl Into<SharedString>,
+    selected: bool,
+    theme: Theme,
+) -> Button {
+    let id: SharedString = id.into();
+    let selector = id.clone();
+    let selected_fill = segment_selected_fill(theme);
+    Button::new(id)
+        .map(primary_button_interaction)
+        .debug_selector(move || selector.to_string())
+        .accessibility_label(accessibility_label)
+        .selected(selected)
+        .with_variant(ButtonVariant::Ghost)
+        .with_size(gpui_component::Size::Small)
+        .h_full()
+        .px(px(9.0))
+        .rounded(px(6.0))
+        .text_size(TextRole::Metadata.size())
+        .line_height(TextRole::Metadata.line_height())
+        .font_weight(if selected {
+            FontWeight::SEMIBOLD
+        } else {
+            TextRole::Label.weight()
+        })
+        .cursor_pointer()
+        .when(selected, |button| {
+            button.bg(selected_fill).text_color(theme.text_primary)
+        })
+        .when(!selected, |button| button.text_color(theme.text_secondary))
+}
+
+/// Styled div-based segment pill inside [`segmented_track`].
+pub(crate) fn segmented_pill(id: &'static str, selected: bool, theme: Theme) -> Stateful<Div> {
+    let selected_fill = segment_selected_fill(theme);
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .h(px(24.0))
+        .px(px(9.0))
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.0))
+        .line_height(px(16.0))
+        .font_weight(if selected {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(if selected {
+            theme.text_primary
+        } else {
+            theme.text_secondary
+        })
+        .when(selected, |el| el.bg(selected_fill))
+        .when(!selected, |el| {
+            el.hover(move |style| style.bg(theme.surface_high))
+        })
 }
 
 /// Secondary presses must not focus or depress ordinary controls. Do not stop
@@ -844,176 +928,6 @@ fn render_button_gallery(dark: bool) -> Div {
         )
 }
 
-const NESTED_SCROLL_GESTURE_GAP: Duration = Duration::from_millis(350);
-
-/// Persistent scroll handle and gesture-ownership state for a `gpui::UniformList` nested inside
-/// an outer vertically scrollable page.
-///
-/// GPUI's built-in scroll listener updates `scroll_offset` without calling `cx.stop_propagation()`,
-/// so scrolling inside a nested `uniform_list` would otherwise scroll both the inner list and the
-/// outer page simultaneously (for example, scrolling upward inside a node list would pull the outer
-/// page up before the list could return to its top items).
-#[derive(Clone, Default)]
-pub(crate) struct NestedUniformListScroll {
-    handle: UniformListScrollHandle,
-    gesture: Rc<Cell<NestedScrollGesture>>,
-    smooth: crate::smooth_scroll::SmoothScrollState,
-}
-
-#[derive(Clone, Copy, Default)]
-struct NestedScrollGesture {
-    /// Non-zero (`+1` scrolling up / `-1` scrolling down) while the current continuous gesture
-    /// (including trackpad momentum tail) is owned by this nested list.
-    locked_dir: i8,
-    last_event_at: Option<Instant>,
-}
-
-impl NestedUniformListScroll {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn base_handle(&self) -> gpui::ScrollHandle {
-        self.handle.0.borrow().base_handle.clone()
-    }
-}
-
-/// Wraps a nested `gpui::UniformList` in a fixed-height viewport with a themed vertical scrollbar,
-/// 120Hz smooth mouse-wheel interpolation, and scroll-event containment that stops propagation
-/// while the list can scroll (or during an active continuous gesture's momentum tail) and cleanly
-/// chains to the outer page once a new scroll starts at the top or bottom boundary.
-pub(crate) fn nested_uniform_list_viewport(
-    wrapper_id: impl Into<ElementId>,
-    scrollbar_id: impl Into<ElementId>,
-    height: Pixels,
-    list: UniformList,
-    scroll: &NestedUniformListScroll,
-) -> Stateful<Div> {
-    let base_handle = scroll.base_handle();
-    let scrollbar_handle = base_handle.clone();
-    let driver_handle = base_handle.clone();
-    let gesture = scroll.gesture.clone();
-    let smooth = scroll.smooth.clone();
-    let driver_smooth = smooth.clone();
-    let list = list
-        .track_scroll(&scroll.handle)
-        .size_full()
-        .on_scroll(move |event, window, cx| {
-            handle_nested_vertical_scroll(&base_handle, &gesture, &smooth, event, window, cx);
-        });
-
-    div()
-        .id(wrapper_id)
-        .relative()
-        .w_full()
-        .h(height)
-        .flex_shrink_0()
-        .child(crate::smooth_scroll::SmoothScrollDriver::new(
-            driver_handle,
-            driver_smooth,
-            None,
-            list,
-        ))
-        .child(
-            div().absolute().inset_0().child(
-                Scrollbar::vertical(&scrollbar_handle)
-                    .id(scrollbar_id)
-                    .viewport_from_layout(),
-            ),
-        )
-}
-
-fn handle_nested_vertical_scroll(
-    handle: &gpui::ScrollHandle,
-    gesture: &Cell<NestedScrollGesture>,
-    smooth: &crate::smooth_scroll::SmoothScrollState,
-    event: &gpui::ScrollEvent,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
-    let max_y = handle.max_offset().y;
-    let offset = handle.offset();
-    if max_y <= px(0.0) {
-        smooth.cancel();
-        gesture.set(NestedScrollGesture::default());
-        handle.set_offset(point(offset.x, px(0.0)));
-        return;
-    }
-
-    let delta = event.delta.pixel_delta(window.line_height());
-    let applied_dy = if delta.y == px(0.0) { delta.x } else { delta.y };
-    let now = Instant::now();
-
-    if let gpui::ScrollDelta::Lines(lines) = event.delta {
-        gesture.set(NestedScrollGesture {
-            locked_dir: 0,
-            last_event_at: Some(now),
-        });
-        let lines_y = if lines.y == 0.0 { lines.x } else { lines.y };
-        let reduce_motion = cx.reduce_motion();
-        if let crate::smooth_scroll::WheelOutcome::Consumed { animate } =
-            smooth.apply_wheel_lines(handle, lines_y, applied_dy, reduce_motion)
-        {
-            cx.stop_propagation();
-            if animate {
-                window.refresh();
-            }
-        }
-        return;
-    }
-
-    smooth.cancel();
-    let mut state = gesture.get();
-    if event.touch_phase == TouchPhase::Started
-        || state
-            .last_event_at
-            .is_some_and(|prev| now.duration_since(prev) > NESTED_SCROLL_GESTURE_GAP)
-    {
-        state.locked_dir = 0;
-    }
-
-    if applied_dy == px(0.0) {
-        state.last_event_at = Some(now);
-        gesture.set(state);
-        return;
-    }
-
-    let dir: i8 = if applied_dy > px(0.0) { 1 } else { -1 };
-    if state.locked_dir != 0 && state.locked_dir != dir {
-        state.locked_dir = 0;
-    }
-
-    // GPUI's built-in scroll listener already added `applied_dy` to `offset.y` in Bubble phase
-    // before this listener runs. Reconstruct the pre-event offset to check whether this list had
-    // room to scroll in `dir`.
-    let prev_y = offset.y - applied_dy;
-    let clamped_y = offset.y.clamp(-max_y, px(0.0));
-    handle.set_offset(point(offset.x, clamped_y));
-
-    let had_room = if dir > 0 {
-        prev_y < px(0.0)
-    } else {
-        prev_y > -max_y
-    };
-
-    if had_room {
-        state.locked_dir = dir;
-        state.last_event_at = Some(now);
-        gesture.set(state);
-        cx.stop_propagation();
-    } else if state.locked_dir == dir {
-        // Keep absorbing the momentum tail of a continuous gesture that began scrolling this list
-        // so hitting the top or bottom edge does not abruptly yank the outer page away.
-        state.last_event_at = Some(now);
-        gesture.set(state);
-        cx.stop_propagation();
-    } else {
-        state.locked_dir = 0;
-        state.last_event_at = Some(now);
-        gesture.set(state);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -1621,7 +1535,7 @@ mod tests {
         });
         for _ in 0..80 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            if !inner_scroll.smooth.is_active() {
+            if !inner_scroll.is_smooth_active() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(4));

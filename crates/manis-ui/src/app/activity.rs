@@ -445,16 +445,7 @@ impl ManisApp {
     ) -> Div {
         let active_filter = self.activity_filter;
         let show_rejected = counts.rejected > 0 || active_filter == ActivityRouteFilter::Rejected;
-        let mut filter_tabs = div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .p(px(2.0))
-            .rounded(Radius::Control.px())
-            .bg(theme.surface_low)
-            .border_1()
-            .border_color(theme.outline_subtle)
+        let mut filter_tabs = crate::components::segmented_track(theme)
             .child(Self::activity_filter_tab(
                 "activity-filter-all",
                 ActivityRouteFilter::All,
@@ -517,40 +508,14 @@ impl ManisApp {
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> gpui::Stateful<Div> {
-        div()
-            .id(id)
+        crate::components::segmented_pill(id, selected, theme)
             .h(px(26.0))
-            .px(px(9.0))
-            .rounded(px(6.0))
-            .flex()
-            .items_center()
             .gap(px(5.0))
-            .cursor_pointer()
             .border_1()
             .border_color(if selected {
                 theme.outline_subtle
             } else {
                 gpui::rgba(0x0000_0000)
-            })
-            .bg(if selected {
-                theme.surface_elevated
-            } else {
-                gpui::rgba(0x0000_0000)
-            })
-            .text_size(px(12.0))
-            .line_height(px(16.0))
-            .font_weight(if selected {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(if selected {
-                theme.text_primary
-            } else {
-                theme.text_secondary
-            })
-            .when(!selected, |tab| {
-                tab.hover(move |style| style.text_color(theme.text_primary))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.activity_filter != filter {

@@ -1752,16 +1752,7 @@ fn traffic_domain_toggle(
 }
 
 fn segmented_shell(theme: Theme) -> Div {
-    div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(Radius::Control.px())
-        .bg(theme.surface_low)
-        .border_1()
-        .border_color(theme.outline_subtle)
+    crate::components::segmented_track(theme)
 }
 
 fn segmented_item(
@@ -1770,32 +1761,8 @@ fn segmented_item(
     selected: bool,
     theme: Theme,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .h(px(24.0))
-        .px(px(9.0))
+    crate::components::segmented_pill(id, selected, theme)
         .rounded(px(5.0))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(12.0))
-        .line_height(px(16.0))
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(if selected {
-            theme.text_primary
-        } else {
-            theme.text_secondary
-        })
-        .when(selected, |el| el.bg(theme.surface_elevated))
-        .when(!selected, |el| {
-            el.hover(move |style| style.bg(theme.surface_high))
-        })
         .child(label)
 }
 
@@ -1899,8 +1866,7 @@ fn share_bps_u64(part: u64, total: u64) -> u16 {
 }
 
 fn local_utc_offset_seconds() -> i32 {
-    jiff::ZonedDateTime::try_from(std::time::SystemTime::now())
-        .map_or(0, |zdt| zdt.offset().seconds())
+    crate::telemetry::local_utc_offset_seconds()
 }
 
 fn format_slot_axis_label(slot_key: i64, hourly: bool) -> String {

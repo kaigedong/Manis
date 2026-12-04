@@ -818,32 +818,16 @@ impl ManisApp {
             | PrimaryWorkspace::Configuration => return None,
         };
 
-        let active_bg = if theme.surface_elevated == theme.surface_base {
-            theme.surface_high
-        } else {
-            theme.surface_elevated
-        };
-
         let make_button = |id: &'static str,
                            mode: WorkspaceViewMode,
                            icon: gpui_component_assets::IconName,
                            label: &'static str| {
             let selected = current == mode;
-            Button::new(id)
-                .map(crate::components::primary_button_interaction)
-                .debug_selector(move || id.to_owned())
+            crate::components::segmented_button(id, label, selected, theme)
                 .tooltip(label)
-                .accessibility_label(label)
-                .selected(selected)
-                .with_variant(ButtonVariant::Ghost)
-                .with_size(gpui_component::Size::Small)
                 .w(px(28.0))
-                .h_full()
                 .px_0()
-                .rounded(px(6.0))
-                .when(selected, |button| {
-                    button.bg(active_bg).text_color(theme.action_primary)
-                })
+                .when(selected, |button| button.text_color(theme.action_primary))
                 .when(!selected, |button| button.text_color(theme.text_tertiary))
                 .child(Icon::new(icon).size(px(14.0)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -854,19 +838,11 @@ impl ManisApp {
         };
 
         Some(
-            div()
+            crate::components::segmented_track(theme)
                 .id("workspace-view-switch")
                 .debug_selector(|| "workspace-view-switch".to_owned())
                 .h(px(28.0))
-                .flex_shrink_0()
-                .p(px(2.0))
                 .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.outline_subtle)
-                .bg(theme.surface_low)
-                .flex()
-                .items_center()
-                .gap(px(2.0))
                 .child(make_button(
                     "view-mode-tree",
                     WorkspaceViewMode::Tree,
@@ -1032,17 +1008,9 @@ impl ManisApp {
             modes = modes.child(self.proxy_mode_button(theme, language, mode, interactive, cx));
         }
         // The grouped track marks the two commands apart from ordinary page actions.
-        div()
+        crate::components::segmented_track(theme)
             .id("proxy-modes")
             .h(ControlSize::Compact.height())
-            .flex_shrink_0()
-            .p(px(2.0))
-            .rounded(Radius::Control.px())
-            .border_1()
-            .border_color(theme.outline_subtle)
-            .bg(theme.surface_low)
-            .flex()
-            .items_center()
             .child(modes)
             .into_any_element()
     }
@@ -1081,61 +1049,32 @@ impl ManisApp {
             .into_any_element();
         }
 
-        let mut modes = div().flex().items_center().gap(px(2.0)).h_full();
+        let mut track = crate::components::segmented_track(theme)
+            .id("routing-modes")
+            .h(ControlSize::Compact.height());
         for mode in [RoutingMode::Direct, RoutingMode::Rule, RoutingMode::Global] {
             let selected = mode == self.routing_mode;
-            modes = modes.child(
-                Button::new(format!("routing-mode-{mode:?}"))
-                    .map(crate::components::primary_button_interaction)
-                    .debug_selector(move || format!("routing-mode-{mode:?}"))
-                    .accessibility_label(routing_mode_label(language, mode))
-                    .label(if self.routing_mode_busy == Some(mode) {
-                        language.localized(copy::app::SWITCHING)
-                    } else {
-                        routing_mode_label(language, mode)
-                    })
-                    .selected(selected)
-                    .with_variant(ButtonVariant::Ghost)
-                    .with_size(gpui_component::Size::Small)
-                    .h_full()
-                    .px(px(9.0))
-                    .rounded(px(5.0))
-                    .text_size(TextRole::Metadata.size())
-                    .line_height(TextRole::Metadata.line_height())
-                    .font_weight(if selected {
-                        gpui::FontWeight::SEMIBOLD
-                    } else {
-                        TextRole::Label.weight()
-                    })
-                    .when(selected, |button| {
-                        button
-                            .bg(if theme.surface_elevated == theme.surface_base {
-                                theme.surface_high
-                            } else {
-                                theme.surface_elevated
-                            })
-                            .text_color(theme.text_primary)
-                    })
-                    .when(!selected, |button| button.text_color(theme.text_secondary))
-                    .disabled(self.routing_mode_busy.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.apply_routing_mode(mode, cx);
-                    })),
+            let label = if self.routing_mode_busy == Some(mode) {
+                language.localized(copy::app::SWITCHING)
+            } else {
+                routing_mode_label(language, mode)
+            };
+            track = track.child(
+                crate::components::segmented_button(
+                    format!("routing-mode-{mode:?}"),
+                    routing_mode_label(language, mode),
+                    selected,
+                    theme,
+                )
+                .label(label)
+                .rounded(px(5.0))
+                .disabled(self.routing_mode_busy.is_some())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_routing_mode(mode, cx);
+                })),
             );
         }
-        div()
-            .id("routing-modes")
-            .h(ControlSize::Compact.height())
-            .flex_shrink_0()
-            .p(px(2.0))
-            .rounded(Radius::Control.px())
-            .border_1()
-            .border_color(theme.outline_subtle)
-            .bg(theme.surface_low)
-            .flex()
-            .items_center()
-            .child(modes)
-            .into_any_element()
+        track.into_any_element()
     }
 
     /// Opens the settings page in the main window, used by the sidebar and the settings shortcut.

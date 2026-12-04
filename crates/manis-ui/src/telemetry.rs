@@ -420,6 +420,12 @@ fn format_rule_key(rule: Option<&str>, payload: Option<&str>) -> String {
     }
 }
 
+/// Returns the host's current UTC offset in seconds, falling back to `0` (UTC) if unreadable.
+#[must_use]
+pub(crate) fn local_utc_offset_seconds() -> i32 {
+    jiff::ZonedDateTime::try_from(SystemTime::now()).map_or(0, |zdt| zdt.offset().seconds())
+}
+
 fn now_unix_ms() -> u64 {
     u64::try_from(
         SystemTime::now()

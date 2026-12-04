@@ -23,7 +23,7 @@ use crate::{
     subscription_input::{
         SubscriptionInputChanged, SubscriptionInputSubmitted, SubscriptionTextInput, TextInputSpec,
     },
-    theme::{ControlSize, MONO_FAMILY, Radius, Space, Theme},
+    theme::{ControlSize, MONO_FAMILY, Space, Theme},
 };
 
 use super::{SettingsDisclosureHeader, SettingsDisclosureSection, settings_inset_divider};
@@ -474,16 +474,11 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Div {
         div().w_full().px(px(16.0)).py(px(10.0)).child(
-            div()
+            crate::components::segmented_track(theme)
                 .w_full()
                 .p(px(3.0))
-                .rounded(Radius::Control.px())
-                .bg(theme.surface_low)
-                .border_1()
-                .border_color(gpui::Hsla::from(theme.outline_subtle).opacity(0.65))
-                .flex()
-                .items_center()
                 .gap(px(3.0))
+                .border_color(gpui::Hsla::from(theme.outline_subtle).opacity(0.65))
                 .child(Self::tailscale_tab_button(
                     "tailscale-tab-info",
                     TailscaleTab::Info,
@@ -511,38 +506,13 @@ impl ManisApp {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let active_bg = if theme.is_dark() {
-            theme.surface_high
-        } else {
-            theme.surface_elevated
-        };
-        div()
-            .id(id)
+        crate::components::segmented_pill(id, selected, theme)
             .flex_1()
             .h(px(30.0))
             .rounded(px(7.0))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(if selected {
-                active_bg
-            } else {
-                gpui::rgba(0x0000_0000)
-            })
-            .when(selected && !theme.is_dark(), gpui::Styled::shadow_xs)
             .text_size(px(12.5))
             .line_height(px(18.0))
-            .font_weight(if selected {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(if selected {
-                theme.text_primary
-            } else {
-                theme.text_secondary
-            })
+            .when(selected && !theme.is_dark(), gpui::Styled::shadow_xs)
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tailscale_editor.active_tab = Some(tab);

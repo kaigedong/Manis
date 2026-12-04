@@ -14,7 +14,7 @@ use super::{
     PolicyMemberEditOp, PortSide, TREE_COL_LEFT_PAD, TREE_COL_RIGHT_PAD,
     build_column_auto_scroll_track, card_port_tracker, col_tag, compact_protocol_label,
     legend_entry, new_layout_registry, paint_edges_canvas, port_dot, scrollable_tree_column,
-    scrollable_virtual_tree_column, with_alpha,
+    scrollable_virtual_tree_column, topology_arrow_sep, topology_inspector_bar, with_alpha,
 };
 use crate::{
     app::{
@@ -871,12 +871,7 @@ impl ManisApp {
                     let mut had_hop = false;
                     while let Some(exit_name) = curr.current_exit.as_deref() {
                         had_hop = true;
-                        summary = summary.child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.text_tertiary)
-                                .child("→"),
-                        );
+                        summary = summary.child(topology_arrow_sep(theme));
                         if let Some(next_policy) = policies.iter().find(|p| p.name == exit_name) {
                             summary = summary.child(route_segment(
                                 next_policy.name.clone(),
@@ -905,12 +900,7 @@ impl ManisApp {
                     }
                     if !had_hop {
                         summary = summary
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_tertiary)
-                                    .child("→"),
-                            )
+                            .child(topology_arrow_sep(theme))
                             .child(route_segment(
                                 match language {
                                     Language::English => "No exit",
@@ -1068,23 +1058,14 @@ impl ManisApp {
             cx,
         ));
 
-        card_surface(theme)
-            .id("nodes-tree-inspector")
-            .debug_selector(|| "nodes-tree-inspector".to_owned())
-            .px(px(14.0))
-            .py(px(10.0))
-            .border_color(if focus.is_some() {
-                theme.action_primary
-            } else {
-                theme.outline_subtle
-            })
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(Space::Md.px())
-            .flex_wrap()
-            .child(summary)
-            .child(right)
+        topology_inspector_bar(
+            "nodes-tree-inspector",
+            theme.action_primary,
+            focus.is_some(),
+            summary,
+            right,
+            theme,
+        )
     }
 
     #[expect(
@@ -1546,14 +1527,10 @@ impl ManisApp {
                     }
                     return;
                 }
-                if *hovered {
-                    this.topology.hovered_nodes = Some(NodesTreeFocus::Policy(hover_id.clone()));
-                    cx.notify();
-                } else if matches!(
-                    this.topology.hovered_nodes.as_ref(),
-                    Some(NodesTreeFocus::Policy(current)) if current == &hover_id
-                ) {
-                    this.topology.hovered_nodes = None;
+                if this
+                    .topology
+                    .update_hovered_nodes(NodesTreeFocus::Policy(hover_id.clone()), *hovered)
+                {
                     cx.notify();
                 }
             }))
@@ -1995,14 +1972,10 @@ impl ManisApp {
                     }
                     return;
                 }
-                if *hovered {
-                    this.topology.hovered_nodes = Some(NodesTreeFocus::Node(hover_name.clone()));
-                    cx.notify();
-                } else if matches!(
-                    this.topology.hovered_nodes.as_ref(),
-                    Some(NodesTreeFocus::Node(current)) if current == &hover_name
-                ) {
-                    this.topology.hovered_nodes = None;
+                if this
+                    .topology
+                    .update_hovered_nodes(NodesTreeFocus::Node(hover_name.clone()), *hovered)
+                {
                     cx.notify();
                 }
             }))

@@ -4,8 +4,6 @@
 //! store fallback (`ResponseSource::OfflineStore`), keeping CLI (`manis traffic`) and MCP
 //! (`manis_get_traffic_stats`) responses strictly consistent.
 
-use std::time::SystemTime;
-
 use manis_core::{
     TrafficDimension, TrafficQuery, TrafficRankingRow, TrafficSeriesPoint, TrafficTimeRange,
     billing_cycle_start_day, civil_from_days,
@@ -306,7 +304,7 @@ fn format_civil_date(days_since_epoch: i64) -> String {
 }
 
 fn local_utc_offset_seconds() -> i32 {
-    jiff::ZonedDateTime::try_from(SystemTime::now()).map_or(0, |zdt| zdt.offset().seconds())
+    crate::telemetry::local_utc_offset_seconds()
 }
 
 #[cfg(test)]

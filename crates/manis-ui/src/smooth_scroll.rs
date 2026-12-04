@@ -7,16 +7,16 @@
 //! discrete ticks, amplifies them to a comfortable distance per notch, and advances the underlying
 //! [`ScrollHandle`] smoothly across every 120Hz display-link frame.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
     InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Refineable as _, RenderOnce,
     ScrollDelta, ScrollEvent, ScrollHandle, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, UniformList, UniformListScrollHandle, Window, div, point, prelude::FluentBuilder as _,
-    px,
+    Styled, TouchPhase, UniformList, UniformListScrollHandle, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::ScrollBounce;
 use gpui_component::scroll::Scrollbar;
@@ -417,6 +417,36 @@ impl Styled for SmoothScrollViewport {
     }
 }
 
+fn wrap_viewport_shell(
+    id: &ElementId,
+    base_handle: &ScrollHandle,
+    state: SmoothScrollState,
+    on_animate: Option<SmoothAnimateCallback>,
+    scrollbar: bool,
+    style: &StyleRefinement,
+    content: AnyElement,
+) -> Stateful<Div> {
+    let driven = SmoothScrollDriver::new(base_handle.clone(), state, on_animate, content);
+    let mut wrapper = div()
+        .id(id.clone())
+        .relative()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(driven)
+        .when(scrollbar, |el| {
+            el.child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(base_handle)
+                        .id((id.clone(), "scrollbar"))
+                        .viewport_from_layout(),
+                ),
+            )
+        });
+    wrapper.style().refine(style);
+    wrapper
+}
+
 impl RenderOnce for SmoothScrollViewport {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state.unwrap_or_else(|| {
@@ -448,26 +478,15 @@ impl RenderOnce for SmoothScrollViewport {
         } else {
             scroll_area.into_any_element()
         };
-        let driven = SmoothScrollDriver::new(handle.clone(), state, self.on_animate, content);
-
-        let mut wrapper = div()
-            .id(self.id.clone())
-            .relative()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(driven)
-            .when(self.scrollbar, |el| {
-                el.child(
-                    div().absolute().inset_0().child(
-                        Scrollbar::vertical(&handle)
-                            .id((self.id.clone(), "scrollbar"))
-                            .viewport_from_layout(),
-                    ),
-                )
-            });
-        wrapper.style().refine(&self.style);
-        wrapper
+        wrap_viewport_shell(
+            &self.id,
+            &handle,
+            state,
+            self.on_animate,
+            self.scrollbar,
+            &self.style,
+            content,
+        )
     }
 }
 
@@ -555,26 +574,15 @@ impl RenderOnce for SmoothUniformListViewport {
         } else {
             list.into_any_element()
         };
-        let driven = SmoothScrollDriver::new(base_handle.clone(), state, None, content);
-
-        let mut wrapper = div()
-            .id(self.id.clone())
-            .relative()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(driven)
-            .when(self.scrollbar, |el| {
-                el.child(
-                    div().absolute().inset_0().child(
-                        Scrollbar::vertical(&base_handle)
-                            .id((self.id.clone(), "scrollbar"))
-                            .viewport_from_layout(),
-                    ),
-                )
-            });
-        wrapper.style().refine(&self.style);
-        wrapper
+        wrap_viewport_shell(
+            &self.id,
+            &base_handle,
+            state,
+            None,
+            self.scrollbar,
+            &self.style,
+            content,
+        )
     }
 }
 
@@ -622,43 +630,178 @@ impl RenderOnce for SmoothVerticalScroll {
             })
             .read(cx)
             .clone();
-        let wheel_handle = handle.clone();
-        let wheel_state = state.clone();
-        let scroll_area = self
-            .scroll_area
-            .overflow_y_scroll()
-            .track_scroll(&handle)
-            .on_scroll(move |event, window, cx| {
-                wheel_state.handle_bubble_scroll(&wheel_handle, event, window, cx);
-            });
+        let mut viewport =
+            SmoothScrollViewport::new(self.id, &handle, self.scroll_area.overflow_y_scroll())
+                .bounce(self.bounce)
+                .scrollbar(self.scrollbar);
+        viewport.state = Some(state);
+        viewport.style = self.style;
+        viewport
+    }
+}
 
-        let content: AnyElement = if self.bounce {
-            ScrollBounce::new((self.id.clone(), "bounce"), &handle, scroll_area)
-                .scroll_wheel(false)
-                .into_any_element()
-        } else {
-            scroll_area.into_any_element()
-        };
-        let driven = SmoothScrollDriver::new(handle.clone(), state, None, content);
+const NESTED_SCROLL_GESTURE_GAP: Duration = Duration::from_millis(350);
 
-        let mut wrapper = div()
-            .id(self.id.clone())
-            .relative()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(driven)
-            .when(self.scrollbar, |el| {
-                el.child(
-                    div().absolute().inset_0().child(
-                        Scrollbar::vertical(&handle)
-                            .id((self.id.clone(), "scrollbar"))
-                            .viewport_from_layout(),
-                    ),
-                )
-            });
-        wrapper.style().refine(&self.style);
-        wrapper
+/// Persistent scroll handle and gesture-ownership state for a `gpui::UniformList` nested inside
+/// an outer vertically scrollable page.
+#[derive(Clone, Default)]
+pub(crate) struct NestedUniformListScroll {
+    handle: UniformListScrollHandle,
+    gesture: Rc<Cell<NestedScrollGesture>>,
+    smooth: SmoothScrollState,
+}
+
+#[derive(Clone, Copy, Default)]
+struct NestedScrollGesture {
+    /// Non-zero (`+1` scrolling up / `-1` scrolling down) while the current continuous gesture
+    /// (including trackpad momentum tail) is owned by this nested list.
+    locked_dir: i8,
+    last_event_at: Option<Instant>,
+}
+
+impl NestedUniformListScroll {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn base_handle(&self) -> ScrollHandle {
+        self.handle.0.borrow().base_handle.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_smooth_active(&self) -> bool {
+        self.smooth.is_active()
+    }
+}
+
+/// Wraps a nested `gpui::UniformList` in a fixed-height viewport with a themed vertical scrollbar,
+/// 120Hz smooth mouse-wheel interpolation, and scroll-event containment that stops propagation
+/// while the list can scroll (or during an active continuous gesture's momentum tail) and cleanly
+/// chains to the outer page once a new scroll starts at the top or bottom boundary.
+pub(crate) fn nested_uniform_list_viewport(
+    wrapper_id: impl Into<ElementId>,
+    scrollbar_id: impl Into<ElementId>,
+    height: Pixels,
+    list: UniformList,
+    scroll: &NestedUniformListScroll,
+) -> Stateful<Div> {
+    let base_handle = scroll.base_handle();
+    let scrollbar_handle = base_handle.clone();
+    let driver_handle = base_handle.clone();
+    let gesture = scroll.gesture.clone();
+    let smooth = scroll.smooth.clone();
+    let driver_smooth = smooth.clone();
+    let list = list
+        .track_scroll(&scroll.handle)
+        .size_full()
+        .on_scroll(move |event, window, cx| {
+            handle_nested_vertical_scroll(&base_handle, &gesture, &smooth, event, window, cx);
+        });
+
+    div()
+        .id(wrapper_id)
+        .relative()
+        .w_full()
+        .h(height)
+        .flex_shrink_0()
+        .child(SmoothScrollDriver::new(
+            driver_handle,
+            driver_smooth,
+            None,
+            list,
+        ))
+        .child(
+            div().absolute().inset_0().child(
+                Scrollbar::vertical(&scrollbar_handle)
+                    .id(scrollbar_id)
+                    .viewport_from_layout(),
+            ),
+        )
+}
+
+fn handle_nested_vertical_scroll(
+    handle: &ScrollHandle,
+    gesture: &Cell<NestedScrollGesture>,
+    smooth: &SmoothScrollState,
+    event: &ScrollEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let max_y = handle.max_offset().y;
+    let offset = handle.offset();
+    if max_y <= px(0.0) {
+        smooth.cancel();
+        gesture.set(NestedScrollGesture::default());
+        handle.set_offset(point(offset.x, px(0.0)));
+        return;
+    }
+
+    let delta = event.delta.pixel_delta(window.line_height());
+    let applied_dy = if delta.y == px(0.0) { delta.x } else { delta.y };
+    let now = Instant::now();
+
+    if let ScrollDelta::Lines(lines) = event.delta {
+        gesture.set(NestedScrollGesture {
+            locked_dir: 0,
+            last_event_at: Some(now),
+        });
+        let lines_y = if lines.y == 0.0 { lines.x } else { lines.y };
+        let reduce_motion = cx.reduce_motion();
+        if let WheelOutcome::Consumed { animate } =
+            smooth.apply_wheel_lines(handle, lines_y, applied_dy, reduce_motion)
+        {
+            cx.stop_propagation();
+            if animate {
+                window.refresh();
+            }
+        }
+        return;
+    }
+
+    smooth.cancel();
+    let mut state = gesture.get();
+    if event.touch_phase == TouchPhase::Started
+        || state
+            .last_event_at
+            .is_some_and(|prev| now.duration_since(prev) > NESTED_SCROLL_GESTURE_GAP)
+    {
+        state.locked_dir = 0;
+    }
+
+    if applied_dy == px(0.0) {
+        state.last_event_at = Some(now);
+        gesture.set(state);
+        return;
+    }
+
+    let dir: i8 = if applied_dy > px(0.0) { 1 } else { -1 };
+    if state.locked_dir != 0 && state.locked_dir != dir {
+        state.locked_dir = 0;
+    }
+
+    let prev_y = offset.y - applied_dy;
+    let clamped_y = offset.y.clamp(-max_y, px(0.0));
+    handle.set_offset(point(offset.x, clamped_y));
+
+    let had_room = if dir > 0 {
+        prev_y < px(0.0)
+    } else {
+        prev_y > -max_y
+    };
+
+    if had_room {
+        state.locked_dir = dir;
+        state.last_event_at = Some(now);
+        gesture.set(state);
+        cx.stop_propagation();
+    } else if state.locked_dir == dir {
+        state.last_event_at = Some(now);
+        gesture.set(state);
+        cx.stop_propagation();
+    } else {
+        state.locked_dir = 0;
+        state.last_event_at = Some(now);
+        gesture.set(state);
     }
 }
 

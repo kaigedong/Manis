@@ -140,6 +140,30 @@ impl TopologyState {
         self.pinned_rules.as_ref().or(self.hovered_rules.as_ref())
     }
 
+    pub(super) fn update_hovered_nodes(&mut self, focus: NodesTreeFocus, hovered: bool) -> bool {
+        if hovered {
+            self.hovered_nodes = Some(focus);
+            true
+        } else if self.hovered_nodes.as_ref() == Some(&focus) {
+            self.hovered_nodes = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn update_hovered_rules(&mut self, focus: RulesTreeFocus, hovered: bool) -> bool {
+        if hovered {
+            self.hovered_rules = Some(focus);
+            true
+        } else if self.hovered_rules.as_ref() == Some(&focus) {
+            self.hovered_rules = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(in crate::app) fn view_for(
         &self,
         workspace: PrimaryWorkspace,
@@ -645,6 +669,50 @@ pub(super) fn col_tag(label: impl Into<SharedString>, fg: Rgba, bg: Rgba) -> Div
 pub(super) const TREE_COL_LEFT_PAD: f32 = 12.0;
 pub(super) const TREE_COL_RIGHT_PAD: f32 = 8.0;
 
+fn tree_column_frame(
+    column_key: String,
+    header: AnyElement,
+    body: AnyElement,
+    registry: LayoutRegistry,
+    min_width: Option<Pixels>,
+    body_top_pad: Option<Pixels>,
+    theme: Theme,
+) -> Div {
+    let left_pad = px(TREE_COL_LEFT_PAD);
+    let right_pad = px(TREE_COL_RIGHT_PAD);
+    let mut viewport = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(column_viewport_tracker(registry, column_key))
+        .child(body);
+    if let Some(top_pad) = body_top_pad {
+        viewport = viewport.pt(top_pad);
+    }
+    div()
+        .relative()
+        .flex_1()
+        .min_w(min_width.unwrap_or(px(0.0)))
+        .h_full()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_shrink_0()
+                .pl(left_pad)
+                .pr(right_pad)
+                .pb(px(8.0))
+                .border_b_1()
+                .border_color(theme.outline_subtle)
+                .flex()
+                .flex_col()
+                .child(header),
+        )
+        .child(viewport)
+}
+
 /// A full-height horizontal tree column with a pinned header and an independently scrollable
 /// vertical card list (without scrollbar chrome) whose padding preserves left/right ports and
 /// left-edge membership `+`/`-` badges.
@@ -668,67 +736,39 @@ pub(super) fn scrollable_tree_column(
     let scroll_id: ElementId = scroll_id.into();
     let left_pad = px(TREE_COL_LEFT_PAD);
     let right_pad = px(TREE_COL_RIGHT_PAD);
-    div()
-        .relative()
-        .flex_1()
-        .min_w(min_width.unwrap_or(px(0.0)))
-        .h_full()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .flex_shrink_0()
-                .pl(left_pad)
-                .pr(right_pad)
-                .pb(px(8.0))
-                .border_b_1()
-                .border_color(theme.outline_subtle)
-                .flex()
-                .flex_col()
-                .child(header),
-        )
-        .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(column_viewport_tracker(registry, column_key))
-                .child(
-                    crate::smooth_scroll::smooth_scroll_viewport(
-                        (scroll_id.clone(), "viewport"),
-                        scroll_handle,
-                        div()
-                            .id(scroll_id)
-                            .debug_selector(move || debug_selector)
-                            .size_full()
-                            .overflow_y_scroll()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .pl(if card_horizontal_padding {
-                                        left_pad
-                                    } else {
-                                        px(0.0)
-                                    })
-                                    .pr(if card_horizontal_padding {
-                                        right_pad
-                                    } else {
-                                        px(0.0)
-                                    })
-                                    .py(px(6.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(card_gap)
-                                    .children(cards),
-                            ),
-                    )
-                    .bounce(false)
-                    .scrollbar(false)
-                    .size_full(),
-                ),
-        )
+    let body = crate::smooth_scroll::smooth_scroll_viewport(
+        (scroll_id.clone(), "viewport"),
+        scroll_handle,
+        div()
+            .id(scroll_id)
+            .debug_selector(move || debug_selector)
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .w_full()
+                    .pl(if card_horizontal_padding {
+                        left_pad
+                    } else {
+                        px(0.0)
+                    })
+                    .pr(if card_horizontal_padding {
+                        right_pad
+                    } else {
+                        px(0.0)
+                    })
+                    .py(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(card_gap)
+                    .children(cards),
+            ),
+    )
+    .bounce(false)
+    .scrollbar(false)
+    .size_full()
+    .into_any_element();
+    tree_column_frame(column_key, header, body, registry, min_width, None, theme)
 }
 
 /// Virtualized variant of `scrollable_tree_column` whose body is already a self-scrolling
@@ -741,38 +781,76 @@ pub(super) fn scrollable_virtual_tree_column(
     min_width: Option<Pixels>,
     theme: Theme,
 ) -> Div {
-    let left_pad = px(TREE_COL_LEFT_PAD);
-    let right_pad = px(TREE_COL_RIGHT_PAD);
-    div()
+    tree_column_frame(
+        column_key,
+        header,
+        body,
+        registry,
+        min_width,
+        Some(px(6.0)),
+        theme,
+    )
+}
+
+/// Shared inspector card chrome used by both topology trees.
+pub(super) fn topology_inspector_bar(
+    id: &'static str,
+    active_border: Rgba,
+    has_focus: bool,
+    summary: Div,
+    right: Div,
+    theme: Theme,
+) -> gpui::Stateful<Div> {
+    crate::components::card_surface(theme)
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .px(px(14.0))
+        .py(px(10.0))
+        .border_color(if has_focus {
+            active_border
+        } else {
+            theme.outline_subtle
+        })
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(crate::theme::Space::Md.px())
+        .flex_wrap()
+        .child(summary)
+        .child(right)
+}
+
+/// Shared rounded topology card wrapper with focus/dimming styling.
+pub(super) fn topology_card_shell(
+    id: impl Into<ElementId>,
+    selector: String,
+    bg: Rgba,
+    border: Rgba,
+    dimmed: bool,
+) -> gpui::Stateful<Div> {
+    let card = div()
+        .id(id)
+        .debug_selector(move || selector)
         .relative()
-        .flex_1()
-        .min_w(min_width.unwrap_or(px(0.0)))
-        .h_full()
-        .min_h_0()
+        .px(px(11.0))
+        .py(px(7.5))
+        .rounded(px(10.0))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .cursor_pointer()
         .flex()
         .flex_col()
-        .child(
-            div()
-                .flex_shrink_0()
-                .pl(left_pad)
-                .pr(right_pad)
-                .pb(px(8.0))
-                .border_b_1()
-                .border_color(theme.outline_subtle)
-                .flex()
-                .flex_col()
-                .child(header),
-        )
-        .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .pt(px(6.0))
-                .child(column_viewport_tracker(registry, column_key))
-                .child(body),
-        )
+        .gap(px(4.0));
+    if dimmed { card.opacity(0.28) } else { card }
+}
+
+/// Subtle arrow separator between segments in topology inspector breadcrumbs.
+pub(super) fn topology_arrow_sep(theme: Theme) -> Div {
+    div()
+        .text_size(px(11.0))
+        .text_color(theme.text_tertiary)
+        .child("→")
 }
 
 /// Small solid line swatch used in the inspector legend.
