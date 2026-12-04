@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import dev.manis.app.data.AppLogBuffer
 import dev.manis.app.data.RuleEntry
 import dev.manis.app.data.Workspace
+import dev.manis.app.i18n.LogsCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -185,7 +187,7 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
             onConfirm = { entry ->
                 Workspace.update { it.copy(ruleEntries = listOf(entry) + it.ruleEntries) }
                 ruleDraft = null
-                onMessage(tr("已从日志创建规则，点「应用」生效", "Rule created from log; tap Apply"))
+                onMessage(t(LogsCopy.RULE_CREATED_FROM_LOG))
             },
         )
     }
@@ -197,7 +199,7 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
             onDismiss = { selectedLog = null },
             onCopy = {
                 clipboard.setText(AnnotatedString("[${detail.time}] [${detail.level.uppercase()}] ${detail.message}"))
-                onMessage(tr("已复制该条日志", "Log entry copied"))
+                onMessage(t(LogsCopy.LOG_ENTRY_COPIED))
             },
             onCreateRule = detail.parsedTraffic?.let { traffic ->
                 {
@@ -210,25 +212,25 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
 
     Column(Modifier.fillMaxSize().background(colors.surfaceBase)) {
         ManisPageHeader(
-            title = tr("日志", "Logs"),
+            title = t(LogsCopy.TITLE),
             trailing = {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ManisSectionAction(if (paused) tr("继续", "Resume") else tr("暂停", "Pause")) {
+                    ManisSectionAction(if (paused) t(LogsCopy.RESUME) else t(LogsCopy.PAUSE)) {
                         paused = !paused
-                        onMessage(if (paused) tr("已暂停实时刷新", "Live tail paused") else tr("已恢复实时刷新", "Live tail resumed"))
+                        onMessage(if (paused) t(LogsCopy.LIVE_TAIL_PAUSED) else t(LogsCopy.LIVE_TAIL_RESUMED))
                     }
-                    ManisSectionAction(tr("清空", "Clear")) {
+                    ManisSectionAction(t(LogsCopy.CLEAR)) {
                         clearedKernelLines = rawKernel.size
                         AppLogBuffer.clear()
-                        onMessage(tr("已清空当前日志视图", "Log view cleared"))
+                        onMessage(t(LogsCopy.LOG_VIEW_CLEARED))
                     }
-                    ManisSectionAction(tr("复制", "Copy")) {
+                    ManisSectionAction(t(LogsCopy.COPY)) {
                         val exported = filtered.joinToString("\n") { "[${it.time}] [${it.level.uppercase()}] ${it.message}" }
                         clipboard.setText(AnnotatedString(exported))
-                        onMessage(tr("已复制 ${filtered.size} 条日志", "Copied ${filtered.size} log lines"))
+                        onMessage(LogsCopy.copiedLogLines(filtered.size))
                     }
                 }
             },
@@ -245,7 +247,11 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
             item(key = "logs-source") {
                 val sources = listOf(LogSourceFilter.All, LogSourceFilter.Kernel, LogSourceFilter.App)
                 ManisSegmented(
-                    options = listOf(tr("全部", "All"), tr("内核", "Kernel"), tr("应用", "App")),
+                    options = listOf(
+                        t(LogsCopy.SOURCE_ALL),
+                        t(LogsCopy.SOURCE_KERNEL),
+                        t(LogsCopy.SOURCE_APP),
+                    ),
                     selectedIndex = sources.indexOf(sourceFilter).coerceAtLeast(0),
                     onSelect = { sourceFilter = sources[it] },
                 )
@@ -254,7 +260,7 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
                 ManisSearchField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = tr("搜索域名、出口、规则或关键字", "Search host, exit, rule, or keyword"),
+                    placeholder = t(LogsCopy.SEARCH_PLACEHOLDER),
                 )
             }
             item(key = "logs-levels") {
@@ -267,8 +273,8 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
                 ) {
                     for (option in LogFilterPills) {
                         val label = when (option) {
-                            "ALL" -> tr("全部", "All")
-                            "TRAFFIC" -> tr("分流", "Traffic")
+                            "ALL" -> t(LogsCopy.SOURCE_ALL)
+                            "TRAFFIC" -> t(LogsCopy.FILTER_TRAFFIC)
                             else -> option
                         }
                         ManisChip(
@@ -282,9 +288,9 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
             item(key = "logs-meta") {
                 ManisMeta(
                     when {
-                        loading && sourceFilter != LogSourceFilter.App -> tr("正在读取日志…", "Loading logs…")
-                        paused -> tr("${filtered.size} 条 · 已暂停 · 点击日志查看详情或建规则", "${filtered.size} entries · Paused · Tap for details")
-                        else -> tr("${filtered.size} 条 · 最新在最上 · 点击查看详情或建规则", "${filtered.size} entries · Newest first · Tap for details")
+                        loading && sourceFilter != LogSourceFilter.App -> t(LogsCopy.LOADING_LOGS)
+                        paused -> LogsCopy.metaPaused(filtered.size)
+                        else -> LogsCopy.metaLive(filtered.size)
                     },
                 )
             }
@@ -293,9 +299,9 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
                     ManisCard {
                         ManisMeta(
                             when {
-                                loading && sourceFilter != LogSourceFilter.App -> tr("正在读取日志…", "Loading logs…")
-                                rawKernel.isEmpty() && appLogs.isEmpty() -> tr("暂无日志：连接一次 VPN 后生成。", "No logs yet; connect VPN to start logging.")
-                                else -> tr("没有符合当前筛选的结果", "No logs match the current filter.")
+                                loading && sourceFilter != LogSourceFilter.App -> t(LogsCopy.LOADING_LOGS)
+                                rawKernel.isEmpty() && appLogs.isEmpty() -> t(LogsCopy.NO_LOGS_YET)
+                                else -> t(LogsCopy.NO_MATCHING_LOGS)
                             },
                         )
                     }
@@ -391,27 +397,27 @@ private fun LogDetailDialog(
     val colors = LocalManisColors.current
     val traffic = entry.parsedTraffic
     ManisDialog(
-        title = if (traffic != null) tr("分流日志详情", "Traffic Log Detail") else tr("日志详情", "Log Detail"),
+        title = if (traffic != null) t(LogsCopy.TRAFFIC_LOG_DETAIL_TITLE) else t(LogsCopy.LOG_DETAIL_TITLE),
         subtitle = "${entry.time} · ${entry.level.uppercase()}",
         onDismiss = onDismiss,
         actions = {
-            ManisButton(tr("复制", "Copy"), onClick = onCopy)
+            ManisButton(t(LogsCopy.COPY), onClick = onCopy)
             Spacer(Modifier.weight(1f))
             if (onCreateRule != null) {
-                ManisButton(tr("新建规则", "Create Rule"), primary = true, onClick = onCreateRule)
+                ManisButton(t(LogsCopy.CREATE_RULE), primary = true, onClick = onCreateRule)
             } else {
-                ManisButton(tr("关闭", "Close"), primary = true, onClick = onDismiss)
+                ManisButton(t(LogsCopy.CLOSE), primary = true, onClick = onDismiss)
             }
         },
     ) {
         if (traffic != null) {
-            ManisInfoRow(tr("协议", "Protocol"), traffic.protocol)
-            ManisInfoRow(tr("目标", "Target"), traffic.targetDisplay)
-            ManisInfoRow(tr("来源", "Source"), traffic.sourceAddr)
-            traffic.process?.let { ManisInfoRow(tr("进程", "Process"), it) }
-            ManisInfoRow(tr("命中规则", "Rule"), traffic.ruleDisplay)
-            traffic.group?.let { ManisInfoRow(tr("策略组", "Group"), it) }
-            ManisInfoRow(tr("出口", "Exit"), traffic.exit)
+            ManisInfoRow(t(LogsCopy.FIELD_PROTOCOL), traffic.protocol)
+            ManisInfoRow(t(LogsCopy.FIELD_TARGET), traffic.targetDisplay)
+            ManisInfoRow(t(LogsCopy.FIELD_SOURCE), traffic.sourceAddr)
+            traffic.process?.let { ManisInfoRow(t(LogsCopy.FIELD_PROCESS), it) }
+            ManisInfoRow(t(LogsCopy.FIELD_RULE), traffic.ruleDisplay)
+            traffic.group?.let { ManisInfoRow(t(LogsCopy.FIELD_GROUP), it) }
+            ManisInfoRow(t(LogsCopy.FIELD_EXIT), traffic.exit)
             ManisDivider()
         }
         Text(
@@ -601,7 +607,8 @@ private fun parseRuleExpression(expr: String?): Pair<String?, String?> {
 private fun splitGroupAndExit(usingPart: String): Pair<String?, String> {
     val open = usingPart.indexOf('[')
     if (open > 0 && usingPart.endsWith(']')) {
-        val group = usingPart.substring(0, open).trim().takeIf { it.isNotEmpty() && it != "全局" }
+        val group = usingPart.substring(0, open).trim()
+            .takeIf { it.isNotEmpty() && !LogsCopy.isHiddenGlobalGroup(it) }
         val inner = usingPart.substring(open + 1, usingPart.length - 1).trim()
         if (inner.isNotEmpty()) {
             val exit = inner.substringAfterLast('[').trimEnd(']').trim()
@@ -613,8 +620,8 @@ private fun splitGroupAndExit(usingPart: String): Pair<String?, String> {
 
 private fun displayMessage(message: String): String =
     TAILSCALE_KEY_REGEX.replace(message, "<redacted-key>")
-        .replace(MANIS_GLOBAL_GROUP_NAME, "全局")
-        .replace(MANIS_EXIT_IP_PROBE_GROUP_NAME, "出口探测")
+        .replace(MANIS_GLOBAL_GROUP_NAME, t(LogsCopy.GLOBAL_GROUP_DISPLAY))
+        .replace(MANIS_EXIT_IP_PROBE_GROUP_NAME, t(LogsCopy.EXIT_PROBE_GROUP_DISPLAY))
 
 private fun formatTime(time: String): String {
     if (time.isBlank()) return "--:--:--"
@@ -643,5 +650,5 @@ private fun readKernelLog(context: android.content.Context): List<String> {
                 .toList()
                 .takeLast(300)
         }
-    }.getOrDefault(listOf(tr("日志读取失败", "Failed to read logs")))
+    }.getOrDefault(listOf(t(LogsCopy.READ_LOGS_FAILED)))
 }

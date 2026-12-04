@@ -73,6 +73,9 @@ import dev.manis.app.data.UpdateManager
 import dev.manis.app.data.UpdateState
 import dev.manis.app.data.Workspace
 import dev.manis.app.data.effectiveProxyDns
+import dev.manis.app.i18n.CommonCopy
+import dev.manis.app.i18n.ConfigCopy
+import dev.manis.app.i18n.t
 
 /** Drill-down destinations reachable from the Settings root list. */
 private enum class SettingsPage {
@@ -88,14 +91,14 @@ private enum class SettingsPage {
 
     val title: String
         get() = when (this) {
-            Root -> tr("设置", "Settings")
-            ProxySources -> tr("订阅与节点", "Subscriptions & Nodes")
-            RemoteRules -> tr("远程规则集", "Remote Rule Sources")
-            Runtime -> tr("路由与内核", "Routing & Core")
-            ProxyDns -> tr("节点域名解析 (DoH)", "Proxy DNS (DoH)")
-            Tailscale -> tr("Tailscale 内网", "Tailscale")
-            ConfigEditor -> tr("配置备份与编辑", "Config Backup & Editor")
-            Updates -> tr("应用更新", "App Updates")
+            Root -> t(ConfigCopy.PAGE_SETTINGS)
+            ProxySources -> t(ConfigCopy.PAGE_PROXY_SOURCES)
+            RemoteRules -> t(ConfigCopy.PAGE_REMOTE_RULES)
+            Runtime -> t(ConfigCopy.PAGE_RUNTIME)
+            ProxyDns -> t(ConfigCopy.PAGE_PROXY_DNS)
+            Tailscale -> t(ConfigCopy.PAGE_TAILSCALE)
+            ConfigEditor -> t(ConfigCopy.PAGE_CONFIG_EDITOR)
+            Updates -> t(ConfigCopy.PAGE_UPDATES)
         }
 }
 
@@ -234,7 +237,8 @@ private fun SettingsRootScreen(
     val config = Workspace.config.value
     val pending = Workspace.pending.value
     val updateState by UpdateManager.state.collectAsState()
-    val currentVersion = remember { UpdateChecker.installedVersion(context).ifBlank { "未知" } }
+    val installedVersion = remember { UpdateChecker.installedVersion(context) }
+    val currentVersion = installedVersion.ifBlank { t(ConfigCopy.UNKNOWN_VERSION) }
     val enabledSubs = config.subscriptions.count { it.enabled }
     val enabledNodes = config.nodes.count { it.enabled }
     val tailscaleEnabled = config.tailscale.enabled
@@ -249,16 +253,16 @@ private fun SettingsRootScreen(
     }
 
     val sourcesSummary = when {
-        pending -> "有未应用更改"
-        config.subscriptions.isEmpty() && config.nodes.isEmpty() -> "未添加"
-        else -> "${config.subscriptions.size} 订阅 · ${config.nodes.size} 节点"
+        pending -> t(ConfigCopy.SOURCES_PENDING)
+        config.subscriptions.isEmpty() && config.nodes.isEmpty() -> t(ConfigCopy.NONE_ADDED)
+        else -> ConfigCopy.sourcesCount(config.subscriptions.size, config.nodes.size)
     }
 
     val kernelVersion = RuntimeState.snapshot?.version?.ifBlank { null }
     val runtimeSummary = if (kernelVersion != null) {
         "${modeLabel(mode)} · $kernelVersion"
     } else {
-        "${modeLabel(mode)}分流"
+        ConfigCopy.modeRoutingLabel(mode)
     }
 
     val (updateLabel, updateTone) = updateSummary(updateState, colors)
@@ -300,7 +304,7 @@ private fun SettingsRootScreen(
                             PendingApplyBanner(
                                 onApply = {
                                     applyWorkspace(context)
-                                    onMessage("已应用配置更改")
+                                    onMessage(t(ConfigCopy.APPLIED_CHANGES))
                                 },
                             )
                         }
@@ -309,21 +313,18 @@ private fun SettingsRootScreen(
 
                 item(key = "network") {
                     val remoteSummary = if (config.remoteRuleSources.isEmpty()) {
-                        tr("未添加", "None")
+                        t(ConfigCopy.NONE_ADDED)
                     } else {
                         val enabledCount = config.remoteRuleSources.count { it.enabled }
-                        tr("$enabledCount / ${config.remoteRuleSources.size} 启用", "$enabledCount / ${config.remoteRuleSources.size} active")
+                        ConfigCopy.remoteRulesSummary(enabledCount, config.remoteRuleSources.size)
                     }
                     SettingsGroup(
-                        header = tr("代理与网络", "Proxy & Network"),
-                        footer = tr(
-                            "支持订阅节点、远程规则集与节点 DoH 解析；规则匹配顺序可在「规则」页调整。",
-                            "Manage subscriptions, remote rule sets, and proxy DoH resolvers; adjust rule priority in Rules.",
-                        ),
+                        header = t(ConfigCopy.SECTION_PROXY_AND_NETWORK),
+                        footer = t(ConfigCopy.SECTION_PROXY_AND_NETWORK_FOOTER),
                     ) {
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_layers,
-                            title = tr("订阅与节点", "Subscriptions & Nodes"),
+                            title = t(ConfigCopy.PAGE_PROXY_SOURCES),
                             value = sourcesSummary,
                             valueColor = if (pending) colors.actionPrimary else colors.textTertiary,
                             onClick = { onOpenPage(SettingsPage.ProxySources) },
@@ -331,36 +332,33 @@ private fun SettingsRootScreen(
                         SettingsInsetDivider()
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_map,
-                            title = tr("远程规则集", "Remote Rule Sources"),
+                            title = t(ConfigCopy.PAGE_REMOTE_RULES),
                             value = remoteSummary,
                             onClick = { onOpenPage(SettingsPage.RemoteRules) },
                         )
                         SettingsInsetDivider()
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_sliders,
-                            title = tr("路由与内核", "Routing & Core"),
+                            title = t(ConfigCopy.PAGE_RUNTIME),
                             value = runtimeSummary,
                             onClick = { onOpenPage(SettingsPage.Runtime) },
                         )
                         SettingsInsetDivider()
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_globe,
-                            title = tr("节点域名解析 (DoH)", "Proxy DNS (DoH)"),
+                            title = t(ConfigCopy.PAGE_PROXY_DNS),
                             value = proxyDnsShortLabel(config),
                             onClick = { onOpenPage(SettingsPage.ProxyDns) },
                         )
                         SettingsInsetDivider()
                         val tailscaleSummary = when {
-                            !config.tailscale.enabled -> tr("未启用", "Off")
-                            config.tailscale.subnetCidrs.isEmpty() -> tr("已启用", "On")
-                            else -> tr(
-                                "已启用 · ${config.tailscale.subnetCidrs.size} 个子网",
-                                "On · ${config.tailscale.subnetCidrs.size} subnets",
-                            )
+                            !config.tailscale.enabled -> t(ConfigCopy.TAILSCALE_OFF)
+                            config.tailscale.subnetCidrs.isEmpty() -> t(ConfigCopy.TAILSCALE_ON)
+                            else -> ConfigCopy.tailscaleOnWithSubnets(config.tailscale.subnetCidrs.size)
                         }
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_layers,
-                            title = tr("Tailscale 内网", "Tailscale"),
+                            title = t(ConfigCopy.PAGE_TAILSCALE),
                             value = tailscaleSummary,
                             valueColor = if (config.tailscale.enabled) colors.statusSuccess else colors.textTertiary,
                             onClick = { onOpenPage(SettingsPage.Tailscale) },
@@ -369,17 +367,17 @@ private fun SettingsRootScreen(
                 }
 
                 item(key = "preferences") {
-                    SettingsGroup(header = tr("外观与偏好", "Appearance & Preferences")) {
+                    SettingsGroup(header = t(ConfigCopy.SECTION_APPEARANCE_AND_PREFS)) {
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_palette,
-                            title = tr("外观", "Appearance"),
+                            title = t(ConfigCopy.APPEARANCE),
                             value = appearanceLabel(UiPrefs.dark.value),
                             onClick = { onOpenModal(SettingsModal.Appearance) },
                         )
                         SettingsInsetDivider()
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_language,
-                            title = tr("语言", "Language"),
+                            title = t(ConfigCopy.LANGUAGE),
                             value = languageDisplayLabel(UiPrefs.language.value),
                             onClick = { onOpenModal(SettingsModal.Language) },
                         )
@@ -387,27 +385,27 @@ private fun SettingsRootScreen(
                 }
 
                 item(key = "data") {
-                    SettingsGroup(header = tr("数据与诊断", "Data & Diagnostics")) {
+                    SettingsGroup(header = t(ConfigCopy.SECTION_DATA_AND_DIAGNOSTICS)) {
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_backup,
-                            title = tr("备份与恢复", "Backup & Restore"),
+                            title = t(ConfigCopy.BACKUP_AND_RESTORE),
                             value = "JSONC",
                             onClick = { onOpenPage(SettingsPage.ConfigEditor) },
                         )
                         SettingsInsetDivider()
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_terminal,
-                            title = tr("内核日志", "Logs"),
+                            title = t(ConfigCopy.CORE_LOGS),
                             onClick = onOpenLogs,
                         )
                     }
                 }
 
                 item(key = "about") {
-                    SettingsGroup(header = tr("关于", "About")) {
+                    SettingsGroup(header = t(ConfigCopy.SECTION_ABOUT)) {
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_download,
-                            title = tr("应用更新", "App Updates"),
+                            title = t(ConfigCopy.PAGE_UPDATES),
                             value = updateLabel,
                             valueColor = updateTone,
                             onClick = { onOpenPage(SettingsPage.Updates) },
@@ -415,7 +413,7 @@ private fun SettingsRootScreen(
                         SettingsInsetDivider()
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_info,
-                            title = tr("关于 Manis", "About Manis"),
+                            title = t(ConfigCopy.ABOUT_MANIS),
                             value = currentVersion,
                             onClick = { onOpenModal(SettingsModal.About) },
                         )
@@ -452,17 +450,17 @@ private fun SettingsStatusHero(
         dark -> colors.actionPrimary
         else -> colors.actionOnPrimary
     }
-    val title = if (connected) "Manis 已连接" else "Manis 未连接"
+    val title = if (connected) t(ConfigCopy.HERO_CONNECTED) else t(ConfigCopy.HERO_DISCONNECTED)
     val subtitle = when {
-        connected -> "${modeLabel(mode)}分流 · ${activeExit ?: "本机 VPN"}"
-        enabledSubs == 0 && enabledNodes == 0 && tailscaleEnabled -> "Tailscale 内网已就绪"
-        hasSources -> "$enabledSubs 个订阅 · $enabledNodes 个节点"
-        else -> "添加订阅或节点后开启"
+        connected -> ConfigCopy.heroConnectedSubtitle(mode, activeExit)
+        enabledSubs == 0 && enabledNodes == 0 && tailscaleEnabled -> t(ConfigCopy.HERO_TAILSCALE_READY)
+        hasSources -> ConfigCopy.heroSourcesSubtitle(enabledSubs, enabledNodes)
+        else -> t(ConfigCopy.HERO_EMPTY_SUBTITLE)
     }
     val actionLabel = when {
-        connected -> "断开"
-        hasSources -> "开启"
-        else -> "去添加"
+        connected -> t(ConfigCopy.ACTION_DISCONNECT)
+        hasSources -> t(ConfigCopy.ACTION_CONNECT)
+        else -> t(ConfigCopy.ACTION_ADD_SOURCES)
     }
 
     SettingsInsetCard {
@@ -543,14 +541,14 @@ private fun PendingApplyBanner(onApply: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
         ) {
             Text(
-                "配置有未应用的更改",
+                t(ConfigCopy.PENDING_CHANGES_BANNER),
                 style = ManisType.label,
                 color = colors.actionPrimary,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            ManisButton("应用", primary = true, onClick = onApply)
+            ManisButton(t(ConfigCopy.ACTION_APPLY), primary = true, onClick = onApply)
         }
     }
 }
@@ -569,9 +567,9 @@ private fun ProxySourcesSubpage(
             onBack = onBack,
             trailing = {
                 if (pending) {
-                    ManisButton("应用", primary = true, onClick = {
+                    ManisButton(t(ConfigCopy.ACTION_APPLY), primary = true, onClick = {
                         applyWorkspace(context)
-                        onMessage("已应用工作区")
+                        onMessage(t(ConfigCopy.WORKSPACE_APPLIED))
                     })
                 }
             },
@@ -625,24 +623,24 @@ private fun RuntimeSubpage(
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 item(key = "routing-mode") {
-                    SettingsGroup(header = "路由模式") {
+                    SettingsGroup(header = t(ConfigCopy.SECTION_ROUTING_MODE)) {
                         SettingsChoiceRow(
-                            title = "规则分流",
-                            subtitle = "按规则匹配直连或代理（推荐）",
+                            title = t(ConfigCopy.ROUTING_RULE_TITLE),
+                            subtitle = t(ConfigCopy.ROUTING_RULE_SUBTITLE),
                             selected = mode != "global" && mode != "direct",
                             onClick = { onModeSelect("rule") },
                         )
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsChoiceRow(
-                            title = "全局代理",
-                            subtitle = "所有流量经所选出口节点转发",
+                            title = t(ConfigCopy.ROUTING_GLOBAL_TITLE),
+                            subtitle = t(ConfigCopy.ROUTING_GLOBAL_SUBTITLE),
                             selected = mode == "global",
                             onClick = { onModeSelect("global") },
                         )
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsChoiceRow(
-                            title = "直连模式",
-                            subtitle = "全部流量直接连接，不经过代理节点",
+                            title = t(ConfigCopy.ROUTING_DIRECT_TITLE),
+                            subtitle = t(ConfigCopy.ROUTING_DIRECT_SUBTITLE),
                             selected = mode == "direct",
                             onClick = { onModeSelect("direct") },
                         )
@@ -651,62 +649,62 @@ private fun RuntimeSubpage(
 
                 item(key = "kernel-info") {
                     SettingsGroup(
-                        header = "运行状态",
-                        footer = RuntimeState.summary.ifBlank { "开启代理后将在此展示内核运行摘要。" },
+                        header = t(ConfigCopy.SECTION_RUNTIME_STATUS),
+                        footer = RuntimeState.summary.ifBlank { t(ConfigCopy.RUNTIME_STATUS_EMPTY_FOOTER) },
                     ) {
                         SettingsValueRow(
-                            title = "连接状态",
+                            title = t(ConfigCopy.LABEL_CONNECTION_STATUS),
                             trailing = {
                                 ManisPill(
-                                    if (connected) "已连接" else "未连接",
+                                    if (connected) t(ConfigCopy.STATUS_CONNECTED) else t(ConfigCopy.STATUS_DISCONNECTED),
                                     if (connected) ManisTone.Success else ManisTone.Neutral,
                                 )
                             },
                         )
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsValueRow(
-                            title = "内核版本",
+                            title = t(ConfigCopy.LABEL_CORE_VERSION),
                             value = RuntimeState.snapshot?.version?.ifBlank { "—" } ?: "—",
                         )
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsValueRow(
-                            title = "工作区",
-                            value = "${config.subscriptions.size} 订阅 · ${config.nodes.size} 节点",
+                            title = t(ConfigCopy.LABEL_WORKSPACE),
+                            value = ConfigCopy.sourcesCount(config.subscriptions.size, config.nodes.size),
                         )
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsValueRow(
-                            title = "策略组",
-                            value = "${config.groups.size} 组",
+                            title = t(ConfigCopy.LABEL_POLICY_GROUPS),
+                            value = ConfigCopy.groupCount(config.groups.size),
                         )
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsValueRow(
-                            title = "设备 ABI",
+                            title = t(ConfigCopy.LABEL_DEVICE_ABI),
                             value = abi,
                         )
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsValueRow(
-                            title = "数据目录",
+                            title = t(ConfigCopy.LABEL_DATA_DIR),
                             value = "files/mihomo",
                         )
                     }
                 }
 
                 item(key = "reload") {
-                    SettingsGroup(header = "操作") {
+                    SettingsGroup(header = t(ConfigCopy.SECTION_ACTIONS)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 54.dp)
                                 .clickable {
                                     applyWorkspace(context)
-                                    onMessage("已重新载入配置")
+                                    onMessage(t(ConfigCopy.CONFIG_RELOADED))
                                 }
                                 .padding(horizontal = ManisDimens.spaceLg),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
                             Text(
-                                "重新载入配置",
+                                t(ConfigCopy.ACTION_RELOAD_CONFIG),
                                 style = ManisType.body.copy(fontWeight = FontWeight.Medium),
                                 color = colors.actionPrimary,
                             )
@@ -749,14 +747,14 @@ private fun UpdatesSubpage(
 private fun AppearanceSheet(onDismiss: () -> Unit) {
     val current = UiPrefs.dark.value
     SettingsBottomSheet(
-        title = "外观",
-        subtitle = "本地保存，重启后自动保持",
+        title = t(ConfigCopy.APPEARANCE),
+        subtitle = t(ConfigCopy.APPEARANCE_SUBTITLE),
         onDismiss = onDismiss,
     ) {
         SettingsInsetCard {
             SettingsChoiceRow(
-                title = "跟随系统",
-                subtitle = "自动匹配系统浅色与深色模式",
+                title = t(ConfigCopy.APPEARANCE_SYSTEM),
+                subtitle = t(ConfigCopy.APPEARANCE_SYSTEM_SUBTITLE),
                 selected = current == null,
                 onClick = {
                     UiPrefs.setDark(null)
@@ -765,7 +763,7 @@ private fun AppearanceSheet(onDismiss: () -> Unit) {
             )
             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
             SettingsChoiceRow(
-                title = "浅色",
+                title = t(CommonCopy.THEME_LIGHT),
                 selected = current == false,
                 onClick = {
                     UiPrefs.setDark(false)
@@ -774,7 +772,7 @@ private fun AppearanceSheet(onDismiss: () -> Unit) {
             )
             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
             SettingsChoiceRow(
-                title = "深色",
+                title = t(CommonCopy.THEME_DARK),
                 selected = current == true,
                 onClick = {
                     UiPrefs.setDark(true)
@@ -789,14 +787,14 @@ private fun AppearanceSheet(onDismiss: () -> Unit) {
 private fun LanguageSheet(onDismiss: () -> Unit) {
     val current = UiPrefs.language.value
     SettingsBottomSheet(
-        title = tr("语言", "Language"),
-        subtitle = tr("即时生效，重启后保持", "Applies immediately and persists across restarts"),
+        title = t(ConfigCopy.LANGUAGE),
+        subtitle = t(ConfigCopy.LANGUAGE_SUBTITLE),
         onDismiss = onDismiss,
     ) {
         SettingsInsetCard {
             SettingsChoiceRow(
-                title = tr("跟随系统", "System"),
-                subtitle = tr("自动跟随 Android 系统语言", "Follow Android system language"),
+                title = t(CommonCopy.LANGUAGE_SYSTEM),
+                subtitle = t(ConfigCopy.LANGUAGE_SYSTEM_SUBTITLE),
                 selected = current == "system",
                 onClick = {
                     UiPrefs.setLanguage("system")
@@ -805,7 +803,7 @@ private fun LanguageSheet(onDismiss: () -> Unit) {
             )
             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
             SettingsChoiceRow(
-                title = "简体中文",
+                title = languageDisplayLabel("zh"),
                 selected = current == "zh",
                 onClick = {
                     UiPrefs.setLanguage("zh")
@@ -814,7 +812,7 @@ private fun LanguageSheet(onDismiss: () -> Unit) {
             )
             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
             SettingsChoiceRow(
-                title = "English",
+                title = languageDisplayLabel("en"),
                 selected = current == "en",
                 onClick = {
                     UiPrefs.setLanguage("en")
@@ -831,7 +829,7 @@ private fun AboutSheet(
     onMessage: (String) -> Unit,
 ) {
     SettingsBottomSheet(
-        title = "关于 Manis",
+        title = t(ConfigCopy.ABOUT_MANIS),
         onDismiss = onDismiss,
     ) {
         AboutSheetContent(onMessage = onMessage)
@@ -865,7 +863,7 @@ internal fun SettingsTopBar(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
+                    contentDescription = t(CommonCopy.BACK),
                     modifier = Modifier.size(22.dp),
                     tint = colors.textPrimary,
                 )
@@ -1118,7 +1116,7 @@ internal fun SettingsChoiceRow(
         if (selected) {
             Icon(
                 painter = painterResource(R.drawable.ic_check),
-                contentDescription = "已选中",
+                contentDescription = t(ConfigCopy.SELECTED_CONTENT_DESC),
                 modifier = Modifier.size(18.dp),
                 tint = colors.actionPrimary,
             )
@@ -1195,7 +1193,7 @@ private fun SettingsBottomSheet(
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_close),
-                        contentDescription = "关闭",
+                        contentDescription = t(ConfigCopy.CLOSE_CONTENT_DESC),
                         modifier = Modifier.size(20.dp),
                         tint = colors.textSecondary,
                     )
@@ -1207,35 +1205,31 @@ private fun SettingsBottomSheet(
 }
 
 private fun appearanceLabel(dark: Boolean?): String = when (dark) {
-    true -> tr("深色", "Dark")
-    false -> tr("浅色", "Light")
-    null -> tr("跟随系统", "System")
+    true -> t(CommonCopy.THEME_DARK)
+    false -> t(CommonCopy.THEME_LIGHT)
+    null -> t(ConfigCopy.APPEARANCE_SYSTEM)
 }
 
-private fun modeLabel(mode: String): String = when (mode) {
-    "global" -> tr("全局", "Global")
-    "direct" -> tr("直连", "Direct")
-    else -> tr("规则", "Rule")
-}
+private fun modeLabel(mode: String): String = CommonCopy.routeModeLabel(mode)
 
 private fun proxyDnsShortLabel(config: MobileConfig): String {
     val effective = effectiveProxyDns(config)
     return when {
         effective.source == ProxyDnsSourceKind.Custom ->
-            tr("${effective.enabledCount} 条生效 · 自定义", "${effective.enabledCount} active · Custom")
+            ConfigCopy.proxyDnsActiveCustom(effective.enabledCount)
         effective.source == ProxyDnsSourceKind.Subscription ->
-            tr("${effective.enabledCount} 条生效", "${effective.enabledCount} active")
-        config.proxyDns == PROXY_DNS_SYSTEM -> tr("本机 DNS", "System DNS")
-        else -> tr("${effective.enabledCount} 条生效", "${effective.enabledCount} active")
+            ConfigCopy.proxyDnsActive(effective.enabledCount)
+        config.proxyDns == PROXY_DNS_SYSTEM -> t(ConfigCopy.PROXY_DNS_SYSTEM)
+        else -> ConfigCopy.proxyDnsActive(effective.enabledCount)
     }
 }
 
 private fun updateSummary(state: UpdateState, colors: ManisColors): Pair<String, Color> = when (state) {
     UpdateState.Idle -> "" to colors.textTertiary
-    UpdateState.Checking -> tr("检查中…", "Checking…") to colors.textTertiary
-    UpdateState.UpToDate -> tr("已是最新", "Up to date") to colors.textTertiary
-    is UpdateState.Available -> tr("新版本 ${state.update.version}", "Update ${state.update.version}") to colors.actionPrimary
-    is UpdateState.Downloading -> tr("下载中 ${state.progress}%", "Downloading ${state.progress}%") to colors.actionPrimary
-    is UpdateState.Ready -> tr("可安装", "Ready to install") to colors.statusSuccess
-    is UpdateState.Failed -> tr("检查失败", "Check failed") to colors.statusError
+    UpdateState.Checking -> t(ConfigCopy.UPDATE_CHECKING) to colors.textTertiary
+    UpdateState.UpToDate -> t(ConfigCopy.UPDATE_UP_TO_DATE) to colors.textTertiary
+    is UpdateState.Available -> ConfigCopy.updateAvailable(state.update.version) to colors.actionPrimary
+    is UpdateState.Downloading -> ConfigCopy.updateDownloading(state.progress) to colors.actionPrimary
+    is UpdateState.Ready -> t(ConfigCopy.UPDATE_READY) to colors.statusSuccess
+    is UpdateState.Failed -> t(ConfigCopy.UPDATE_FAILED) to colors.statusError
 }

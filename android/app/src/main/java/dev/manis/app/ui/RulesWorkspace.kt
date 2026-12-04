@@ -85,6 +85,8 @@ import dev.manis.app.data.RuleEntry
 import dev.manis.app.data.RuleGroupEntry
 import dev.manis.app.data.Workspace
 import dev.manis.app.data.nextRuleGroupId
+import dev.manis.app.i18n.RulesCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,9 +100,6 @@ private data class GroupEditor(val group: RuleGroupEntry, val saved: Boolean)
 
 /** The manual section is one more pipeline step, under a key no generated group id can take. */
 private const val ManualSectionKey = "manual"
-private const val ManualSectionTitle = "手动规则"
-
-private const val RulesHelp = "从上到下匹配：先规则组，后手动规则，最后落到兜底。"
 
 /** One pipeline header, and the 8dp list gap under every row. */
 private val PipelineHeaderHeight = ManisDimens.rowHeight
@@ -255,11 +254,11 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
 
     Column(Modifier.fillMaxSize().background(colors.surfaceBase)) {
         ManisPageHeader(
-            title = tr("分流规则", "Routing Rules"),
+            title = t(RulesCopy.TITLE),
             trailing = {
                 CompositionLocalProvider(LocalManisTightActions provides true) {
                     ManisButton(
-                        tr("远程", "Remote"),
+                        t(RulesCopy.ACTION_REMOTE),
                         modifier = Modifier.widthIn(min = 56.dp),
                         onClick = {
                             remoteEditor = null
@@ -268,7 +267,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                     )
                     Spacer(Modifier.width(ManisDimens.spaceXs))
                     ManisButton(
-                        tr("新建组", "New Group"),
+                        t(RulesCopy.ACTION_NEW_GROUP),
                         modifier = Modifier.widthIn(min = 64.dp),
                         onClick = {
                             groupEditor = GroupEditor(
@@ -286,7 +285,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                         pending = pending,
                         onApply = {
                             applyWorkspace(context)
-                            onMessage(tr("已应用工作区", "Workspace applied"))
+                            onMessage(t(RulesCopy.WORKSPACE_APPLIED))
                         },
                     )
                 }
@@ -313,17 +312,17 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
             ) {
                 item(key = "rules-meta") {
                     val meta = buildString {
-                        append(tr("${config.ruleGroups.size} 本地组", "${config.ruleGroups.size} local"))
+                        append(RulesCopy.localGroupCount(config.ruleGroups.size))
                         if (config.remoteRuleSources.isNotEmpty()) {
                             append(" · ")
-                            append(tr("${config.remoteRuleSources.size} 远程集 ($totalRemoteRules)", "${config.remoteRuleSources.size} remote ($totalRemoteRules)"))
+                            append(RulesCopy.remoteSourceCount(config.remoteRuleSources.size, totalRemoteRules))
                         }
                         append(" · ")
-                        append(tr("${config.ruleEntries.size} 条", "${config.ruleEntries.size} rules"))
+                        append(RulesCopy.ruleCount(config.ruleEntries.size))
                     }
                     PipelineMeta(
                         meta = meta,
-                        hint = tr("自上而下依次匹配", "Top-to-bottom priority"),
+                        hint = t(RulesCopy.PRIORITY_HINT),
                     )
                 }
 
@@ -398,7 +397,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                             if (expanded) {
                                 if (rules.isEmpty()) {
                                     item(key = "group-empty-${localGroup.id}") {
-                                        PipelineNote(tr("这个组还没有规则。", "No rules in this group yet."))
+                                        PipelineNote(t(RulesCopy.GROUP_EMPTY))
                                     }
                                 } else {
                                     ruleRows(
@@ -426,7 +425,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                                         onClick = {
                                             ruleEditor = RuleEditor(null, RuleEntry(groupId = localGroup.id))
                                         },
-                                        extraLabel = tr("组设置", "Group Settings"),
+                                        extraLabel = t(RulesCopy.GROUP_SETTINGS),
                                         onExtra = { groupEditor = GroupEditor(localGroup, saved = true) },
                                     )
                                 }
@@ -441,7 +440,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                                     order = orderLabel(blockIndex + 1),
                                     title = remoteSource.name,
                                     target = policyLabel(remoteSource.target),
-                                    meta = tr("远程 · ${remoteSource.ruleCount} 条", "Remote · ${remoteSource.ruleCount}"),
+                                    meta = RulesCopy.remoteMeta(remoteSource.ruleCount),
                                     titleColor = if (remoteSource.enabled) colors.textPrimary else colors.textTertiary,
                                     expanded = expanded,
                                     dragging = draggingBlockKey == remoteSource.id,
@@ -517,9 +516,9 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                                                 refreshingRemoteId = null
                                                 res.onSuccess { count ->
                                                     applyWorkspace(context)
-                                                    onMessage(tr("已更新「${remoteSource.name}」（$count 条）", "Updated ${remoteSource.name} ($count rules)"))
+                                                    onMessage(RulesCopy.updatedRemote(remoteSource.name, count))
                                                 }.onFailure { err ->
-                                                    onMessage(tr("刷新失败：${err.message}", "Refresh failed: ${err.message}"))
+                                                    onMessage(RulesCopy.refreshFailed(err.message))
                                                 }
                                             }
                                         },
@@ -537,9 +536,9 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                             item(key = "block-$MANUAL_RULE_BLOCK_KEY") {
                                 PipelineCard(
                                     order = orderLabel(blockIndex + 1),
-                                    title = tr(ManualSectionTitle, "Manual Rules"),
+                                    title = t(RulesCopy.MANUAL_RULES),
                                     target = null,
-                                    meta = tr("${manualRules.size} 条", "${manualRules.size} rules"),
+                                    meta = RulesCopy.ruleCount(manualRules.size),
                                     expanded = manualExpanded,
                                     dragging = draggingBlockKey == MANUAL_RULE_BLOCK_KEY,
                                     modifier = if (draggingBlockKey == null) Modifier.animateItem() else Modifier,
@@ -595,7 +594,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                                         }
                                     } else {
                                         item(key = "rules-manual-empty") {
-                                            PipelineNote(tr("还没有手动规则。", "No manual rules yet."))
+                                            PipelineNote(t(RulesCopy.MANUAL_EMPTY))
                                         }
                                     }
                                 } else {
@@ -635,23 +634,20 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                         policies = policyOptions(config),
                         onSelectTarget = { selected ->
                             Workspace.update { it.copy(defaultRuleTarget = selected) }
-                            onMessage(tr("默认兜底已设为 ${policyLabel(selected)}，点「应用」生效", "Fallback set to ${policyLabel(selected)}"))
+                            onMessage(RulesCopy.fallbackUpdated(policyLabel(selected)))
                         },
                     )
                 }
                 item(key = "rules-help") {
                     ManisMeta(
-                        tr(
-                            "从上到下依次匹配本地规则组、远程规则集与手动规则，未命中的流量落入底部 FINAL 兜底。",
-                            "Matched top-to-bottom across local groups, remote rule sets, and manual rules, falling back to FINAL.",
-                        ),
+                        t(RulesCopy.RULES_PIPELINE_HELP),
                         maxLines = 2,
                     )
                 }
                 if (RuntimeState.warnings.isNotEmpty()) {
                     item(key = "rules-warnings") {
                         ManisCard {
-                            Text(tr("解析提示", "Compiler Notices"), style = ManisType.label, color = colors.textPrimary)
+                            Text(t(RulesCopy.COMPILER_NOTICES), style = ManisType.label, color = colors.textPrimary)
                             RuntimeState.warnings.take(8).forEach { warning ->
                                 ManisMeta(warning, color = colors.statusWarning)
                             }
@@ -672,7 +668,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
             }
             val draggedTitle = when (val key = draggingBlockKey) {
                 null -> null
-                MANUAL_RULE_BLOCK_KEY -> tr(ManualSectionTitle, "Manual Rules") to null
+                MANUAL_RULE_BLOCK_KEY -> t(RulesCopy.MANUAL_RULES) to null
                 else -> localById[key]?.let { it.name to policyLabel(it.policy) }
                     ?: remoteById[key]?.let { it.name to policyLabel(it.target) }
             }
@@ -730,7 +726,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                 val existingRules = Workspace.config.value.ruleEntries
                 saveEntries(existingRules.filterNot { it.id == state.entry.id })
                 ruleEditor = null
-                onMessage("规则已删除")
+                onMessage(t(RulesCopy.RULE_DELETED))
             },
             onConfirm = { entry ->
                 val existingRules = Workspace.config.value.ruleEntries
@@ -742,7 +738,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                     },
                 )
                 ruleEditor = null
-                onMessage("规则已保存，点「应用」生效")
+                onMessage(t(RulesCopy.RULE_SAVED))
             },
         )
     }
@@ -764,7 +760,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                     )
                 }
                 groupEditor = null
-                onMessage("规则组已删除")
+                onMessage(t(RulesCopy.GROUP_DELETED))
             },
             onConfirm = { group ->
                 Workspace.update { current ->
@@ -785,7 +781,7 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                     current.copy(ruleGroups = nextGroups, ruleGroupOrder = nextOrder)
                 }
                 groupEditor = null
-                onMessage(tr("规则组已保存，点「应用」生效", "Rule group saved"))
+                onMessage(t(RulesCopy.GROUP_SAVED))
             },
         )
     }
@@ -819,20 +815,20 @@ fun RulesWorkspace(onMessage: (String) -> Unit) {
                 creatingRemote = false
                 remoteEditor = null
                 if (!isEdit || urlChanged) {
-                    onMessage(tr("已保存，正在下载规则集…", "Saved, downloading rule list…"))
+                    onMessage(t(RulesCopy.REMOTE_SAVED_DOWNLOADING))
                     scope.launch {
                         val res = withContext(Dispatchers.IO) {
                             RemoteRuleCache.refreshOne(context, saved)
                         }
                         res.onSuccess { count ->
                             applyWorkspace(context)
-                            onMessage(tr("规则集已就绪（$count 条）并应用", "Rule set ready ($count rules)"))
+                            onMessage(RulesCopy.remoteReady(count))
                         }.onFailure { err ->
-                            onMessage(tr("下载失败：${err.message}", "Download failed: ${err.message}"))
+                            onMessage(RulesCopy.downloadFailed(err.message))
                         }
                     }
                 } else {
-                    onMessage(tr("远程规则集已更新，点「应用」生效", "Remote rule source updated"))
+                    onMessage(t(RulesCopy.REMOTE_UPDATED))
                 }
             },
         )
@@ -984,7 +980,7 @@ private fun PipelineCard(
                 )
                 when {
                     target != null -> ManisPill(
-                        if (count > 0) "→ $target · $count 条" else "→ $target",
+                        RulesCopy.targetWithOptionalCount(target, count),
                         ManisTone.Route,
                     )
                     meta != null -> Text(
@@ -1007,7 +1003,7 @@ private fun PipelineCard(
             if (onToggleExpanded != null) {
                 ManisIconButton(
                     icon = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = if (expanded) t(RulesCopy.COLLAPSE) else t(RulesCopy.EXPAND),
                     onClick = onToggleExpanded,
                     rotationDegrees = if (expanded) 180f else 0f,
                 )
@@ -1019,7 +1015,7 @@ private fun PipelineCard(
 }
 
 /**
- * The grip: drag it to reorder, or tap it for the 上移 / 下移 menu. Both paths end in the same
+ * The grip: drag it to reorder, or tap it for the Move up / Move down menu. Both paths end in the same
  * order state, and the menu is what makes the reorder reachable with a single pointer.
  */
 @Composable
@@ -1059,7 +1055,7 @@ private fun PipelineGrip(
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_drag_handle),
-                contentDescription = "拖动排序，或点按打开排序菜单",
+                contentDescription = t(RulesCopy.DRAG_REORDER_DESC),
                 modifier = Modifier.size(24.dp),
                 tint = colors.textTertiary,
             )
@@ -1088,7 +1084,7 @@ private fun ReorderMenu(
     DropdownMenuItem(
         text = {
             Text(
-                "上移优先级",
+                t(RulesCopy.MOVE_UP_PRIORITY),
                 style = ManisType.body,
                 color = if (canMoveUp) colors.textPrimary else colors.textTertiary,
             )
@@ -1099,7 +1095,7 @@ private fun ReorderMenu(
     DropdownMenuItem(
         text = {
             Text(
-                "下移优先级",
+                t(RulesCopy.MOVE_DOWN_PRIORITY),
                 style = ManisType.body,
                 color = if (canMoveDown) colors.textPrimary else colors.textTertiary,
             )
@@ -1108,7 +1104,7 @@ private fun ReorderMenu(
         onClick = onMoveDown,
     )
     DropdownMenuItem(
-        text = { Text("组设置", style = ManisType.body, color = colors.textPrimary) },
+        text = { Text(t(RulesCopy.GROUP_SETTINGS), style = ManisType.body, color = colors.textPrimary) },
         onClick = onSettings,
     )
 }
@@ -1141,23 +1137,23 @@ private fun RemoteRulePreviewCard(
             Box(Modifier.weight(1f)) {
                 ManisMeta(
                     source.updatedAtEpochSecs?.let {
-                        tr("更新于 ${formatShortUpdatedTime(it)}", "Updated ${formatShortUpdatedTime(it)}")
-                    } ?: tr("尚未下载缓存", "Not downloaded yet"),
+                        RulesCopy.updatedAt(formatShortUpdatedTime(it))
+                    } ?: t(RulesCopy.NOT_DOWNLOADED_YET),
                 )
             }
             SmallChipAction(
-                label = if (refreshing) tr("刷新中…", "Refreshing…") else tr("刷新", "Refresh"),
+                label = if (refreshing) t(RulesCopy.REFRESHING) else t(RulesCopy.REFRESH),
                 danger = false,
                 onClick = onRefresh,
             )
             SmallChipAction(
-                label = tr("编辑源", "Edit"),
+                label = t(RulesCopy.EDIT_SOURCE),
                 danger = false,
                 onClick = onEdit,
             )
         }
         if (preview.isEmpty()) {
-            ManisMeta(tr("点击「刷新」下载此远程规则集内容。", "Tap Refresh to download this rule set."))
+            ManisMeta(t(RulesCopy.TAP_REFRESH_REMOTE))
         } else {
             preview.forEachIndexed { idx, rule ->
                 if (idx > 0) ManisDivider()
@@ -1183,12 +1179,7 @@ private fun RemoteRulePreviewCard(
                 }
             }
             if (source.ruleCount > preview.size) {
-                ManisMeta(
-                    tr(
-                        "仅预览前 ${preview.size} 条（共 ${source.ruleCount} 条已全部生效）",
-                        "Showing first ${preview.size} of ${source.ruleCount} active rules",
-                    ),
-                )
+                ManisMeta(RulesCopy.previewTruncated(preview.size, source.ruleCount))
             }
         }
     }
@@ -1229,13 +1220,13 @@ private fun FallbackCard(
             OrderBadge("END")
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    tr("FINAL · 默认兜底", "FINAL · Default Fallback"),
+                    t(RulesCopy.FALLBACK_TITLE),
                     style = ManisType.label,
                     color = colors.textPrimary,
                     maxLines = 1,
                 )
                 Text(
-                    tr("点击切换未命中规则时的默认策略", "Tap to change fallback policy for unmatched traffic"),
+                    t(RulesCopy.FALLBACK_SUBTITLE),
                     style = ManisType.metadata,
                     color = colors.textTertiary,
                     maxLines = 2,
@@ -1318,7 +1309,7 @@ private fun PipelineRuleRow(
             ManisPill(rule.kind, ManisTone.Neutral)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    if (rule.kind == "FINAL") "所有剩余流量" else rule.value,
+                    if (rule.kind == "FINAL") t(RulesCopy.FINAL_ALL_REMAINING) else rule.value,
                     style = ManisType.data,
                     color = if (rule.enabled) colors.textPrimary else colors.textTertiary,
                     maxLines = 1,
@@ -1379,7 +1370,7 @@ private fun PipelineAddRow(
             .padding(start = ManisDimens.spaceLg + ManisDimens.spaceMd, end = ManisDimens.spaceSm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("＋ 添加规则", style = ManisType.metadata, color = colors.textSecondary, maxLines = 1)
+        Text(t(RulesCopy.ADD_RULE_ROW), style = ManisType.metadata, color = colors.textSecondary, maxLines = 1)
         if (extraLabel != null && onExtra != null) {
             Spacer(Modifier.weight(1f))
             // The group's own settings sit with its content, so a header tap means one thing.
@@ -1392,8 +1383,8 @@ private fun PipelineAddRow(
 @Composable
 private fun EmptyRules(onAdd: () -> Unit) {
     ManisCard {
-        ManisMeta("还没有规则。添加一条 DOMAIN-SUFFIX 或 IP-CIDR 规则即可开始。")
-        ManisButton("添加规则", primary = true, onClick = onAdd)
+        ManisMeta(t(RulesCopy.EMPTY_RULES_HINT))
+        ManisButton(t(RulesCopy.ADD_RULE), primary = true, onClick = onAdd)
     }
 }
 
@@ -1416,7 +1407,7 @@ private fun RulesApplyAction(pending: Boolean, onApply: () -> Unit) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(colors.statusWarning))
         }
         Text(
-            "应用",
+            t(RulesCopy.ACTION_APPLY),
             style = ManisType.label,
             color = if (pending) colors.actionOnPrimary else colors.textTertiary,
             maxLines = 1,
@@ -1482,7 +1473,7 @@ internal fun EditorSheet(
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_close),
-                        contentDescription = "关闭",
+                        contentDescription = t(RulesCopy.CLOSE),
                         modifier = Modifier.size(20.dp),
                         tint = colors.textSecondary,
                     )
@@ -1523,8 +1514,9 @@ internal fun RuleEditorPane(
     onConfirm: (RuleEntry) -> Unit,
 ) {
     val colors = LocalManisColors.current
+    val manualTitle = t(RulesCopy.MANUAL_RULES)
     // The picker lists the manual group plus every saved group, and maps names back to ids.
-    val groupChoices = listOf<Pair<String?, String>>(null to ManualSectionTitle) +
+    val groupChoices = listOf<Pair<String?, String>>(null to manualTitle) +
         groups.map { it.id to it.name }
     var kind by remember { mutableStateOf(initial.kind) }
     var value by remember { mutableStateOf(initial.value) }
@@ -1536,14 +1528,14 @@ internal fun RuleEditorPane(
 
     fun submit() {
         if (kind != "FINAL" && value.isBlank()) {
-            error = "请填写匹配内容"
+            error = t(RulesCopy.ERROR_VALUE_REQUIRED)
             return
         }
         val anotherFinal = existing.withIndex().any { (index, rule) ->
             index != editingIndex && rule.enabled && rule.kind == "FINAL" && rule.groupId == null
         }
         if (kind == "FINAL" && anotherFinal) {
-            error = "只能有一条启用的最终规则"
+            error = t(RulesCopy.ERROR_SINGLE_FINAL)
             return
         }
         onConfirm(
@@ -1558,24 +1550,24 @@ internal fun RuleEditorPane(
     }
 
     EditorSheet(
-        title = if (editingIndex == null) "添加规则" else "编辑规则",
-        subtitle = "规则按顺序匹配",
+        title = if (editingIndex == null) t(RulesCopy.ADD_RULE) else t(RulesCopy.EDIT_RULE),
+        subtitle = t(RulesCopy.RULE_SUBTITLE),
         onDismiss = onCancel,
         footer = {
             if (editingIndex != null) {
-                ManisTextAction("删除", tone = colors.statusError, onClick = onDelete)
+                ManisTextAction(t(RulesCopy.DELETE), tone = colors.statusError, onClick = onDelete)
             }
             Spacer(Modifier.weight(1f))
-            ManisButton("取消", onClick = onCancel)
-            ManisButton("保存", primary = true, onClick = ::submit)
+            ManisButton(t(RulesCopy.CANCEL), onClick = onCancel)
+            ManisButton(t(RulesCopy.SAVE), primary = true, onClick = ::submit)
         },
     ) {
         if (groups.isNotEmpty()) {
             ManisSelect(
-                label = "规则组",
+                label = t(RulesCopy.LABEL_RULE_GROUP),
                 options = groupChoices.map { it.second },
                 selected = groupChoices.firstOrNull { it.first == groupId }?.second
-                    ?: ManualSectionTitle,
+                    ?: manualTitle,
                 onSelect = { label ->
                     groupId = groupChoices.firstOrNull { it.second == label }?.first
                     // FINAL is manual-only, so moving such a rule into a group needs a real kind.
@@ -1584,7 +1576,7 @@ internal fun RuleEditorPane(
             )
         }
         ManisSelect(
-            label = "类型",
+            label = t(RulesCopy.LABEL_KIND),
             options = if (groupId == null) RULE_KINDS.toList() else RULE_KINDS - "FINAL",
             selected = kind,
             onSelect = {
@@ -1593,7 +1585,7 @@ internal fun RuleEditorPane(
             },
         )
         if (kind != "FINAL") {
-            Text("匹配", style = ManisType.label, color = colors.textPrimary)
+            Text(t(RulesCopy.LABEL_MATCH), style = ManisType.label, color = colors.textPrimary)
             ManisTextField(
                 value = value,
                 onValueChange = { value = it },
@@ -1601,10 +1593,10 @@ internal fun RuleEditorPane(
             )
         }
         if (group != null) {
-            ManisMeta("由规则组「${group.name}」决定：${policyLabel(group.policy)}")
+            ManisMeta(RulesCopy.controlledByGroup(group.name, policyLabel(group.policy)))
         } else {
             ManisSelect(
-                label = "策略",
+                label = t(RulesCopy.LABEL_POLICY),
                 options = policies,
                 selected = policy,
                 display = ::policyLabel,
@@ -1637,52 +1629,56 @@ private fun RuleGroupEditorPane(
     fun submit() {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) {
-            error = "请填写规则组名称"
+            error = t(RulesCopy.ERROR_GROUP_NAME_REQUIRED)
             return
         }
-        val taken = trimmed == ManualSectionTitle ||
+        val taken = RulesCopy.isReservedManualSectionTitle(trimmed) ||
             siblings.any { it.id != initial.id && it.name == trimmed }
         if (taken) {
-            error = "已有同名规则组"
+            error = t(RulesCopy.ERROR_GROUP_NAME_TAKEN)
             return
         }
         onConfirm(initial.copy(name = trimmed, policy = policy, enabled = enabled))
     }
 
     EditorSheet(
-        title = if (saved) "编辑规则组" else "新建规则组",
-        subtitle = if (saved) null else "组内规则统一走同一个目标",
+        title = if (saved) t(RulesCopy.EDIT_GROUP_TITLE) else t(RulesCopy.NEW_GROUP_TITLE),
+        subtitle = if (saved) null else t(RulesCopy.NEW_GROUP_SUBTITLE),
         onDismiss = onCancel,
         footer = {
             if (saved && confirmingDelete) {
-                ManisButton("取消删除", onClick = { confirmingDelete = false })
+                ManisButton(t(RulesCopy.CANCEL_DELETE), onClick = { confirmingDelete = false })
                 Spacer(Modifier.weight(1f))
-                ManisButton("确认删除", primary = true, onClick = onDelete)
+                ManisButton(t(RulesCopy.CONFIRM_DELETE), primary = true, onClick = onDelete)
             } else {
                 if (saved) {
                     ManisTextAction(
-                        "删除",
+                        t(RulesCopy.DELETE),
                         tone = colors.statusError,
                         onClick = { confirmingDelete = true },
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                ManisButton("取消", onClick = onCancel)
-                ManisButton("保存", primary = true, onClick = ::submit)
+                ManisButton(t(RulesCopy.CANCEL), onClick = onCancel)
+                ManisButton(t(RulesCopy.SAVE), primary = true, onClick = ::submit)
             }
         },
     ) {
         if (confirmingDelete) {
             Text(
-                "删除规则组「${initial.name}」后，组内 $ruleCount 条规则也会一起删除。",
+                RulesCopy.confirmDeleteGroup(initial.name, ruleCount),
                 style = ManisType.body,
                 color = colors.statusError,
             )
         } else {
-            Text("名称", style = ManisType.label, color = colors.textPrimary)
-            ManisTextField(value = name, onValueChange = { name = it }, placeholder = "例如：工作")
+            Text(t(RulesCopy.LABEL_NAME), style = ManisType.label, color = colors.textPrimary)
+            ManisTextField(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = t(RulesCopy.GROUP_NAME_PLACEHOLDER),
+            )
             ManisSelect(
-                label = "目标",
+                label = t(RulesCopy.LABEL_TARGET),
                 options = policies,
                 selected = policy,
                 display = ::policyLabel,
@@ -1694,14 +1690,14 @@ private fun RuleGroupEditorPane(
                 horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
             ) {
                 Text(
-                    "启用",
+                    t(RulesCopy.LABEL_ENABLED),
                     style = ManisType.label,
                     color = colors.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 ManisToggle(checked = enabled, onCheckedChange = { enabled = it })
             }
-            ManisMeta("组内每条规则都走「${policyLabel(policy)}」，规则自己的策略不参与匹配。")
+            ManisMeta(RulesCopy.groupPolicyNote(policyLabel(policy)))
             error?.let { Text(it, style = ManisType.metadata, color = colors.statusError) }
         }
     }
@@ -1716,7 +1712,7 @@ internal fun policyOptions(config: MobileConfig): List<String> {
 }
 
 internal fun policyLabel(policy: String): String = when (policy) {
-    "__MANIS_GLOBAL__" -> "全局"
+    "__MANIS_GLOBAL__" -> t(RulesCopy.GLOBAL_POLICY)
     else -> policy
 }
 
@@ -1725,17 +1721,7 @@ private fun kindPlaceholder(kind: String): String = when (kind) {
     "IP-CIDR", "IP6-CIDR" -> "10.0.0.0/8"
     "GEOIP" -> "CN"
     "IP-ASN" -> "4134"
-    else -> "匹配内容"
+    else -> t(RulesCopy.DEFAULT_MATCH_PLACEHOLDER)
 }
 
-private fun kindHelp(kind: String): String = when (kind) {
-    "DOMAIN" -> "精确匹配一个域名。"
-    "DOMAIN-SUFFIX" -> "匹配域名及其所有子域名。"
-    "DOMAIN-KEYWORD" -> "匹配域名中包含该关键词的流量。"
-    "DOMAIN-WILDCARD" -> "用 * 和 ? 通配域名。"
-    "IP-CIDR", "IP6-CIDR" -> "匹配目标地址所在网段。"
-    "GEOIP" -> "按国家/地区代码匹配，例如 CN。"
-    "IP-ASN" -> "按自治系统号匹配。"
-    "FINAL" -> "兜底规则，所有未命中的流量都走这里的策略。"
-    else -> ""
-}
+private fun kindHelp(kind: String): String = RulesCopy.kindHelp(kind)

@@ -44,6 +44,8 @@ import dev.manis.app.data.SubscriptionDns
 import dev.manis.app.data.Workspace
 import dev.manis.app.data.effectiveProxyDns
 import dev.manis.app.data.isValidProxyDnsUrl
+import dev.manis.app.i18n.ProxyDnsCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -110,55 +112,49 @@ internal fun ProxyDnsSubpage(
     fun saveEditor() {
         val url = draftUrl.trim()
         if (!isValidProxyDnsUrl(url)) {
-            draftError = tr("请输入合法的 https:// DoH 地址", "Enter a valid https:// DoH URL")
+            draftError = t(ProxyDnsCopy.INVALID_DOH_URL)
             return
         }
         val list = materialize()
         val editIdx = editingIndex
         if (editIdx != null && editIdx in list.indices) {
             if (list.indices.any { it != editIdx && list[it].url == url }) {
-                draftError = tr("该 DoH 地址已存在", "This DoH server already exists")
+                draftError = t(ProxyDnsCopy.DUPLICATE_DOH_URL)
                 return
             }
             list[editIdx] = list[editIdx].copy(url = url)
             closeEditor()
-            commitEntries(list, tr("已更新 DoH 服务器", "DoH server updated"))
+            commitEntries(list, t(ProxyDnsCopy.DOH_UPDATED))
         } else {
             if (list.any { it.url == url }) {
-                draftError = tr("该 DoH 地址已存在", "This DoH server already exists")
+                draftError = t(ProxyDnsCopy.DUPLICATE_DOH_URL)
                 return
             }
             if (list.size >= MAX_PROXY_DNS_SERVERS) {
-                draftError = tr(
-                    "最多支持 $MAX_PROXY_DNS_SERVERS 条 DoH 服务器",
-                    "Up to $MAX_PROXY_DNS_SERVERS DoH servers supported",
-                )
+                draftError = ProxyDnsCopy.maxServersSupported(MAX_PROXY_DNS_SERVERS)
                 return
             }
             list.add(ProxyDnsEntry(url = url, enabled = true))
             closeEditor()
-            commitEntries(list, tr("已添加 DoH 服务器", "DoH server added"))
+            commitEntries(list, t(ProxyDnsCopy.DOH_ADDED))
         }
     }
 
     val sourceLabel = when (effective.source) {
-        ProxyDnsSourceKind.Custom -> tr("自定义", "Custom")
-        ProxyDnsSourceKind.Subscription -> tr("订阅自动发现", "From subscription")
-        ProxyDnsSourceKind.Default -> tr("内置默认", "Built-in default")
+        ProxyDnsSourceKind.Custom -> t(ProxyDnsCopy.SOURCE_CUSTOM)
+        ProxyDnsSourceKind.Subscription -> t(ProxyDnsCopy.SOURCE_SUBSCRIPTION_LONG)
+        ProxyDnsSourceKind.Default -> t(ProxyDnsCopy.SOURCE_DEFAULT_LONG)
     }
-    val summaryText = tr(
-        "${effective.enabledCount} / ${effective.entries.size} 条生效 · $sourceLabel",
-        "${effective.enabledCount} / ${effective.entries.size} active · $sourceLabel",
-    )
+    val summaryText = ProxyDnsCopy.summary(effective.enabledCount, effective.entries.size, sourceLabel)
 
     Column(Modifier.fillMaxSize()) {
         SettingsTopBar(
-            title = tr("节点域名解析 (DoH)", "Proxy DNS (DoH)"),
+            title = t(ProxyDnsCopy.TITLE),
             onBack = onBack,
             trailing = {
                 if (effective.entries.size < MAX_PROXY_DNS_SERVERS && !adding) {
                     ManisButton(
-                        tr("+ 添加 DoH", "+ Add DoH"),
+                        t(ProxyDnsCopy.ADD_DOH),
                         primary = true,
                         onClick = ::openAdd,
                     )
@@ -180,11 +176,8 @@ internal fun ProxyDnsSubpage(
             ) {
                 item(key = "doh-list") {
                     SettingsGroup(
-                        header = tr("生效 DoH 列表", "Active DoH Servers"),
-                        footer = tr(
-                            "用于解析代理节点服务器域名。勾选或编辑任意条目会转为自定义列表；可随时恢复订阅自动发现或内置默认。",
-                            "Used to resolve proxy node server hostnames. Editing any entry saves a custom list; you can reset back to subscription or built-in defaults anytime.",
-                        ),
+                        header = t(ProxyDnsCopy.ACTIVE_LIST_HEADER),
+                        footer = t(ProxyDnsCopy.ACTIVE_LIST_FOOTER),
                         headerAction = {
                             ManisMeta(summaryText)
                         },
@@ -212,22 +205,22 @@ internal fun ProxyDnsSubpage(
                                             list[index] = list[index].copy(enabled = checked)
                                             commitEntries(
                                                 list,
-                                                if (checked) tr("已启用 DoH", "DoH enabled")
-                                                else tr("已停用 DoH", "DoH disabled"),
+                                                if (checked) t(ProxyDnsCopy.DOH_ENABLED)
+                                                else t(ProxyDnsCopy.DOH_DISABLED),
                                             )
                                         }
                                     },
                                     onCopy = {
                                         val cm = context.getSystemService(ClipboardManager::class.java)
                                         cm?.setPrimaryClip(ClipData.newPlainText("DoH URL", entry.url))
-                                        onMessage(tr("已复制 DoH 地址", "DoH URL copied"))
+                                        onMessage(t(ProxyDnsCopy.DOH_COPIED))
                                     },
                                     onEdit = { openEdit(index, entry.url) },
                                     onRemove = {
                                         val list = materialize()
                                         if (index in list.indices) {
                                             list.removeAt(index)
-                                            commitEntries(list, tr("已移除 DoH 服务器", "DoH server removed"))
+                                            commitEntries(list, t(ProxyDnsCopy.DOH_REMOVED))
                                         }
                                     },
                                 )
@@ -253,18 +246,15 @@ internal fun ProxyDnsSubpage(
                 }
 
                 item(key = "doh-actions") {
-                    SettingsGroup(header = tr("快捷操作", "Actions")) {
+                    SettingsGroup(header = t(ProxyDnsCopy.ACTIONS_HEADER)) {
                         if (config.subscriptions.any { it.enabled }) {
                             SettingsActionRow(
                                 title = if (extracting) {
-                                    tr("正在从订阅提取…", "Extracting from subscriptions…")
+                                    t(ProxyDnsCopy.EXTRACTING_FROM_SUBSCRIPTIONS)
                                 } else {
-                                    tr("重新从订阅提取 DoH", "Re-extract DoH from subscriptions")
+                                    t(ProxyDnsCopy.REEXTRACT_FROM_SUBSCRIPTIONS)
                                 },
-                                subtitle = tr(
-                                    "扫描已启用订阅中的 dns.proxy-server-nameserver",
-                                    "Scan dns.proxy-server-nameserver in enabled subscriptions",
-                                ),
+                                subtitle = t(ProxyDnsCopy.REEXTRACT_SUBTITLE),
                                 accent = true,
                                 enabled = !extracting,
                                 onClick = {
@@ -277,11 +267,11 @@ internal fun ProxyDnsSubpage(
                                         val count = Workspace.config.value.discoveredDns.size
                                         if (changed) {
                                             applyWorkspace(context)
-                                            onMessage(tr("已从订阅发现 $count 条 DoH", "Discovered $count DoH servers"))
+                                            onMessage(ProxyDnsCopy.discoveredCount(count))
                                         } else if (count > 0) {
-                                            onMessage(tr("当前已有 $count 条订阅 DoH", "$count subscription DoH servers already up to date"))
+                                            onMessage(ProxyDnsCopy.alreadyUpToDateCount(count))
                                         } else {
-                                            onMessage(tr("订阅未提供自定义 DoH，继续使用当前解析器", "No private DoH found in subscriptions"))
+                                            onMessage(t(ProxyDnsCopy.NO_PRIVATE_DOH_FOUND))
                                         }
                                     }
                                 },
@@ -292,18 +282,15 @@ internal fun ProxyDnsSubpage(
                                 SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                             }
                             SettingsActionRow(
-                                title = tr("恢复自动发现 / 默认列表", "Reset to subscription / default"),
-                                subtitle = tr(
-                                    "清除自定义覆盖，自动跟随订阅发现或内置默认 DoH",
-                                    "Clear custom list and follow subscription or built-in defaults",
-                                ),
+                                title = t(ProxyDnsCopy.RESET_TO_DEFAULT_TITLE),
+                                subtitle = t(ProxyDnsCopy.RESET_TO_DEFAULT_SUBTITLE),
                                 accent = false,
                                 enabled = true,
                                 onClick = {
                                     closeEditor()
                                     Workspace.update { it.copy(proxyDnsEntries = emptyList()) }
                                     applyWorkspace(context)
-                                    onMessage(tr("已恢复默认 DoH 解析列表", "Reset to default DoH list"))
+                                    onMessage(t(ProxyDnsCopy.RESET_TO_DEFAULT_DONE))
                                 },
                             )
                         }
@@ -312,34 +299,31 @@ internal fun ProxyDnsSubpage(
 
                 item(key = "doh-fallback-mode") {
                     SettingsGroup(
-                        header = tr("默认解析策略", "Fallback Resolution Mode"),
-                        footer = tr(
-                            "仅当没有自定义 DoH 且订阅未声明私有 DoH 时生效。",
-                            "Applies only when no custom or subscription-discovered DoH servers are active.",
-                        ),
+                        header = t(ProxyDnsCopy.FALLBACK_MODE_HEADER),
+                        footer = t(ProxyDnsCopy.FALLBACK_MODE_FOOTER),
                     ) {
                         SettingsChoiceRow(
-                            title = tr("加密 DNS（DoH）", "Encrypted DNS (DoH)"),
-                            subtitle = tr("通过内置 DoH 解析节点域名，减少 DNS 污染", "Resolve proxy domains over built-in DoH"),
+                            title = t(ProxyDnsCopy.MODE_DOH_TITLE),
+                            subtitle = t(ProxyDnsCopy.MODE_DOH_SUBTITLE),
                             selected = config.proxyDns == PROXY_DNS_DOH,
                             onClick = {
                                 if (config.proxyDns != PROXY_DNS_DOH) {
                                     Workspace.update { it.copy(proxyDns = PROXY_DNS_DOH) }
                                     applyWorkspace(context)
-                                    onMessage(tr("已切换为加密 DNS", "Switched to encrypted DNS"))
+                                    onMessage(t(ProxyDnsCopy.SWITCHED_TO_DOH))
                                 }
                             },
                         )
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsChoiceRow(
-                            title = tr("本机 DNS", "System DNS"),
-                            subtitle = tr("使用当前 Android 网络提供的 DNS 服务器", "Use active Android network DNS servers"),
+                            title = t(ProxyDnsCopy.MODE_SYSTEM_TITLE),
+                            subtitle = t(ProxyDnsCopy.MODE_SYSTEM_SUBTITLE),
                             selected = config.proxyDns == PROXY_DNS_SYSTEM,
                             onClick = {
                                 if (config.proxyDns != PROXY_DNS_SYSTEM) {
                                     Workspace.update { it.copy(proxyDns = PROXY_DNS_SYSTEM) }
                                     applyWorkspace(context)
-                                    onMessage(tr("已切换为本机 DNS", "Switched to System DNS"))
+                                    onMessage(t(ProxyDnsCopy.SWITCHED_TO_SYSTEM))
                                 }
                             },
                         )
@@ -362,9 +346,9 @@ private fun ProxyDnsEntryRow(
     val colors = LocalManisColors.current
     val tag = when {
         !entry.origin.isNullOrBlank() -> entry.origin
-        source == ProxyDnsSourceKind.Custom -> tr("自定义", "Custom")
-        source == ProxyDnsSourceKind.Subscription -> tr("订阅", "Subscription")
-        else -> tr("默认", "Default")
+        source == ProxyDnsSourceKind.Custom -> t(ProxyDnsCopy.SOURCE_CUSTOM)
+        source == ProxyDnsSourceKind.Subscription -> t(ProxyDnsCopy.SOURCE_SUBSCRIPTION_SHORT)
+        else -> t(ProxyDnsCopy.SOURCE_DEFAULT_SHORT)
     }
     Column(
         modifier = Modifier
@@ -403,7 +387,7 @@ private fun ProxyDnsEntryRow(
                         tone = if (entry.origin != null) ManisTone.Accent else ManisTone.Neutral,
                     )
                     ManisPill(
-                        label = if (entry.enabled) tr("生效中", "Active") else tr("已停用", "Disabled"),
+                        label = if (entry.enabled) t(ProxyDnsCopy.STATUS_ACTIVE) else t(ProxyDnsCopy.STATUS_DISABLED),
                         tone = if (entry.enabled) ManisTone.Success else ManisTone.Neutral,
                     )
                 }
@@ -416,10 +400,10 @@ private fun ProxyDnsEntryRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SmallChipAction(label = tr("编辑", "Edit"), danger = false, onClick = onEdit)
-            SmallChipAction(label = tr("复制", "Copy"), danger = false, onClick = onCopy)
+            SmallChipAction(label = t(ProxyDnsCopy.ACTION_EDIT), danger = false, onClick = onEdit)
+            SmallChipAction(label = t(ProxyDnsCopy.ACTION_COPY), danger = false, onClick = onCopy)
             Spacer(Modifier.weight(1f))
-            SmallChipAction(label = tr("移除", "Remove"), danger = true, onClick = onRemove)
+            SmallChipAction(label = t(ProxyDnsCopy.ACTION_REMOVE), danger = true, onClick = onRemove)
         }
     }
 }
@@ -451,8 +435,8 @@ private fun InlineDoHEditorRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm, Alignment.End),
         ) {
-            ManisButton(tr("取消", "Cancel"), onClick = onCancel)
-            ManisButton(tr("保存", "Save"), primary = true, onClick = onSave)
+            ManisButton(t(ProxyDnsCopy.ACTION_CANCEL), onClick = onCancel)
+            ManisButton(t(ProxyDnsCopy.ACTION_SAVE), primary = true, onClick = onSave)
         }
     }
 }

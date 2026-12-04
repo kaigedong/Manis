@@ -1,5 +1,7 @@
 package dev.manis.app.core
 
+import dev.manis.app.i18n.CoreCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -204,16 +206,16 @@ internal object ControllerApi {
                 providers.optJSONObject(name)?.optString("vehicleType").equals("HTTP", ignoreCase = true)
             }
             .toList()
-        if (names.isEmpty()) error("内核里没有可刷新的订阅")
+        if (names.isEmpty()) error(t(CoreCopy.NO_REFRESHABLE_SUBSCRIPTIONS))
 
         val failures = mutableListOf<String>()
         for (name in names) {
             runCatching { request("/providers/proxies/${encode(name)}", method = "PUT") }
-                .onFailure { error -> failures += "$name：${error.message}" }
+                .onFailure { error -> failures += CoreCopy.subscriptionRefreshFailure(name, error.message) }
         }
         when {
-            failures.isEmpty() -> "已重新拉取 ${names.size} 个订阅"
-            failures.size < names.size -> "部分订阅刷新失败：${failures.first()}"
+            failures.isEmpty() -> CoreCopy.subscriptionsRefreshed(names.size)
+            failures.size < names.size -> CoreCopy.subscriptionsPartialFailure(failures.first())
             else -> error(failures.first())
         }
     }
@@ -345,7 +347,7 @@ internal object ControllerApi {
                     val text = conn.inputStream.bufferedReader().use { it.readText() }
                     val json = JSONObject(text)
                     val ip = json.optString("ip").trim()
-                    if (ip.isEmpty()) error("未返回出口 IP")
+                    if (ip.isEmpty()) error(t(CoreCopy.EXIT_IP_EMPTY))
                     ExitIpInfo(
                         ip = ip,
                         country = json.optString("country").takeIf { it.isNotBlank() && it != "null" },
@@ -358,7 +360,7 @@ internal object ControllerApi {
             if (result.isSuccess) return@withContext result.getOrThrow()
             lastErr = result.exceptionOrNull()
         }
-        throw lastErr ?: IllegalStateException("出口 IP 探测失败")
+        throw lastErr ?: IllegalStateException(t(CoreCopy.EXIT_IP_PROBE_FAILED))
     }
 
     private fun JSONObject.stringOrEmpty(key: String): String =
@@ -398,7 +400,7 @@ internal object ControllerApi {
                 val detail = runCatching { JSONObject(text).optString("message") }
                     .getOrNull()
                     ?.takeIf { it.isNotBlank() && it != "null" }
-                error(detail?.let { "控制器返回 $code：$it" } ?: "控制器返回 $code")
+                error(CoreCopy.controllerError(code, detail))
             }
             return if (text.isBlank()) JSONObject() else JSONObject(text)
         } finally {

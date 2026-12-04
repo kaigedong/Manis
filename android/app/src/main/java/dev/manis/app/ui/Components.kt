@@ -63,6 +63,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import dev.manis.app.R
+import dev.manis.app.i18n.CommonCopy
+import dev.manis.app.i18n.t
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
@@ -149,7 +151,7 @@ fun ManisSectionBar(
 /**
  * One action inside a [ManisSectionBar]. It is text, not a filled button: section actions are
  * secondary next to the page's own primary, and a wall of tonal pills reads heavier than the list
- * they sit above. The 40dp height and the 56dp label floor still stop 刷新中… from resizing the row.
+ * they sit above. The 40dp height and the 56dp label floor still stop loading labels from resizing the row.
  */
 @Composable
 fun ManisSectionAction(
@@ -338,7 +340,7 @@ fun ManisBackButton(onBack: () -> Unit) {
     ) {
         Icon(
             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "返回",
+            contentDescription = t(CommonCopy.BACK),
             modifier = Modifier.size(20.dp),
         )
     }
@@ -353,7 +355,7 @@ fun ManisBackButton(onBack: () -> Unit) {
 fun ManisSearchField(
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String = "搜索",
+    placeholder: String = t(CommonCopy.SEARCH),
 ) {
     val colors = LocalManisColors.current
     Surface(
@@ -393,7 +395,7 @@ fun ManisSearchField(
             if (value.isNotEmpty()) {
                 Icon(
                     painter = painterResource(R.drawable.ic_close),
-                    contentDescription = "清除",
+                    contentDescription = t(CommonCopy.CLEAR),
                     modifier = Modifier
                         .size(20.dp)
                         .clickable { onValueChange("") },
@@ -671,8 +673,8 @@ fun ManisMultiSelect(
     val colors = LocalManisColors.current
     val summary = options.withIndex()
         .filter { it.index in selected }
-        .joinToString("、") { it.value }
-        .ifBlank { "未选择" }
+        .joinToString(t(CommonCopy.LIST_SEPARATOR)) { it.value }
+        .ifBlank { t(CommonCopy.NOT_SELECTED) }
     androidx.compose.material3.ExposedDropdownMenuBox(
         expanded = expanded,
         onExpandedChange = { expanded = it },
@@ -707,7 +709,7 @@ fun ManisMultiSelect(
         ) {
             if (options.isEmpty()) {
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Text("没有可选项", style = ManisType.body) },
+                    text = { Text(t(CommonCopy.NO_OPTIONS), style = ManisType.body) },
                     onClick = { expanded = false },
                 )
             }
@@ -882,7 +884,7 @@ private fun RouteSegment(label: String, tone: ManisTone, mono: Boolean, dot: Boo
  *
  * Royal Violet marks the matched rule only. The middle group segment is omitted when no rule
  * group or user policy group applies (never showing internal runtime groups). A direct exit
- * renders neutral `直连`; a rejected route renders the error tone.
+ * renders neutral Direct; a rejected route renders the error tone.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -928,7 +930,7 @@ fun ManisRouteChain(
                     style = ManisType.metadata,
                     color = colors.textTertiary,
                 )
-                RouteSegment("直连", ManisTone.Neutral, mono = false)
+                RouteSegment(t(CommonCopy.DIRECT), ManisTone.Neutral, mono = false)
             }
             !exit.isNullOrBlank() -> {
                 Text(
@@ -954,7 +956,7 @@ fun ManisRouteChain(
                     style = ManisType.metadata,
                     color = colors.textTertiary,
                 )
-                RouteSegment("无路由信息", ManisTone.Neutral, mono = false)
+                RouteSegment(t(CommonCopy.NO_ROUTE_INFO), ManisTone.Neutral, mono = false)
             }
         }
     }
@@ -1039,7 +1041,7 @@ fun ManisThemeToggle(darkTheme: Boolean, onToggle: () -> Unit, modifier: Modifie
             painter = painterResource(
                 if (darkTheme) R.drawable.ic_light_mode else R.drawable.ic_dark_mode,
             ),
-            contentDescription = if (darkTheme) "浅色" else "深色",
+            contentDescription = t(if (darkTheme) CommonCopy.THEME_LIGHT else CommonCopy.THEME_DARK),
             modifier = Modifier.size(20.dp),
             tint = colors.textSecondary,
         )

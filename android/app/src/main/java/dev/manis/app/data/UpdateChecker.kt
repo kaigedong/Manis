@@ -1,6 +1,8 @@
 package dev.manis.app.data
 
 import android.content.Context
+import dev.manis.app.i18n.CoreCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -106,7 +108,7 @@ internal object UpdateChecker {
         connection.setRequestProperty("User-Agent", USER_AGENT)
         try {
             val code = connection.responseCode
-            if (code !in 200..299) error("下载失败：HTTP $code")
+            if (code !in 200..299) error(CoreCopy.updateDownloadHttpError(code))
             val total = connection.contentLengthLong.takeIf { it > 0 } ?: update.size
             var copied = 0L
             var reported = -1
@@ -128,13 +130,13 @@ internal object UpdateChecker {
                     }
                 }
             }
-            if (total > 0 && copied != total) error("下载不完整：$copied/$total 字节")
+            if (total > 0 && copied != total) error(CoreCopy.updateDownloadIncomplete(copied, total))
             val expected = checksum(update.checksumUrl)
             val actual = sha256(temporary)
             if (!actual.equals(expected, ignoreCase = true)) {
-                error("更新包校验失败，请稍后重试")
+                error(t(CoreCopy.UPDATE_CHECKSUM_MISMATCH))
             }
-            if (target.exists() && !target.delete()) error("无法替换旧的更新包")
+            if (target.exists() && !target.delete()) error(t(CoreCopy.UPDATE_REPLACE_FAILED))
             if (!temporary.renameTo(target)) {
                 try {
                     temporary.copyTo(target, overwrite = true)
@@ -173,7 +175,7 @@ internal object UpdateChecker {
     private fun checksum(url: String): String {
         val body = getText(url)
         val value = Regex("""[0-9a-fA-F]{64}""").find(body)?.value
-            ?: error("更新包缺少 SHA-256 校验文件")
+            ?: error(t(CoreCopy.UPDATE_MISSING_CHECKSUM))
         return value
     }
 
@@ -200,8 +202,7 @@ internal object UpdateChecker {
         try {
             val code = connection.responseCode
             if (code !in 200..299) {
-                val hint = if (code == 403 || code == 429) "（GitHub API 可能已限流）" else ""
-                error("GitHub 返回 HTTP $code$hint")
+                error(CoreCopy.githubHttpError(code))
             }
             return connection.inputStream.bufferedReader().use { it.readText() }
         } finally {

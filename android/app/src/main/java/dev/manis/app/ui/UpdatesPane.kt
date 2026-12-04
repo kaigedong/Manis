@@ -40,6 +40,8 @@ import dev.manis.app.R
 import dev.manis.app.data.UpdateChecker
 import dev.manis.app.data.UpdateManager
 import dev.manis.app.data.UpdateState
+import dev.manis.app.i18n.UpdatesCopy
+import dev.manis.app.i18n.t
 import java.io.File
 
 private const val RELEASE_PAGE = "https://github.com/kaigedong/Manis/releases/tag/latest"
@@ -52,7 +54,7 @@ private const val RELEASE_PAGE = "https://github.com/kaigedong/Manis/releases/ta
 fun UpdatesContent(onMessage: (String) -> Unit) {
     val colors = LocalManisColors.current
     val context = LocalContext.current
-    val currentVersion = remember { UpdateChecker.installedVersion(context).ifBlank { "未知" } }
+    val currentVersion = remember { UpdateChecker.installedVersion(context).ifBlank { t(UpdatesCopy.UNKNOWN_VERSION) } }
     val state by UpdateManager.state.collectAsState()
     var pendingInstall by remember { mutableStateOf<File?>(null) }
 
@@ -65,7 +67,7 @@ fun UpdatesContent(onMessage: (String) -> Unit) {
         if (context.packageManager.canRequestPackageInstalls()) {
             launchInstaller(context, file, onMessage)
         } else {
-            onMessage("仍未允许安装未知应用")
+            onMessage(t(UpdatesCopy.INSTALL_PERMISSION_DENIED))
         }
     }
 
@@ -78,7 +80,7 @@ fun UpdatesContent(onMessage: (String) -> Unit) {
             )
             runCatching { installPermission.launch(intent) }.onFailure {
                 pendingInstall = null
-                onMessage("系统没有开放「安装未知应用」设置页，请手动在系统设置中允许")
+                onMessage(t(UpdatesCopy.INSTALL_SETTINGS_UNAVAILABLE))
             }
         } else {
             launchInstaller(context, file, onMessage)
@@ -90,31 +92,43 @@ fun UpdatesContent(onMessage: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         SettingsGroup(
-            header = "版本与更新",
-            footer = "从 GitHub Release 下载官方 APK，校验同名 .sha256 后才会启动系统安装器。",
+            header = t(UpdatesCopy.SECTION_VERSION_AND_UPDATES),
+            footer = t(UpdatesCopy.SECTION_VERSION_FOOTER),
         ) {
-            SettingsValueRow("当前版本", value = currentVersion)
+            SettingsValueRow(t(UpdatesCopy.CURRENT_VERSION), value = currentVersion)
             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
             when (val current = state) {
                 UpdateState.Idle -> {
-                    SettingsValueRow("状态", value = "尚未检查")
+                    SettingsValueRow(t(UpdatesCopy.STATUS), value = t(UpdatesCopy.STATUS_NOT_CHECKED))
                 }
                 UpdateState.Checking -> {
-                    SettingsValueRow("状态", value = "正在检查…", valueColor = colors.actionPrimary)
+                    SettingsValueRow(
+                        t(UpdatesCopy.STATUS),
+                        value = t(UpdatesCopy.STATUS_CHECKING),
+                        valueColor = colors.actionPrimary,
+                    )
                 }
                 UpdateState.UpToDate -> {
-                    SettingsValueRow("状态", value = "已是最新版本", valueColor = colors.statusSuccess)
+                    SettingsValueRow(
+                        t(UpdatesCopy.STATUS),
+                        value = t(UpdatesCopy.STATUS_UP_TO_DATE),
+                        valueColor = colors.statusSuccess,
+                    )
                 }
                 is UpdateState.Available -> {
-                    SettingsValueRow("可用版本", value = current.update.version, valueColor = colors.actionPrimary)
+                    SettingsValueRow(
+                        t(UpdatesCopy.AVAILABLE_VERSION),
+                        value = current.update.version,
+                        valueColor = colors.actionPrimary,
+                    )
                     if (current.update.size > 0) {
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
-                        SettingsValueRow("安装包大小", value = formatSize(current.update.size))
+                        SettingsValueRow(t(UpdatesCopy.PACKAGE_SIZE), value = formatSize(current.update.size))
                     }
                 }
                 is UpdateState.Downloading -> {
                     SettingsValueRow(
-                        "正在下载",
+                        t(UpdatesCopy.DOWNLOADING),
                         value = "${current.update.version} · ${current.progress}%",
                         valueColor = colors.actionPrimary,
                     )
@@ -131,7 +145,11 @@ fun UpdatesContent(onMessage: (String) -> Unit) {
                     }
                 }
                 is UpdateState.Ready -> {
-                    SettingsValueRow("已下载", value = current.update.version, valueColor = colors.statusSuccess)
+                    SettingsValueRow(
+                        t(UpdatesCopy.DOWNLOADED),
+                        value = current.update.version,
+                        valueColor = colors.statusSuccess,
+                    )
                 }
                 is UpdateState.Failed -> {
                     Column(
@@ -141,7 +159,7 @@ fun UpdatesContent(onMessage: (String) -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            "检查或下载失败",
+                            t(UpdatesCopy.CHECK_OR_DOWNLOAD_FAILED),
                             style = ManisType.body.copy(fontSize = 15.sp),
                             color = colors.statusError,
                         )
@@ -155,18 +173,18 @@ fun UpdatesContent(onMessage: (String) -> Unit) {
             }
         }
 
-        SettingsGroup(header = "操作") {
+        SettingsGroup(header = t(UpdatesCopy.SECTION_ACTIONS)) {
             when (val current = state) {
                 UpdateState.Idle -> {
                     UpdateActionRow(
-                        label = "检查更新",
+                        label = t(UpdatesCopy.ACTION_CHECK_UPDATES),
                         accent = true,
                         onClick = { UpdateManager.check(context) },
                     )
                 }
                 UpdateState.Checking -> {
                     UpdateActionRow(
-                        label = "正在检查 GitHub Release…",
+                        label = t(UpdatesCopy.ACTION_CHECKING_RELEASE),
                         accent = false,
                         enabled = false,
                         onClick = {},
@@ -174,27 +192,27 @@ fun UpdatesContent(onMessage: (String) -> Unit) {
                 }
                 UpdateState.UpToDate -> {
                     UpdateActionRow(
-                        label = "重新检查",
+                        label = t(UpdatesCopy.ACTION_RECHECK),
                         accent = true,
                         onClick = { UpdateManager.check(context) },
                     )
                 }
                 is UpdateState.Available -> {
                     UpdateActionRow(
-                        label = "下载更新（${current.update.version}）",
+                        label = UpdatesCopy.downloadUpdate(current.update.version),
                         accent = true,
                         onClick = { UpdateManager.download(context, current.update) },
                     )
                     SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                     UpdateActionRow(
-                        label = "查看 Release 页面",
+                        label = t(UpdatesCopy.ACTION_VIEW_RELEASE),
                         accent = false,
                         onClick = { openRelease(context, current.update.releaseUrl, onMessage) },
                     )
                 }
                 is UpdateState.Downloading -> {
                     UpdateActionRow(
-                        label = "下载中 ${current.progress}%",
+                        label = UpdatesCopy.downloadingProgress(current.progress),
                         accent = false,
                         enabled = false,
                         onClick = {},
@@ -202,21 +220,21 @@ fun UpdatesContent(onMessage: (String) -> Unit) {
                 }
                 is UpdateState.Ready -> {
                     UpdateActionRow(
-                        label = "安装更新",
+                        label = t(UpdatesCopy.ACTION_INSTALL_UPDATE),
                         accent = true,
                         onClick = {
                             if (current.file.isFile) {
                                 install(current.file)
                             } else {
                                 UpdateManager.download(context, current.update)
-                                onMessage("更新包已被系统清理，正在重新下载")
+                                onMessage(t(UpdatesCopy.PACKAGE_CLEANED_REDOWNLOADING))
                             }
                         },
                     )
                 }
                 is UpdateState.Failed -> {
                     UpdateActionRow(
-                        label = if (current.update == null) "重新检查" else "重试下载",
+                        label = if (current.update == null) t(UpdatesCopy.ACTION_RECHECK) else t(UpdatesCopy.ACTION_RETRY_DOWNLOAD),
                         accent = true,
                         onClick = {
                             val update = current.update
@@ -229,7 +247,7 @@ fun UpdatesContent(onMessage: (String) -> Unit) {
                     )
                     SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                     UpdateActionRow(
-                        label = "打开 Release 页面",
+                        label = t(UpdatesCopy.ACTION_OPEN_RELEASE),
                         accent = false,
                         onClick = { openRelease(context, RELEASE_PAGE, onMessage) },
                     )
@@ -239,12 +257,12 @@ fun UpdatesContent(onMessage: (String) -> Unit) {
     }
 }
 
-/** Compact sheet content for "关于 Manis". */
+/** Compact sheet content for About Manis. */
 @Composable
 internal fun AboutSheetContent(onMessage: (String) -> Unit) {
     val colors = LocalManisColors.current
     val context = LocalContext.current
-    val currentVersion = remember { UpdateChecker.installedVersion(context).ifBlank { "未知" } }
+    val currentVersion = remember { UpdateChecker.installedVersion(context).ifBlank { t(UpdatesCopy.UNKNOWN_VERSION) } }
 
     SettingsInsetCard {
         Row(
@@ -273,15 +291,15 @@ internal fun AboutSheetContent(onMessage: (String) -> Unit) {
                     style = ManisType.sectionTitle.copy(fontSize = 16.5.sp),
                     color = colors.textPrimary,
                 )
-                ManisMeta("Android 实验版 · $currentVersion")
+                ManisMeta(UpdatesCopy.androidExperimentalVersion(currentVersion))
             }
         }
         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
-        SettingsValueRow("内核", value = "Mihomo v1.19.33")
+        SettingsValueRow(t(UpdatesCopy.KERNEL_LABEL), value = "Mihomo v1.19.33")
         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
-        SettingsValueRow("应用协议", value = "Apache-2.0")
+        SettingsValueRow(t(UpdatesCopy.APP_LICENSE_LABEL), value = "Apache-2.0")
         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
-        SettingsValueRow("内核协议", value = "GPL-3.0")
+        SettingsValueRow(t(UpdatesCopy.CORE_LICENSE_LABEL), value = "GPL-3.0")
         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
         Row(
             modifier = Modifier
@@ -293,7 +311,7 @@ internal fun AboutSheetContent(onMessage: (String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceMd),
         ) {
             Text(
-                "查看 GitHub Release",
+                t(UpdatesCopy.VIEW_GITHUB_RELEASE),
                 modifier = Modifier.weight(1f),
                 style = ManisType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                 color = colors.actionPrimary,
@@ -307,7 +325,7 @@ internal fun AboutSheetContent(onMessage: (String) -> Unit) {
         }
     }
     Text(
-        "Mihomo 内核含 Android 兼容补丁，随 APK 以 GPL-3.0 分发；补丁与构建脚本见仓库 android/ 目录。",
+        t(UpdatesCopy.GPL_NOTICE),
         style = ManisType.metadata.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
         color = colors.textTertiary,
         modifier = Modifier.padding(horizontal = ManisDimens.spaceXs),
@@ -353,7 +371,7 @@ private fun launchInstaller(context: Context, file: File, onMessage: (String) ->
         }
         context.startActivity(intent)
     }.onFailure {
-        onMessage("无法启动安装器：${it.message ?: "未知错误"}")
+        onMessage(UpdatesCopy.cannotLaunchInstaller(it.message))
     }
 }
 
@@ -361,7 +379,7 @@ private fun openRelease(context: Context, url: String, onMessage: (String) -> Un
     runCatching {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.onFailure {
-        onMessage("无法打开浏览器：${it.message ?: "未知错误"}")
+        onMessage(UpdatesCopy.cannotOpenBrowser(it.message))
     }
 }
 

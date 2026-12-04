@@ -32,6 +32,9 @@ import dev.manis.app.data.SubscriptionCache
 import dev.manis.app.data.TrafficStore
 import dev.manis.app.data.Workspace
 import dev.manis.app.data.refreshIntervalSeconds
+import dev.manis.app.i18n.CommonCopy
+import dev.manis.app.i18n.NodesCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -45,11 +48,7 @@ internal fun formatTraffic(bytes: Long): String = when {
 }
 
 /** The word for a routing mode, shared by the connection page and the toast it reports with. */
-internal fun routeModeLabel(mode: String): String = when (mode) {
-    "global" -> tr("全局", "Global")
-    "direct" -> tr("直连", "Direct")
-    else -> tr("规则", "Rule")
-}
+internal fun routeModeLabel(mode: String): String = CommonCopy.routeModeLabel(mode)
 
 /** Runtime state polled from the service and the controller. */
 object RuntimeState {
@@ -226,11 +225,11 @@ fun ManisApp() {
                         val best = delays.minByOrNull { it.value }
                         if (best == null) {
                             RuntimeState.unreachable = true
-                            say("所有节点都连不上：手机网络到订阅节点的链路超时")
+                            say(t(NodesCopy.ALL_NODES_UNREACHABLE))
                             return@launch
                         }
                         runCatching { ControllerApi.select(group.name, best.key) }.onSuccess {
-                            say("当前节点不可用，已切换到 ${best.key}")
+                            say(NodesCopy.autoSwitchedNode(best.key))
                             runCatching { ControllerApi.snapshot() }
                                 .onSuccess { RuntimeState.snapshot = it }
                         }
@@ -253,7 +252,7 @@ fun ManisApp() {
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) startVpn(context) else say("已取消 VPN 授权")
+        if (result.resultCode == Activity.RESULT_OK) startVpn(context) else say(t(NodesCopy.VPN_PERMISSION_CANCELLED))
     }
 
     fun toggleConnection() {
@@ -265,7 +264,7 @@ fun ManisApp() {
             config.nodes.none { it.enabled } &&
             !config.tailscale.enabled
         ) {
-            say("先在配置里添加订阅、节点或启用 Tailscale")
+            say(t(NodesCopy.ADD_SOURCE_BEFORE_CONNECT))
             workspace = PrimaryWorkspace.Configuration
             return
         }
@@ -282,7 +281,7 @@ fun ManisApp() {
         scope.launch {
             runCatching { ControllerApi.setMode(next) }
                 .onSuccess {
-                    say("路由模式：${routeModeLabel(next)}")
+                    say(NodesCopy.routeModeSwitched(routeModeLabel(next)))
                     // A failed refresh must not undo a mode the core already accepted.
                     runCatching { ControllerApi.snapshot() }
                         .onSuccess { RuntimeState.snapshot = it }
@@ -292,7 +291,7 @@ fun ManisApp() {
                     // The core kept its old mode, so the file goes back with it; otherwise the chip
                     // would claim a routing the next connection would not use.
                     Workspace.setMode(mode)
-                    say("切换路由模式失败")
+                    say(t(NodesCopy.ROUTE_MODE_SWITCH_FAILED))
                 }
         }
     }

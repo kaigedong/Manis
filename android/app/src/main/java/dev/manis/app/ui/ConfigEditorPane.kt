@@ -35,6 +35,8 @@ import dev.manis.app.data.ConfigTransfer
 import dev.manis.app.data.RemoteRuleCache
 import dev.manis.app.data.SubscriptionCache
 import dev.manis.app.data.Workspace
+import dev.manis.app.i18n.ConfigEditorCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,7 +74,7 @@ internal fun ConfigEditorSubpage(
             }
             .onFailure {
                 preview = null
-                error = it.message ?: tr("配置格式无效", "Invalid configuration format")
+                error = it.message ?: t(ConfigEditorCopy.INVALID_FORMAT)
             }
     }
 
@@ -90,17 +92,17 @@ internal fun ConfigEditorSubpage(
                 }
             }
             applyWorkspace(context)
-            AppLogBuffer.info("已从 ${parsed.format} 导入配置并重载内核")
+            AppLogBuffer.info(ConfigEditorCopy.logImportedConfig(parsed.format))
             applying = false
             preview = null
             text = ConfigTransfer.exportJsonc(Workspace.config.value, UiPrefs.language.value)
-            onMessage(tr("配置已导入并生效", "Configuration imported and applied"))
+            onMessage(t(ConfigEditorCopy.IMPORTED_AND_APPLIED))
         }
     }
 
     Column(Modifier.fillMaxSize()) {
         SettingsTopBar(
-            title = tr("配置备份与编辑", "Config Backup & Editor"),
+            title = t(ConfigEditorCopy.TITLE),
             onBack = onBack,
         )
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -122,16 +124,16 @@ internal fun ConfigEditorSubpage(
                         horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
                     ) {
                         ManisButton(
-                            tr("复制全部", "Copy All"),
+                            t(ConfigEditorCopy.COPY_ALL),
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 val cm = context.getSystemService(ClipboardManager::class.java)
                                 cm?.setPrimaryClip(ClipData.newPlainText("Manis Config", text))
-                                onMessage(tr("已复制跨平台 JSONC 配置", "Cross-platform JSONC copied"))
+                                onMessage(t(ConfigEditorCopy.COPIED_JSONC))
                             },
                         )
                         ManisButton(
-                            tr("粘贴替换", "Paste Replace"),
+                            t(ConfigEditorCopy.PASTE_REPLACE),
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 val cm = context.getSystemService(ClipboardManager::class.java)
@@ -142,7 +144,7 @@ internal fun ConfigEditorSubpage(
                                     ?.toString()
                                     .orEmpty()
                                 if (clip.isBlank()) {
-                                    onMessage(tr("剪贴板为空", "Clipboard is empty"))
+                                    onMessage(t(ConfigEditorCopy.CLIPBOARD_EMPTY))
                                 } else {
                                     text = clip
                                     preview = null
@@ -158,31 +160,28 @@ internal fun ConfigEditorSubpage(
                 if (currentPreview != null) {
                     item(key = "preview") {
                         SettingsGroup(
-                            header = tr("校验通过 · 变更预览", "Validated · Import Preview"),
-                            footer = tr(
-                                "确认应用后将覆盖本地工作区，并自动拉取订阅与远程规则集缓存。",
-                                "Applying replaces the local workspace and refreshes subscription & remote rule caches.",
-                            ),
+                            header = t(ConfigEditorCopy.PREVIEW_HEADER),
+                            footer = t(ConfigEditorCopy.PREVIEW_FOOTER),
                         ) {
-                            SettingsValueRow(tr("格式", "Format"), value = currentPreview.format)
+                            SettingsValueRow(t(ConfigEditorCopy.FORMAT), value = currentPreview.format)
                             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                             SettingsValueRow(
-                                tr("订阅 / 手动节点", "Subscriptions / Nodes"),
+                                t(ConfigEditorCopy.SUBSCRIPTIONS_AND_NODES),
                                 value = "${currentPreview.subscriptions} / ${currentPreview.nodes}",
                             )
                             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                             SettingsValueRow(
-                                tr("策略组", "Policy Groups"),
+                                t(ConfigEditorCopy.POLICY_GROUPS),
                                 value = "${currentPreview.groups}",
                             )
                             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                             SettingsValueRow(
-                                tr("本地规则组 / 远程规则集", "Rule Groups / Remote Rules"),
+                                t(ConfigEditorCopy.RULE_GROUPS_AND_REMOTE_RULES),
                                 value = "${currentPreview.ruleGroups} / ${currentPreview.remoteRuleSources}",
                             )
                             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                             SettingsValueRow(
-                                tr("规则条数 / 自定义 DoH", "Rules / Custom DoH"),
+                                t(ConfigEditorCopy.RULES_AND_CUSTOM_DOH),
                                 value = "${currentPreview.rules} / ${currentPreview.proxyDnsCount}",
                             )
                             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
@@ -193,12 +192,12 @@ internal fun ConfigEditorSubpage(
                                 horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm, Alignment.End),
                             ) {
                                 ManisButton(
-                                    tr("返回编辑", "Back to Edit"),
+                                    t(ConfigEditorCopy.BACK_TO_EDIT),
                                     enabled = !applying,
                                     onClick = { preview = null },
                                 )
                                 ManisButton(
-                                    if (applying) tr("应用中…", "Applying…") else tr("确认覆盖并应用", "Apply & Reload"),
+                                    if (applying) t(ConfigEditorCopy.APPLYING) else t(ConfigEditorCopy.APPLY_AND_RELOAD),
                                     primary = true,
                                     enabled = !applying,
                                     onClick = { applyPreview(currentPreview) },
@@ -212,7 +211,7 @@ internal fun ConfigEditorSubpage(
                     item(key = "error") {
                         ManisCard(borderColor = colors.statusError) {
                             Text(
-                                tr("配置校验失败", "Validation Failed"),
+                                t(ConfigEditorCopy.VALIDATION_FAILED),
                                 style = ManisType.label,
                                 color = colors.statusError,
                             )
@@ -223,11 +222,8 @@ internal fun ConfigEditorSubpage(
 
                 item(key = "editor") {
                     SettingsGroup(
-                        header = tr("JSONC 编辑器（与桌面端互通）", "JSONC Editor (Desktop-Compatible)"),
-                        footer = tr(
-                            "支持桌面端导出的 manis-config-v1 JSONC（含注释与尾逗号）及旧版安卓 workspace.json。包含订阅链接与节点密钥，请妥善保管。",
-                            "Supports desktop manis-config-v1 JSONC (comments & trailing commas) and legacy Android workspace.json. Contains sensitive subscription URLs and node credentials.",
-                        ),
+                        header = t(ConfigEditorCopy.EDITOR_HEADER),
+                        footer = t(ConfigEditorCopy.EDITOR_FOOTER),
                     ) {
                         Column(
                             modifier = Modifier
@@ -263,7 +259,7 @@ internal fun ConfigEditorSubpage(
                                 horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm, Alignment.End),
                             ) {
                                 ManisButton(
-                                    tr("重置当前", "Reset"),
+                                    t(ConfigEditorCopy.RESET),
                                     enabled = !applying,
                                     onClick = {
                                         text = ConfigTransfer.exportJsonc(Workspace.config.value, UiPrefs.language.value)
@@ -272,7 +268,7 @@ internal fun ConfigEditorSubpage(
                                     },
                                 )
                                 ManisButton(
-                                    tr("校验并预览", "Validate & Preview"),
+                                    t(ConfigEditorCopy.VALIDATE_AND_PREVIEW),
                                     primary = true,
                                     enabled = !applying,
                                     onClick = ::validate,

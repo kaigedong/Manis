@@ -4,6 +4,7 @@ import dev.manis.app.core.ConnectionInfo
 import dev.manis.app.data.MobileConfig
 import dev.manis.app.data.RuleEntry
 import dev.manis.app.data.RuleGroupEntry
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -12,6 +13,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ActivityWorkspaceTest {
+
+    @After
+    fun resetLanguage() {
+        UiPrefs.setLanguage("system")
+    }
 
     @Test
     fun userRouteStagesHidesInternalRuntimeGroups() {
@@ -35,6 +41,7 @@ class ActivityWorkspaceTest {
                 RuleEntry(kind = "DOMAIN-SUFFIX", value = "example.com", policy = "__MANIS_GLOBAL__"),
             ),
         )
+        UiPrefs.setLanguage("zh")
         val group = matchingRuleGroup(connection, config)
         val route = observedRoute(connection, group) { node -> if (node == "HK05") 82 else null }
 
@@ -44,6 +51,9 @@ class ActivityWorkspaceTest {
         assertEquals(82, route.latency)
         assertFalse(route.direct)
         assertFalse(route.rejected)
+
+        UiPrefs.setLanguage("en")
+        assertEquals("Manual rules", matchingRuleGroup(connection, config))
     }
 
     @Test
@@ -84,12 +94,16 @@ class ActivityWorkspaceTest {
             rule = "Match",
             chains = listOf("HK-01", "__MANIS_GLOBAL__", "GLOBAL"),
         )
+        UiPrefs.setLanguage("zh")
         val matchGroup = matchingRuleGroup(matchConn, config)
         assertEquals("默认兜底", matchGroup)
         val matchRoute = observedRoute(matchConn, matchGroup) { null }
         assertEquals("Match", matchRoute.rule)
         assertEquals("默认兜底", matchRoute.group)
         assertEquals("HK-01", matchRoute.exit)
+
+        UiPrefs.setLanguage("en")
+        assertEquals("Default fallback", matchingRuleGroup(matchConn, config))
     }
 
     @Test
@@ -125,10 +139,14 @@ class ActivityWorkspaceTest {
             host = "1.1.1.1",
             chains = emptyList(),
         )
+        UiPrefs.setLanguage("zh")
         val empty = observedRoute(missingRoute, null) { null }
         assertEquals("未匹配规则", empty.rule)
         assertNull(empty.group)
         assertNull(empty.exit)
+
+        UiPrefs.setLanguage("en")
+        assertEquals("Unmatched rule", observedRoute(missingRoute, null) { null }.rule)
     }
 
     @Test
@@ -150,12 +168,16 @@ class ActivityWorkspaceTest {
         )
         assertEquals("[2001:db8::1]:443", connectionTarget(ipv6))
 
+        UiPrefs.setLanguage("zh")
         val portOnly = ConnectionInfo(
             id = "t3",
             host = "",
             destinationPort = "53",
         )
         assertEquals("未知目标 · 端口 53", connectionTarget(portOnly))
+
+        UiPrefs.setLanguage("en")
+        assertEquals("Unknown target · port 53", connectionTarget(portOnly))
     }
 
     @Test

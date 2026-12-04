@@ -29,6 +29,8 @@ import dev.manis.app.data.RemoteRuleCache
 import dev.manis.app.data.RemoteRuleSourceEntry
 import dev.manis.app.data.Workspace
 import dev.manis.app.data.nextRemoteRuleSourceId
+import dev.manis.app.i18n.RemoteRulesCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,11 +62,11 @@ internal fun RemoteRulesSubpage(
 
     Column(Modifier.fillMaxSize()) {
         SettingsTopBar(
-            title = tr("远程规则集", "Remote Rule Sources"),
+            title = t(RemoteRulesCopy.TITLE),
             onBack = onBack,
             trailing = {
                 ManisButton(
-                    tr("+ 添加", "+ Add"),
+                    t(RemoteRulesCopy.ADD_ACTION),
                     primary = true,
                     onClick = {
                         editing = null
@@ -88,15 +90,12 @@ internal fun RemoteRulesSubpage(
             ) {
                 item(key = "remote-rules-list") {
                     SettingsGroup(
-                        header = tr("已订阅规则源", "Subscribed Rule Sources"),
-                        footer = tr(
-                            "支持 Quantumult X 与 Clash 规则列表。添加后会自动下载缓存，可在「规则」页调整与本地规则组的匹配优先级。",
-                            "Supports Quantumult X and Clash rule lists. Downloaded automatically and reorderable alongside local rule groups on the Rules tab.",
-                        ),
+                        header = t(RemoteRulesCopy.SUBSCRIBED_HEADER),
+                        footer = t(RemoteRulesCopy.SUBSCRIBED_FOOTER),
                         headerAction = {
                             if (config.remoteRuleSources.any { it.enabled }) {
                                 ManisSectionAction(
-                                    if (refreshingAll) tr("刷新中…", "Refreshing…") else tr("全部刷新", "Refresh All"),
+                                    if (refreshingAll) t(RemoteRulesCopy.REFRESHING) else t(RemoteRulesCopy.REFRESH_ALL),
                                 ) {
                                     if (refreshingAll) return@ManisSectionAction
                                     refreshingAll = true
@@ -108,13 +107,13 @@ internal fun RemoteRulesSubpage(
                                         if (result.updated > 0) applyWorkspace(context)
                                         onMessage(
                                             when {
-                                                result.failures.isEmpty() -> tr(
-                                                    "已更新 ${result.updated} 个规则集（${result.totalRules} 条）",
-                                                    "Updated ${result.updated} rule sets (${result.totalRules} rules)",
+                                                result.failures.isEmpty() -> RemoteRulesCopy.updatedAll(
+                                                    result.updated,
+                                                    result.totalRules,
                                                 )
-                                                result.updated > 0 -> tr(
-                                                    "已更新 ${result.updated} 个，失败 ${result.failures.size} 个",
-                                                    "Updated ${result.updated}, failed ${result.failures.size}",
+                                                result.updated > 0 -> RemoteRulesCopy.updatedPartial(
+                                                    result.updated,
+                                                    result.failures.size,
                                                 )
                                                 else -> result.failures.first()
                                             },
@@ -127,10 +126,7 @@ internal fun RemoteRulesSubpage(
                         if (config.remoteRuleSources.isEmpty()) {
                             Box(Modifier.padding(ManisDimens.spaceLg)) {
                                 ManisMeta(
-                                    tr(
-                                        "暂无远程规则集。点右上角「+ 添加」导入 QX 或 Clash 规则订阅链接。",
-                                        "No remote rule sources yet. Tap + Add to import a QX or Clash rule list URL.",
-                                    ),
+                                    t(RemoteRulesCopy.EMPTY_HINT),
                                     maxLines = 3,
                                 )
                             }
@@ -191,7 +187,7 @@ internal fun RemoteRulesSubpage(
                                             tone = ManisTone.Route,
                                         )
                                         ManisPill(
-                                            label = tr("${source.ruleCount} 条", "${source.ruleCount} rules"),
+                                            label = RemoteRulesCopy.ruleCountPill(source.ruleCount),
                                             tone = ManisTone.Neutral,
                                         )
                                         source.updatedAtEpochSecs?.let { epoch ->
@@ -204,7 +200,7 @@ internal fun RemoteRulesSubpage(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         SmallChipAction(
-                                            label = if (busy) tr("刷新中…", "Refreshing…") else tr("刷新", "Refresh"),
+                                            label = if (busy) t(RemoteRulesCopy.REFRESHING) else t(RemoteRulesCopy.REFRESH),
                                             danger = false,
                                             onClick = {
                                                 if (busy) return@SmallChipAction
@@ -216,15 +212,15 @@ internal fun RemoteRulesSubpage(
                                                     refreshingId = null
                                                     res.onSuccess { count ->
                                                         applyWorkspace(context)
-                                                        onMessage(tr("已更新「${source.name}」（$count 条）", "Updated ${source.name} ($count rules)"))
+                                                        onMessage(RemoteRulesCopy.updatedOne(source.name, count))
                                                     }.onFailure { err ->
-                                                        onMessage(tr("刷新失败：${err.message}", "Refresh failed: ${err.message}"))
+                                                        onMessage(RemoteRulesCopy.refreshFailed(err.message))
                                                     }
                                                 }
                                             },
                                         )
                                         SmallChipAction(
-                                            label = tr("编辑", "Edit"),
+                                            label = t(RemoteRulesCopy.EDIT),
                                             danger = false,
                                             onClick = {
                                                 creating = false
@@ -233,7 +229,7 @@ internal fun RemoteRulesSubpage(
                                         )
                                         Spacer(Modifier.weight(1f))
                                         SmallChipAction(
-                                            label = tr("删除", "Delete"),
+                                            label = t(RemoteRulesCopy.DELETE),
                                             danger = true,
                                             onClick = {
                                                 RemoteRuleCache.deleteCache(context, source.id)
@@ -243,7 +239,7 @@ internal fun RemoteRulesSubpage(
                                                         ruleGroupOrder = current.ruleGroupOrder.filterNot { it == source.id },
                                                     )
                                                 }
-                                                onMessage(tr("已删除远程规则集", "Remote rule source deleted"))
+                                                onMessage(t(RemoteRulesCopy.DELETED))
                                             },
                                         )
                                     }
@@ -285,20 +281,20 @@ internal fun RemoteRulesSubpage(
                 creating = false
                 editing = null
                 if (!isEdit || urlChanged) {
-                    onMessage(tr("已保存，正在下载规则集…", "Saved, downloading rule list…"))
+                    onMessage(t(RemoteRulesCopy.SAVED_DOWNLOADING))
                     scope.launch {
                         val res = withContext(Dispatchers.IO) {
                             RemoteRuleCache.refreshOne(context, saved)
                         }
                         res.onSuccess { count ->
                             applyWorkspace(context)
-                            onMessage(tr("规则集已就绪（$count 条）并应用", "Rule set ready ($count rules) and applied"))
+                            onMessage(RemoteRulesCopy.readyAndApplied(count))
                         }.onFailure { err ->
-                            onMessage(tr("已保存但下载失败：${err.message}", "Saved, download failed: ${err.message}"))
+                            onMessage(RemoteRulesCopy.savedDownloadFailed(err.message))
                         }
                     }
                 } else {
-                    onMessage(tr("远程规则集已更新，点「应用」生效", "Remote rule source updated"))
+                    onMessage(t(RemoteRulesCopy.UPDATED_APPLY_HINT))
                 }
             },
         )
@@ -320,20 +316,20 @@ internal fun RemoteRuleSourceEditorDialog(
     var error by remember { mutableStateOf<String?>(null) }
 
     ManisDialog(
-        title = if (initial == null) tr("添加远程规则集", "Add Remote Rule Source") else tr("编辑远程规则集", "Edit Remote Rule Source"),
-        subtitle = tr("支持 QX (.list) 与 Clash 规则集链接", "Supports QX (.list) and Clash rule-provider URLs"),
+        title = if (initial == null) t(RemoteRulesCopy.DIALOG_ADD_TITLE) else t(RemoteRulesCopy.DIALOG_EDIT_TITLE),
+        subtitle = t(RemoteRulesCopy.DIALOG_SUBTITLE),
         onDismiss = onDismiss,
         actions = {
             Spacer(Modifier.weight(1f))
-            ManisButton(tr("取消", "Cancel"), onClick = onDismiss)
-            ManisButton(tr("保存", "Save"), primary = true, onClick = {
+            ManisButton(t(RemoteRulesCopy.CANCEL), onClick = onDismiss)
+            ManisButton(t(RemoteRulesCopy.SAVE), primary = true, onClick = {
                 val trimmedUrl = url.trim()
                 if (!trimmedUrl.startsWith("https://", true) && !trimmedUrl.startsWith("http://", true)) {
-                    error = tr("请输入 http:// 或 https:// 链接", "Enter an http:// or https:// URL")
+                    error = t(RemoteRulesCopy.INVALID_URL)
                     return@ManisButton
                 }
                 val finalName = name.trim().ifBlank {
-                    trimmedUrl.substringAfterLast('/').substringBefore('?').ifBlank { tr("远程规则集", "Remote Rules") }
+                    trimmedUrl.substringAfterLast('/').substringBefore('?').ifBlank { t(RemoteRulesCopy.DEFAULT_NAME) }
                 }
                 val entry = (initial ?: RemoteRuleSourceEntry(
                     id = nextRemoteRuleSourceId(),
@@ -353,7 +349,7 @@ internal fun RemoteRuleSourceEditorDialog(
         ManisTextField(
             value = name,
             onValueChange = { name = it; error = null },
-            placeholder = tr("名称（例如：AI 平台 / 流媒体）", "Name (e.g. AI Platforms / Streaming)"),
+            placeholder = t(RemoteRulesCopy.NAME_PLACEHOLDER),
         )
         ManisTextField(
             value = url,
@@ -361,14 +357,14 @@ internal fun RemoteRuleSourceEditorDialog(
             placeholder = "https://raw.githubusercontent.com/…",
         )
         ManisSelect(
-            label = tr("目标策略", "Target Policy"),
+            label = t(RemoteRulesCopy.TARGET_POLICY),
             options = policies,
             selected = target,
             display = { displayProxyName(it) ?: it },
             onSelect = { target = it },
         )
         ManisSelect(
-            label = tr("自动刷新周期", "Auto Refresh"),
+            label = t(RemoteRulesCopy.AUTO_REFRESH),
             options = REFRESH_INTERVALS,
             selected = refreshInterval,
             display = ::refreshIntervalLabel,

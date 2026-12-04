@@ -1,6 +1,8 @@
 package dev.manis.app.data
 
 import android.content.Context
+import dev.manis.app.i18n.CoreCopy
+import dev.manis.app.i18n.t
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -64,7 +66,7 @@ internal object RemoteRuleCache {
     fun refreshOne(context: Context, source: RemoteRuleSourceEntry): Result<Int> = runCatching {
         val body = fetch(source.url)
         val parsed = parseRules(body)
-        if (parsed.isEmpty()) error("未解析到有效规则")
+        if (parsed.isEmpty()) error(t(CoreCopy.NO_VALID_RULES_PARSED))
         cacheFile(context, source.id).writeText(body)
         val now = System.currentTimeMillis() / 1_000L
         Workspace.updateMetadata { current ->
@@ -78,10 +80,10 @@ internal object RemoteRuleCache {
                 },
             )
         }
-        AppLogBuffer.info("已更新远程规则集「${source.name}」：${parsed.size} 条规则")
+        AppLogBuffer.info(CoreCopy.logRemoteRuleUpdated(source.name, parsed.size))
         parsed.size
     }.onFailure { err ->
-        AppLogBuffer.warn("远程规则集「${source.name}」刷新失败：${err.message ?: "网络错误"}")
+        AppLogBuffer.warn(CoreCopy.logRemoteRuleFailed(source.name, err.message))
     }
 
     /** Refreshes every enabled remote rule source. */
@@ -96,7 +98,7 @@ internal object RemoteRuleCache {
                     total += count
                 }
                 .onFailure { err ->
-                    failures += "${source.name}：${err.message ?: "下载失败"}"
+                    failures += CoreCopy.remoteRuleFailure(source.name, err.message)
                 }
         }
         prune(context, Workspace.config.value)
@@ -176,7 +178,7 @@ internal object RemoteRuleCache {
                     val read = stream.read(buffer)
                     if (read < 0) break
                     output.write(buffer, 0, read)
-                    if (output.size() > MAX_BYTES) error("规则集超过 4 MB")
+                    if (output.size() > MAX_BYTES) error(t(CoreCopy.REMOTE_RULES_TOO_LARGE))
                 }
             }
             return String(output.toByteArray(), Charsets.UTF_8)

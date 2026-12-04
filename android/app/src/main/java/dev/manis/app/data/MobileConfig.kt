@@ -2,6 +2,8 @@ package dev.manis.app.data
 
 import android.content.Context
 import androidx.compose.runtime.mutableStateOf
+import dev.manis.app.i18n.CoreCopy
+import dev.manis.app.i18n.t
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -56,7 +58,7 @@ data class NodeEntry(
                 return runCatching { URLDecoder.decode(fragment, "UTF-8") }.getOrDefault(fragment)
             }
             val host = link.substringAfter("//", "").substringAfter('@', "").substringBefore('/')
-            return host.substringBefore('?').ifBlank { "未命名节点" }
+            return host.substringBefore('?').ifBlank { t(CoreCopy.UNNAMED_NODE) }
         }
 }
 
@@ -351,7 +353,7 @@ fun effectiveProxyDns(config: MobileConfig): EffectiveProxyDns {
     val fromSubscriptions = mutableListOf<EffectiveProxyDnsEntry>()
     for ((index, sub) in config.subscriptions.withIndex()) {
         if (!sub.enabled) continue
-        val label = sub.name.ifBlank { "订阅 ${index + 1}" }
+        val label = sub.name.ifBlank { CoreCopy.defaultSubscriptionName(index + 1) }
         for (url in sub.discoveredDns) {
             if (seen.add(url)) {
                 fromSubscriptions += EffectiveProxyDnsEntry(url = url, enabled = true, origin = label)
@@ -658,7 +660,7 @@ data class MobileConfig(
                     if (remoteRuleSources.any { it.id == id }) continue
                     remoteRuleSources += RemoteRuleSourceEntry(
                         id = id,
-                        name = item.optString("name").trim().ifBlank { "远程规则集 ${remoteRuleSources.size + 1}" },
+                        name = item.optString("name").trim().ifBlank { CoreCopy.defaultRemoteRuleSetName(remoteRuleSources.size + 1) },
                         url = url,
                         target = item.optString("target").ifBlank { "__MANIS_GLOBAL__" },
                         enabled = item.optBoolean("enabled", true),

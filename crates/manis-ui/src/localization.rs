@@ -406,6 +406,7 @@ impl std::error::Error for LanguagePreferenceError {
 #[cfg(all(test, not(windows)))]
 mod tests {
     use std::fs;
+    use std::path::{Path, PathBuf};
 
     use crate::{
         mihomo::{LiveStreamPhase, SubscriptionStoreError},
@@ -625,6 +626,138 @@ mod tests {
         assert_eq!(
             copy::configuration::language_preference_error(Language::English, &error),
             "The language preference could not be read or saved"
+        );
+    }
+
+    fn contains_han(text: &str) -> bool {
+        text.chars()
+            .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch))
+    }
+
+    fn collect_files(root: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if path.is_dir() {
+                if matches!(name.as_ref(), "target" | "build" | ".gradle" | "jniLibs") {
+                    continue;
+                }
+                collect_files(&path, extensions, out);
+            } else if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| extensions.contains(&ext))
+            {
+                out.push(path);
+            }
+        }
+    }
+
+    fn scan_rust_production_han(rel: &str, content: &str, violations: &mut Vec<String>) {
+        let mut pending_fixture_item = false;
+        let mut fixture_brace_depth: usize = 0;
+
+        for (index, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("mod tests") || trimmed.starts_with("pub(crate) mod tests") {
+                break;
+            }
+            if trimmed == "#[cfg(feature = \"snapshot-fixtures\")]" {
+                pending_fixture_item = true;
+                continue;
+            }
+            if pending_fixture_item || fixture_brace_depth > 0 {
+                let opens = line.chars().filter(|&ch| ch == '{').count();
+                let closes = line.chars().filter(|&ch| ch == '}').count();
+                if pending_fixture_item && opens == 0 && trimmed.ends_with(';') {
+                    pending_fixture_item = false;
+                    continue;
+                }
+                if opens > 0 {
+                    pending_fixture_item = false;
+                    fixture_brace_depth += opens;
+                }
+                fixture_brace_depth = fixture_brace_depth.saturating_sub(closes);
+                continue;
+            }
+            if contains_han(line) {
+                violations.push(format!("{rel}:{}: {}", index + 1, trimmed));
+            }
+        }
+    }
+
+    #[test]
+    fn production_code_keeps_chinese_copy_inside_localization_modules() {
+        const RUST_ALLOWLIST: &[&str] = &[
+            "crates/manis-ui/src/localization.rs",
+            // Matches real-world Chinese region names in subscription node titles.
+            "crates/manis-ui/src/app/nodes/region.rs",
+            // Freedesktop `.desktop` `Comment[zh_CN]=...` localized desktop entry field.
+            "crates/manis-ui/src/autostart.rs",
+        ];
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("manis-ui lives under <repo>/crates/manis-ui");
+
+        let mut violations = Vec::new();
+
+        let mut rust_files = Vec::new();
+        collect_files(&repo_root.join("crates"), &["rs"], &mut rust_files);
+        rust_files.sort();
+        for path in rust_files {
+            let rel = path
+                .strip_prefix(repo_root)
+                .expect("under repo root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if RUST_ALLOWLIST.contains(&rel.as_str())
+                || rel.starts_with("crates/manis-ui/src/localization/")
+                || rel.contains("/tests/")
+                || rel.ends_with("/tests.rs")
+                || rel.contains("/examples/snapshot/")
+            {
+                continue;
+            }
+            let content = fs::read_to_string(&path).expect("read rust source");
+            scan_rust_production_han(&rel, &content, &mut violations);
+        }
+
+        let mut android_files = Vec::new();
+        collect_files(
+            &repo_root.join("android/app/src/main"),
+            &["kt", "java", "xml"],
+            &mut android_files,
+        );
+        android_files.sort();
+        for path in android_files {
+            let rel = path
+                .strip_prefix(repo_root)
+                .expect("under repo root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.starts_with("android/app/src/main/java/dev/manis/app/i18n/")
+                || rel.starts_with("android/app/src/main/res/values-zh")
+            {
+                continue;
+            }
+            let content = fs::read_to_string(&path).expect("read android source");
+            for (index, line) in content.lines().enumerate() {
+                if contains_han(line) {
+                    violations.push(format!("{rel}:{}: {}", index + 1, line.trim()));
+                }
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "Found hardcoded Chinese outside localization modules:\n{}",
+            violations.join("\n")
         );
     }
 }

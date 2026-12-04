@@ -1,5 +1,7 @@
 package dev.manis.app.data
 
+import dev.manis.app.i18n.CoreCopy
+import dev.manis.app.i18n.t
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -166,12 +168,12 @@ object ConfigTransfer {
     /** Parses and validates either a Desktop `manis-config-v1` JSONC document or legacy Android JSON. */
     fun parseAndPreview(rawText: String): Result<ConfigImportPreview> = runCatching {
         val stripped = stripJsonc(rawText).trim()
-        if (stripped.isEmpty()) error("配置内容为空")
+        if (stripped.isEmpty()) error(t(CoreCopy.CONFIG_CONTENT_EMPTY))
         val json = JSONObject(stripped)
         val format = json.optString("format").trim()
         when {
             format == DESKTOP_FORMAT -> parseDesktopJsonc(json)
-            format.isNotEmpty() -> error("不支持的配置格式：$format")
+            format.isNotEmpty() -> error(CoreCopy.unsupportedConfigFormat(format))
             else -> {
                 val config = MobileConfig.fromJson(stripped)
                 previewOf("workspace.json", config, language = null)
@@ -194,7 +196,7 @@ object ConfigTransfer {
             if (cleanUrl.isEmpty() || subscriptions.any { it.url == cleanUrl }) return
             val idx = subscriptions.size
             subscriptions += SubscriptionEntry(
-                name = name.trim().ifBlank { "订阅 ${idx + 1}" },
+                name = name.trim().ifBlank { CoreCopy.defaultSubscriptionName(idx + 1) },
                 url = cleanUrl,
                 enabled = enabled,
                 refreshInterval = refresh.ifBlank { "manual" },
@@ -339,7 +341,7 @@ object ConfigTransfer {
                 val id = item.optString("id").takeIf { it.isNotBlank() } ?: nextRemoteRuleSourceId()
                 remoteSources += RemoteRuleSourceEntry(
                     id = id,
-                    name = item.optString("name").trim().ifBlank { "远程规则集 ${remoteSources.size + 1}" },
+                    name = item.optString("name").trim().ifBlank { CoreCopy.defaultRemoteRuleSetName(remoteSources.size + 1) },
                     url = url,
                     target = item.optString("target").ifBlank { "__MANIS_GLOBAL__" },
                     enabled = item.optBoolean("enabled", true),

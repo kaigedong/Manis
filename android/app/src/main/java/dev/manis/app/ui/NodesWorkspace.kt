@@ -58,6 +58,9 @@ import dev.manis.app.core.ControllerApi
 import dev.manis.app.data.GroupEntry
 import dev.manis.app.data.SubscriptionCache
 import dev.manis.app.data.Workspace
+import dev.manis.app.i18n.CommonCopy
+import dev.manis.app.i18n.NodesCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -142,10 +145,10 @@ fun NodesWorkspace(
             runCatching { ControllerApi.probeExitIp(config.mixedPort) }
                 .onSuccess { info ->
                     RuntimeState.exitIp = info
-                    if (manual) onMessage(tr("出口 IP：${info.label}", "Exit IP: ${info.label}"))
+                    if (manual) onMessage(NodesCopy.exitIpValue(info.label))
                 }
                 .onFailure { err ->
-                    if (manual) onMessage(tr("出口 IP 探测失败：${err.message}", "Exit IP probe failed: ${err.message}"))
+                    if (manual) onMessage(NodesCopy.exitIpProbeFailed(err.message))
                 }
             RuntimeState.probingExitIp = false
         }
@@ -182,8 +185,8 @@ fun NodesWorkspace(
                     runCatching { ControllerApi.select(global.name, node) }
                 }
             }
-                .onSuccess { onMessage("已切换到 $node") }
-                .onFailure { onMessage("切换节点失败：${it.message ?: "内核没有响应"}") }
+                .onSuccess { onMessage(NodesCopy.switchedToNode(node)) }
+                .onFailure { onMessage(NodesCopy.switchNodeFailed(it.message)) }
         }
     }
 
@@ -201,7 +204,7 @@ fun NodesWorkspace(
                 ?: snap?.groups?.firstOrNull { name in it.all }
             if (group == null) {
                 Workspace.setPendingNode(name)
-                onMessage("已选中 $name，连接后自动切换")
+                onMessage(NodesCopy.selectedPendingNode(name))
                 return@launch
             }
             Workspace.setPendingNode(null)
@@ -211,8 +214,8 @@ fun NodesWorkspace(
                     runCatching { ControllerApi.select(global.name, name) }
                 }
             }
-                .onSuccess { onMessage("已切换到 $name") }
-                .onFailure { onMessage("切换节点失败：${it.message ?: "内核没有响应"}") }
+                .onSuccess { onMessage(NodesCopy.switchedToNode(name)) }
+                .onFailure { onMessage(NodesCopy.switchNodeFailed(it.message)) }
         }
     }
 
@@ -221,9 +224,12 @@ fun NodesWorkspace(
             runCatching { ControllerApi.testNode(node) }
                 .onSuccess { delay ->
                     if (delay != null) delays = delays + (node to delay)
-                    onMessage(if (delay == null) "$node 测速失败" else "$node：$delay ms")
+                    onMessage(
+                        if (delay == null) NodesCopy.nodeTestFailed(node)
+                        else NodesCopy.nodeTestResult(node, delay),
+                    )
                 }
-                .onFailure { onMessage("测速失败：${it.message ?: "内核没有响应"}") }
+                .onFailure { onMessage(NodesCopy.latencyTestFailed(it.message)) }
         }
     }
 
@@ -232,9 +238,9 @@ fun NodesWorkspace(
             runCatching { ControllerApi.testGroup(group) }
                 .onSuccess {
                     delays = delays + it
-                    onMessage("测速完成")
+                    onMessage(t(NodesCopy.LATENCY_TEST_DONE))
                 }
-                .onFailure { onMessage("测速失败：${it.message ?: "内核没有响应"}") }
+                .onFailure { onMessage(NodesCopy.latencyTestFailed(it.message)) }
         }
     }
 
@@ -275,14 +281,14 @@ fun NodesWorkspace(
                 )
                 // Groups first: they decide which node carries the traffic, and the sources below
                 // are the pool they choose from.
-                ManisSectionBar(tr("策略组", "Policy Groups")) {
-                    ManisSectionAction(tr("+ 新建", "+ New")) { addingGroup = true }
+                ManisSectionBar(t(NodesCopy.SECTION_POLICY_GROUPS)) {
+                    ManisSectionAction(t(NodesCopy.ACTION_NEW_GROUP)) { addingGroup = true }
                 }
                 if (groups.isEmpty() && config.groups.isEmpty()) {
                     ManisCard {
-                        Text(tr("还没有策略组", "No policy groups yet"), style = ManisType.label, color = colors.textPrimary)
-                        ManisMeta(tr("没有策略组时，直接选下面的节点；建组后可以在组内切换。", "Pick a node below directly, or create policy groups to route different rules."))
-                        ManisButton(tr("添加策略组", "Add Policy Group"), primary = true, onClick = { addingGroup = true })
+                        Text(t(NodesCopy.EMPTY_GROUPS_TITLE), style = ManisType.label, color = colors.textPrimary)
+                        ManisMeta(t(NodesCopy.EMPTY_GROUPS_BODY))
+                        ManisButton(t(NodesCopy.ACTION_ADD_GROUP), primary = true, onClick = { addingGroup = true })
                     }
                 }
                 for (name in groupNames) {
@@ -305,12 +311,12 @@ fun NodesWorkspace(
                         onDelete = saved?.let { entry -> { deleting = entry } },
                     )
                 }
-                ManisSectionBar(tr("订阅节点", "Subscriptions & Nodes")) {}
+                ManisSectionBar(t(NodesCopy.SECTION_SUBSCRIPTIONS_AND_NODES)) {}
                 if (subscriptions.isEmpty() && config.nodes.isEmpty()) {
                     ManisCard {
-                        Text(tr("还没有订阅或手动节点", "No subscriptions or nodes yet"), style = ManisType.label, color = colors.textPrimary)
-                        ManisMeta(tr("订阅和手动节点都在设置里管理。", "Manage subscriptions and manual nodes in Settings."))
-                        ManisButton(tr("打开设置", "Open Settings"), primary = true, onClick = openSources)
+                        Text(t(NodesCopy.EMPTY_SOURCES_TITLE), style = ManisType.label, color = colors.textPrimary)
+                        ManisMeta(t(NodesCopy.EMPTY_SOURCES_BODY))
+                        ManisButton(t(NodesCopy.ACTION_OPEN_SETTINGS), primary = true, onClick = openSources)
                     }
                 }
                 subscriptions.forEachIndexed { index, subscription ->
@@ -318,16 +324,18 @@ fun NodesWorkspace(
                     val nodes = cachedNodes[subscription.url].orEmpty()
                     val expanded = key in expandedSources
                     SourceCard(
-                        title = subscription.name.ifBlank { tr("订阅 ${index + 1}", "Subscription ${index + 1}") },
-                        meta = "${nodes.size} ${tr("节点", "nodes")} · " +
-                            "${if (subscription.url.startsWith("https")) "HTTPS" else "HTTP"} · " +
-                            sourceHost(subscription.url),
+                        title = subscription.name.ifBlank { NodesCopy.subscriptionFallbackName(index + 1) },
+                        meta = NodesCopy.subscriptionMeta(
+                            nodeCount = nodes.size,
+                            scheme = if (subscription.url.startsWith("https")) "HTTPS" else "HTTP",
+                            host = sourceHost(subscription.url),
+                        ),
                         expanded = expanded,
                         onToggle = { expandedSources = toggle(expandedSources, key) },
                     ) {
                         SubscriptionQuotaStrip(entry = subscription)
                         if (nodes.isEmpty()) {
-                            ManisMeta(tr("还没有缓存节点，在「设置」里刷新订阅。", "No cached nodes yet; refresh subscription in Settings."))
+                            ManisMeta(t(NodesCopy.NO_CACHED_NODES))
                         } else {
                             for ((position, node) in nodes.withIndex()) {
                                 NodeRow(
@@ -352,8 +360,8 @@ fun NodesWorkspace(
                     val key = "manual"
                     val expanded = key in expandedSources
                     SourceCard(
-                        title = "手动节点",
-                        meta = "${config.nodes.count { it.enabled }} 个已启用的手动节点",
+                        title = t(NodesCopy.MANUAL_NODES_TITLE),
+                        meta = NodesCopy.manualNodesEnabledMeta(config.nodes.count { it.enabled }),
                         expanded = expanded,
                         onToggle = { expandedSources = toggle(expandedSources, key) },
                     ) {
@@ -377,11 +385,13 @@ fun NodesWorkspace(
                     }
                 }
                 ManisMeta(
-                    when {
-                        snapshot != null -> "点节点即可切换；「测速」会检测组内全部成员。"
-                        RuntimeState.active -> "正在读取内核状态，稍后即可切换节点和测速。"
-                        else -> "未连接时也可以先选节点，连接后会自动切换。"
-                    },
+                    t(
+                        when {
+                            snapshot != null -> NodesCopy.FOOTER_CONNECTED_HINT
+                            RuntimeState.active -> NodesCopy.FOOTER_LOADING_HINT
+                            else -> NodesCopy.FOOTER_DISCONNECTED_HINT
+                        },
+                    ),
                 )
             }
             MiniBarOverlay(
@@ -398,22 +408,22 @@ fun NodesWorkspace(
     val pendingDelete = deleting
     if (pendingDelete != null) {
         ManisDialog(
-            title = "删除策略组",
+            title = t(NodesCopy.DELETE_GROUP_TITLE),
             subtitle = pendingDelete.name,
             onDismiss = { deleting = null },
             actions = {
                 Spacer(Modifier.weight(1f))
-                ManisButton("取消", onClick = { deleting = null })
-                ManisButton("删除", primary = true, onClick = {
+                ManisButton(t(CommonCopy.CANCEL), onClick = { deleting = null })
+                ManisButton(t(CommonCopy.DELETE), primary = true, onClick = {
                     Workspace.update { current ->
                         current.copy(groups = current.groups.filter { it.name != pendingDelete.name })
                     }
                     deleting = null
-                    onMessage("策略组已删除，点「应用」后生效")
+                    onMessage(t(NodesCopy.GROUP_DELETED_MESSAGE))
                 })
             },
         ) {
-            ManisMeta("删除后这一组从配置里移除；正在连接时需要点「应用」才会让内核重新加载。")
+            ManisMeta(t(NodesCopy.DELETE_GROUP_BODY))
         }
     }
 
@@ -438,8 +448,8 @@ fun NodesWorkspace(
                 addingGroup = false
                 editingGroup = null
                 onMessage(
-                    if (currentEdit != null) tr("策略组 ${group.name} 已更新，点「应用」生效", "Policy group ${group.name} updated")
-                    else tr("已添加策略组 ${group.name}", "Added policy group ${group.name}"),
+                    if (currentEdit != null) NodesCopy.groupUpdated(group.name)
+                    else NodesCopy.groupAdded(group.name),
                 )
             },
         )
@@ -465,9 +475,9 @@ private fun HeroCockpit(
     val colors = LocalManisColors.current
     val degraded = connected && unreachable
     val title = when {
-        !connected -> "未连接"
-        degraded -> "已保护 · 节点不可达"
-        else -> "已保护 · ${modeWord(mode)}"
+        !connected -> t(NodesCopy.STATUS_DISCONNECTED)
+        degraded -> t(NodesCopy.STATUS_PROTECTED_UNREACHABLE)
+        else -> NodesCopy.statusProtectedMode(mode)
     }
     val dot = when {
         !connected -> colors.textTertiary
@@ -503,9 +513,9 @@ private fun HeroCockpit(
                 ) {
                     Text(
                         if (connected) {
-                            displayProxyName(exit) ?: "未选择出口"
+                            displayProxyName(exit) ?: t(NodesCopy.NO_EXIT_SELECTED)
                         } else {
-                            "待命出口：${displayProxyName(exit) ?: "未选择"}"
+                            NodesCopy.standbyExit(displayProxyName(exit) ?: t(CommonCopy.NOT_SELECTED))
                         },
                         modifier = Modifier.weight(1f, fill = false),
                         style = ManisType.body,
@@ -570,7 +580,7 @@ private fun PowerPill(connected: Boolean, onToggle: () -> Unit, compact: Boolean
                 tint = content,
             )
             Text(
-                if (connected) "断开" else "连接",
+                t(if (connected) NodesCopy.ACTION_DISCONNECT else NodesCopy.ACTION_CONNECT),
                 style = if (compact) {
                     ManisType.metadata.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 } else {
@@ -611,7 +621,7 @@ private fun TelemetryStrip(onProbeExitIp: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                tr("${RuntimeState.connectionCount} 活动连接", "${RuntimeState.connectionCount} active"),
+                NodesCopy.activeConnections(RuntimeState.connectionCount),
                 style = ManisType.data,
                 color = colors.textSecondary,
                 maxLines = 1,
@@ -627,9 +637,9 @@ private fun TelemetryStrip(onProbeExitIp: () -> Unit) {
         ) {
             Text(
                 when {
-                    probing -> tr("出口 IP：探测中…", "Exit IP: probing…")
-                    exitIp != null -> tr("出口 IP：${exitIp.label}", "Exit IP: ${exitIp.label}")
-                    else -> tr("出口 IP：点击探测", "Exit IP: tap to probe")
+                    probing -> t(NodesCopy.EXIT_IP_PROBING)
+                    exitIp != null -> NodesCopy.exitIpValue(exitIp.label)
+                    else -> t(NodesCopy.EXIT_IP_TAP_TO_PROBE)
                 },
                 style = ManisType.data.copy(fontSize = 11.5.sp),
                 color = if (exitIp != null) colors.actionPrimary else colors.textTertiary,
@@ -637,7 +647,7 @@ private fun TelemetryStrip(onProbeExitIp: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                if (probing) "…" else tr("刷新", "Refresh"),
+                if (probing) "…" else t(CommonCopy.REFRESH),
                 style = ManisType.metadata,
                 color = colors.textTertiary,
             )
@@ -751,11 +761,12 @@ private fun MiniConnectionBar(
                         },
                     ),
             )
+            val exitLabel = displayProxyName(exit) ?: t(NodesCopy.NO_EXIT_SELECTED)
             Text(
                 when {
-                    !connected -> "未连接 · ${displayProxyName(exit) ?: "未选择出口"}"
-                    degraded -> "已保护 · 节点不可达"
-                    else -> "已保护 · ${displayProxyName(exit) ?: "未选择出口"}"
+                    !connected -> NodesCopy.miniBarDisconnected(exitLabel)
+                    degraded -> t(NodesCopy.STATUS_PROTECTED_UNREACHABLE)
+                    else -> NodesCopy.miniBarProtected(exitLabel)
                 },
                 modifier = Modifier.weight(1f),
                 style = ManisType.label,
@@ -827,7 +838,7 @@ private fun PolicyGroupCard(
                 }
                 Icon(
                     imageVector = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = t(if (expanded) CommonCopy.COLLAPSE else CommonCopy.EXPAND),
                     modifier = Modifier.size(22.dp).rotate(if (expanded) 180f else 0f),
                     tint = colors.textSecondary,
                 )
@@ -853,7 +864,7 @@ private fun PolicyGroupCard(
                         ),
                 )
                 Text(
-                    displayProxyName(current) ?: "未选择",
+                    displayProxyName(current) ?: t(CommonCopy.NOT_SELECTED),
                     modifier = Modifier.weight(1f, fill = false),
                     style = ManisType.body,
                     color = colors.textPrimary,
@@ -863,13 +874,13 @@ private fun PolicyGroupCard(
                 )
                 ManisLatency(currentDelay)
                 Spacer(Modifier.weight(1f))
-                if (canTest) ManisTextAction("测速", onClick = onTest)
+                if (canTest) ManisTextAction(t(NodesCopy.ACTION_TEST), onClick = onTest)
             }
         }
         if (expanded) {
             ManisDivider()
             if (members.isEmpty()) {
-                ManisMeta("这个策略组还没有成员。")
+                ManisMeta(t(NodesCopy.EMPTY_GROUP_MEMBERS))
             }
             for (node in members) {
                 MemberRow(
@@ -887,10 +898,10 @@ private fun PolicyGroupCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (onEdit != null) {
-                        ManisTextAction(tr("编辑策略组", "Edit Group"), onClick = onEdit)
+                        ManisTextAction(t(NodesCopy.ACTION_EDIT_GROUP), onClick = onEdit)
                     }
                     if (onDelete != null) {
-                        ManisTextAction(tr("删除策略组", "Delete Group"), tone = colors.statusError, onClick = onDelete)
+                        ManisTextAction(t(NodesCopy.ACTION_DELETE_GROUP), tone = colors.statusError, onClick = onDelete)
                     }
                 }
             }
@@ -971,7 +982,7 @@ private fun NodeRow(
             )
         }
         ManisLatency(delay)
-        if (onTest != null) ManisTextAction("测速", onClick = onTest)
+        if (onTest != null) ManisTextAction(t(NodesCopy.ACTION_TEST), onClick = onTest)
     }
 }
 
@@ -1015,7 +1026,7 @@ private fun SourceCard(
             }
             Icon(
                 imageVector = Icons.Filled.KeyboardArrowDown,
-                contentDescription = if (expanded) "收起" else "展开",
+                contentDescription = t(if (expanded) CommonCopy.COLLAPSE else CommonCopy.EXPAND),
                 modifier = Modifier.size(22.dp).rotate(if (expanded) 180f else 0f),
                 tint = colors.textSecondary,
             )
@@ -1030,49 +1041,11 @@ private fun SourceCard(
 /** The routing modes in the order the segments read them: cut out, filter, send everything. */
 private val routeModes = listOf("direct", "rule", "global")
 
-/** What the hero calls the active mode once the tunnel is up. */
-private fun modeWord(mode: String): String = when (mode) {
-    "direct" -> "直连模式"
-    "global" -> "全局模式"
-    else -> "规则分流"
-}
-
 /**
  * The 2-letter region code the design uses in place of flag emoji: the first hint a node name
  * carries, otherwise its first two ASCII letters.
  */
-internal fun regionCode(name: String): String {
-    val upper = name.uppercase()
-    for ((code, hints) in regionHints) {
-        if (hints.any { upper.contains(it) }) return code
-    }
-    return upper.filter { it in 'A'..'Z' }.take(2).ifEmpty { "--" }
-}
-
-private val regionHints = listOf(
-    "HK" to listOf("香港", "HK", "HONG KONG", "HONGKONG"),
-    "TW" to listOf("台湾", "臺灣", "TW", "TAIWAN"),
-    "SG" to listOf("新加坡", "狮城", "SG", "SINGAPORE"),
-    "JP" to listOf("日本", "东京", "大阪", "JP", "JAPAN", "TOKYO"),
-    "KR" to listOf("韩国", "首尔", "KR", "KOREA", "SEOUL"),
-    "US" to listOf("美国", "洛杉矶", "圣何塞", "西雅图", "US", "USA", "UNITED STATES"),
-    "CA" to listOf("加拿大", "CA", "CANADA"),
-    "GB" to listOf("英国", "伦敦", "GB", "UK", "UNITED KINGDOM", "LONDON"),
-    "DE" to listOf("德国", "法兰克福", "DE", "GERMANY", "FRANKFURT"),
-    "NL" to listOf("荷兰", "阿姆斯特丹", "NL", "NETHERLANDS"),
-    "FR" to listOf("法国", "巴黎", "FR", "FRANCE", "PARIS"),
-    "RU" to listOf("俄罗斯", "RU", "RUSSIA"),
-    "TR" to listOf("土耳其", "TR", "TURKEY"),
-    "IN" to listOf("印度", "IN", "INDIA"),
-    "AU" to listOf("澳大利亚", "悉尼", "AU", "AUSTRALIA", "SYDNEY"),
-    "BR" to listOf("巴西", "BR", "BRAZIL"),
-    "AR" to listOf("阿根廷", "AR", "ARGENTINA"),
-    "MY" to listOf("马来西亚", "MY", "MALAYSIA"),
-    "TH" to listOf("泰国", "TH", "THAILAND"),
-    "VN" to listOf("越南", "VN", "VIETNAM"),
-    "PH" to listOf("菲律宾", "PH", "PHILIPPINES"),
-    "ID" to listOf("印尼", "印度尼西亚", "ID", "INDONESIA"),
-)
+internal fun regionCode(name: String): String = NodesCopy.regionCode(name)
 
 /** The host of a subscription URL, as the desktop shows the transport target. */
 private fun sourceHost(url: String): String {
@@ -1081,11 +1054,4 @@ private fun sourceHost(url: String): String {
 }
 
 /** The strategy labels for the controller's group types. */
-private fun strategyLabel(type: String): String = when (type.lowercase()) {
-    "select", "selector" -> "手动选择"
-    "urltest" -> "自动测速"
-    "fallback" -> "故障转移"
-    "loadbalance" -> "负载均衡"
-    "relay" -> "链式代理"
-    else -> type
-}
+private fun strategyLabel(type: String): String = NodesCopy.strategyLabel(type)

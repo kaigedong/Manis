@@ -40,6 +40,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.manis.app.R
+import dev.manis.app.i18n.CommonCopy
+import dev.manis.app.i18n.LocalizedText
+import dev.manis.app.i18n.t
 
 /** The window size classes: compact phones get the bottom bar, the wider two get the rail. */
 enum class SizeClass { Compact, Medium, Wide }
@@ -47,15 +50,15 @@ enum class SizeClass { Compact, Medium, Wide }
 val LocalSizeClass = compositionLocalOf { SizeClass.Compact }
 
 /** The five primary workspaces, in navigation order. */
-enum class PrimaryWorkspace(val labelZh: String, val labelEn: String, val iconRes: Int) {
-    Nodes("节点", "Nodes", R.drawable.ic_globe),
-    RoutingRules("规则", "Rules", R.drawable.ic_map),
-    Activity("活动", "Activity", R.drawable.ic_pie_chart),
-    Logs("日志", "Logs", R.drawable.ic_terminal),
-    Configuration("设置", "Settings", R.drawable.ic_sliders),
+enum class PrimaryWorkspace(val labelText: LocalizedText, val iconRes: Int) {
+    Nodes(CommonCopy.NAV_NODES, R.drawable.ic_globe),
+    RoutingRules(CommonCopy.NAV_RULES, R.drawable.ic_map),
+    Activity(CommonCopy.NAV_ACTIVITY, R.drawable.ic_pie_chart),
+    Logs(CommonCopy.NAV_LOGS, R.drawable.ic_terminal),
+    Configuration(CommonCopy.NAV_SETTINGS, R.drawable.ic_sliders),
     ;
 
-    val label: String get() = tr(labelZh, labelEn)
+    val label: String get() = t(labelText)
 }
 
 /** The four workspaces that live above the settings entry in the rail. */

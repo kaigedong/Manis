@@ -1,6 +1,7 @@
 package dev.manis.app.data
 
 import android.content.Context
+import dev.manis.app.i18n.CoreCopy
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -51,7 +52,7 @@ internal object SubscriptionDns {
             }
         if (!changed) return false
         Workspace.setDiscoveredDns(servers, perSubscription)
-        AppLogBuffer.info("已从订阅发现 ${servers.size} 条节点 DoH 解析器")
+        AppLogBuffer.info(CoreCopy.logDiscoveredSubscriptionDns(servers.size))
         return true
     }
 

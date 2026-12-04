@@ -54,6 +54,9 @@ import dev.manis.app.data.isValidTailscaleExitNode
 import dev.manis.app.data.normalizeTailscaleCidr
 import dev.manis.app.data.normalizeTailscaleControlUrl
 import dev.manis.app.data.normalizeTailscaleHostname
+import dev.manis.app.i18n.CommonCopy
+import dev.manis.app.i18n.TailscaleCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -143,21 +146,15 @@ internal fun TailscaleSubpage(
         if (raw.isEmpty()) return
         val normalized = normalizeTailscaleCidr(raw)
         if (normalized == null) {
-            formError = tr(
-                "网段格式无效，请输入合法 CIDR（如 192.168.1.0/24）",
-                "Invalid CIDR format (e.g. 192.168.1.0/24)",
-            )
+            formError = t(TailscaleCopy.ERROR_INVALID_CIDR)
             return
         }
         if (normalized == TAILSCALE_IPV4_CIDR || normalized == TAILSCALE_IPV6_CIDR || normalized in subnets) {
-            formError = tr("该子网已在列表中或已默认包含", "This subnet is already covered")
+            formError = t(TailscaleCopy.ERROR_SUBNET_ALREADY_COVERED)
             return
         }
         if (subnets.size >= MAX_TAILSCALE_SUBNETS) {
-            formError = tr(
-                "最多支持 $MAX_TAILSCALE_SUBNETS 条内网子网",
-                "Up to $MAX_TAILSCALE_SUBNETS subnets are supported",
-            )
+            formError = TailscaleCopy.errorMaxSubnets(MAX_TAILSCALE_SUBNETS)
             return
         }
         subnets = subnets + normalized
@@ -172,10 +169,7 @@ internal fun TailscaleSubpage(
         val trimmedKey = authKeyDraft.trim()
         val resolvedKey = if (trimmedKey.isNotEmpty()) {
             if (!isValidTailscaleAuthKey(trimmedKey)) {
-                formError = tr(
-                    "Auth Key 不能包含空白或控制字符",
-                    "Auth key contains invalid whitespace or control characters",
-                )
+                formError = t(TailscaleCopy.ERROR_INVALID_AUTH_KEY)
                 return
             }
             trimmedKey
@@ -188,10 +182,7 @@ internal fun TailscaleSubpage(
             null
         } else {
             normalizeTailscaleHostname(trimmedHost) ?: run {
-                formError = tr(
-                    "设备名仅支持小写字母、数字与短横线（1–63 位，不能以 - 开头或结尾）",
-                    "Hostname must be 1–63 lowercase letters, digits, or hyphens",
-                )
+                formError = t(TailscaleCopy.ERROR_INVALID_HOSTNAME)
                 return
             }
         }
@@ -200,7 +191,7 @@ internal fun TailscaleSubpage(
         val resolvedExit = if (trimmedExit.isEmpty()) {
             null
         } else if (!isValidTailscaleExitNode(trimmedExit)) {
-            formError = tr("出口节点格式无效", "Invalid Exit Node value")
+            formError = t(TailscaleCopy.ERROR_INVALID_EXIT_NODE)
             return
         } else {
             trimmedExit
@@ -211,10 +202,7 @@ internal fun TailscaleSubpage(
             null
         } else {
             normalizeTailscaleControlUrl(trimmedControl) ?: run {
-                formError = tr(
-                    "自定义登录服务器须为有效的 https:// 或 http:// 地址",
-                    "Control URL must start with https:// or http:// and include a valid host",
-                )
+                formError = t(TailscaleCopy.ERROR_INVALID_CONTROL_URL)
                 return
             }
         }
@@ -222,19 +210,13 @@ internal fun TailscaleSubpage(
         val pendingSubnet = subnetInput.trim()
         val finalSubnets = if (pendingSubnet.isNotEmpty()) {
             val normalized = normalizeTailscaleCidr(pendingSubnet) ?: run {
-                formError = tr(
-                    "网段格式无效，请输入合法 CIDR（如 192.168.1.0/24）",
-                    "Invalid CIDR format (e.g. 192.168.1.0/24)",
-                )
+                formError = t(TailscaleCopy.ERROR_INVALID_CIDR)
                 return
             }
             if (normalized == TAILSCALE_IPV4_CIDR || normalized == TAILSCALE_IPV6_CIDR || normalized in subnets) {
                 subnets
             } else if (subnets.size >= MAX_TAILSCALE_SUBNETS) {
-                formError = tr(
-                    "最多支持 $MAX_TAILSCALE_SUBNETS 条内网子网",
-                    "Up to $MAX_TAILSCALE_SUBNETS subnets are supported",
-                )
+                formError = TailscaleCopy.errorMaxSubnets(MAX_TAILSCALE_SUBNETS)
                 return
             } else {
                 subnets + normalized
@@ -257,7 +239,7 @@ internal fun TailscaleSubpage(
         subnetInput = ""
         activeTab = 0
         probeToken += 1
-        onMessage(tr("Tailscale 配置已保存并应用", "Tailscale settings saved and applied"))
+        onMessage(t(TailscaleCopy.SAVED_AND_APPLIED))
     }
 
     fun toggleEnabled(nextEnabled: Boolean) {
@@ -280,11 +262,11 @@ internal fun TailscaleSubpage(
         if (nextEnabled) {
             activeTab = 0
             probeToken += 1
-            onMessage(tr("已开启内置 Tailscale", "Built-in Tailscale enabled"))
+            onMessage(t(TailscaleCopy.ENABLED_MESSAGE))
         } else {
             assignedIp = null
             logState = TailscaleLogState()
-            onMessage(tr("已关闭内置 Tailscale", "Built-in Tailscale disabled"))
+            onMessage(t(TailscaleCopy.DISABLED_MESSAGE))
         }
     }
 
@@ -296,18 +278,18 @@ internal fun TailscaleSubpage(
         subnets != saved.subnetCidrs
 
     val statusBadge = when {
-        !saved.enabled -> tr("未启用", "Off") to colors.textTertiary
-        !connected -> tr("待连接 VPN", "Waiting for VPN") to colors.textTertiary
-        logState.phase == TailscaleLogPhase.NeedsAuth -> tr("需要认证", "Needs auth") to colors.statusWarning
-        logState.phase == TailscaleLogPhase.Error -> tr("异常", "Error") to colors.statusError
+        !saved.enabled -> t(TailscaleCopy.STATUS_OFF) to colors.textTertiary
+        !connected -> t(TailscaleCopy.STATUS_WAITING_VPN) to colors.textTertiary
+        logState.phase == TailscaleLogPhase.NeedsAuth -> t(TailscaleCopy.STATUS_NEEDS_AUTH) to colors.statusWarning
+        logState.phase == TailscaleLogPhase.Error -> t(TailscaleCopy.STATUS_ERROR) to colors.statusError
         assignedIp != null || logState.phase == TailscaleLogPhase.Connected ->
-            tr("已连接", "Connected") to colors.statusSuccess
-        else -> tr("连接中…", "Connecting…") to colors.actionPrimary
+            t(TailscaleCopy.STATUS_CONNECTED) to colors.statusSuccess
+        else -> t(TailscaleCopy.STATUS_CONNECTING) to colors.actionPrimary
     }
 
     Column(Modifier.fillMaxSize().background(colors.surfaceBase)) {
         SettingsTopBar(
-            title = tr("Tailscale", "Tailscale"),
+            title = TailscaleCopy.TOP_BAR_TITLE,
             onBack = onBack,
         )
         LazyColumn(
@@ -343,7 +325,7 @@ internal fun TailscaleSubpage(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        tr("Tailscale 内网", "Tailscale"),
+                                        t(TailscaleCopy.HEADER_TITLE),
                                         style = ManisType.label.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.textPrimary,
                                     )
@@ -368,12 +350,7 @@ internal fun TailscaleSubpage(
                                         )
                                     }
                                 }
-                                ManisMeta(
-                                    tr(
-                                        "在内核内部直连 Tailscale 内网，不影响全局代理与国内直连。",
-                                        "Connects directly to your Tailnet inside Mihomo without affecting proxy rules.",
-                                    ),
-                                )
+                                ManisMeta(t(TailscaleCopy.HEADER_DESCRIPTION))
                             }
                             Switch(
                                 checked = saved.enabled,
@@ -381,7 +358,7 @@ internal fun TailscaleSubpage(
                             )
                         }
                         ManisSegmented(
-                            options = listOf(tr("信息", "Info"), tr("设置", "Settings")),
+                            options = listOf(t(TailscaleCopy.TAB_INFO), t(TailscaleCopy.TAB_SETTINGS)),
                             selectedIndex = activeTab,
                             onSelect = { idx ->
                                 activeTab = idx
@@ -412,12 +389,12 @@ internal fun TailscaleSubpage(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    ManisMeta(tr("本机 IP", "This device IP"))
+                                    ManisMeta(t(TailscaleCopy.LABEL_DEVICE_IP))
                                     Text(
                                         text = assignedIp ?: if (saved.enabled && connected) {
-                                            tr("正在自动获取本机 IP…", "Waiting for Tailscale IP…")
+                                            t(TailscaleCopy.WAITING_FOR_IP)
                                         } else {
-                                            tr("尚未连接", "Not connected")
+                                            t(TailscaleCopy.NOT_CONNECTED)
                                         },
                                         style = if (assignedIp != null) {
                                             ManisType.data.copy(fontWeight = FontWeight.SemiBold)
@@ -429,12 +406,12 @@ internal fun TailscaleSubpage(
                                 }
                                 if (assignedIp != null) {
                                     SmallChipAction(
-                                        label = tr("复制", "Copy"),
+                                        label = t(TailscaleCopy.COPY),
                                         danger = false,
                                         onClick = {
                                             val cm = context.getSystemService(ClipboardManager::class.java)
                                             cm?.setPrimaryClip(ClipData.newPlainText("Tailscale IP", assignedIp))
-                                            onMessage(tr("已复制 Tailscale IP", "Tailscale IP copied"))
+                                            onMessage(t(TailscaleCopy.IP_COPIED))
                                         },
                                     )
                                 }
@@ -446,7 +423,7 @@ internal fun TailscaleSubpage(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                ManisMeta(tr("设备名称", "Device name"))
+                                ManisMeta(t(TailscaleCopy.LABEL_DEVICE_NAME))
                                 Text(
                                     saved.effectiveHostname,
                                     style = ManisType.data,
@@ -459,12 +436,9 @@ internal fun TailscaleSubpage(
                                 Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                ManisMeta(tr("生效分流", "Active routes"))
+                                ManisMeta(t(TailscaleCopy.LABEL_ACTIVE_ROUTES))
                                 Text(
-                                    tr(
-                                        "$TAILSCALE_IPV4_CIDR · $TAILSCALE_IPV6_CIDR · 本组网 *.ts.net",
-                                        "$TAILSCALE_IPV4_CIDR · $TAILSCALE_IPV6_CIDR · tailnet *.ts.net",
-                                    ),
+                                    TailscaleCopy.defaultRoutesSummary(TAILSCALE_IPV4_CIDR, TAILSCALE_IPV6_CIDR),
                                     style = ManisType.data,
                                     color = colors.textSecondary,
                                 )
@@ -487,9 +461,9 @@ internal fun TailscaleSubpage(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                ManisMeta(tr("出口节点", "Exit Node"))
+                                ManisMeta(t(TailscaleCopy.LABEL_EXIT_NODE))
                                 Text(
-                                    saved.exitNode ?: tr("未启用", "Not used"),
+                                    saved.exitNode ?: t(TailscaleCopy.EXIT_NODE_NOT_USED),
                                     style = if (saved.exitNode != null) ManisType.data else ManisType.body,
                                     color = if (saved.exitNode != null) colors.textPrimary else colors.textTertiary,
                                 )
@@ -501,7 +475,7 @@ internal fun TailscaleSubpage(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    ManisMeta(tr("登录服务器", "Control URL"))
+                                    ManisMeta(t(TailscaleCopy.LABEL_CONTROL_URL))
                                     Text(
                                         saved.controlUrl,
                                         style = ManisType.data,
@@ -528,7 +502,7 @@ internal fun TailscaleSubpage(
                                         },
                                     )
                                     SmallChipAction(
-                                        label = tr("前往设置", "Settings"),
+                                        label = t(TailscaleCopy.GO_TO_SETTINGS),
                                         danger = false,
                                         onClick = { activeTab = 1 },
                                     )
@@ -541,13 +515,13 @@ internal fun TailscaleSubpage(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 SmallChipAction(
-                                    label = tr("查看内核日志", "View Logs"),
+                                    label = t(TailscaleCopy.VIEW_LOGS),
                                     danger = false,
                                     onClick = onOpenLogs,
                                 )
                                 if (probing) {
                                     Spacer(Modifier.weight(1f))
-                                    ManisMeta(tr("自动检测状态中…", "Checking status…"))
+                                    ManisMeta(t(TailscaleCopy.CHECKING_STATUS))
                                 }
                             }
                         }
@@ -557,11 +531,8 @@ internal fun TailscaleSubpage(
                 // Settings module
                 item(key = "tailscale-auth") {
                     SettingsGroup(
-                        header = tr("基础认证", "Authentication"),
-                        footer = tr(
-                            "前往 Tailscale Admin Console → Settings → Keys 生成 Auth Key。留空保存会保留已保存的密钥；状态保存在本地，重启无需重复登录。",
-                            "Generate an Auth Key in Tailscale Admin Console → Settings → Keys. Leave blank to keep the saved key.",
-                        ),
+                        header = t(TailscaleCopy.SECTION_AUTH),
+                        footer = t(TailscaleCopy.SECTION_AUTH_FOOTER),
                     ) {
                         Column(
                             Modifier
@@ -570,7 +541,7 @@ internal fun TailscaleSubpage(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                tr("设备名称（可选）", "Device name (optional)"),
+                                t(TailscaleCopy.FIELD_DEVICE_NAME_OPTIONAL),
                                 style = ManisType.label,
                                 color = colors.textPrimary,
                             )
@@ -585,18 +556,14 @@ internal fun TailscaleSubpage(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    if (hasSavedKey) {
-                                        tr("Auth Key（已保存）", "Auth Key (saved)")
-                                    } else {
-                                        tr("Auth Key", "Auth Key")
-                                    },
+                                    t(if (hasSavedKey) TailscaleCopy.FIELD_AUTH_KEY_SAVED else TailscaleCopy.FIELD_AUTH_KEY),
                                     style = ManisType.label,
                                     color = colors.textPrimary,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     TextButton(onClick = { authKeyMasked = !authKeyMasked }) {
                                         Text(
-                                            if (authKeyMasked) tr("显示", "Show") else tr("隐藏", "Hide"),
+                                            t(if (authKeyMasked) TailscaleCopy.SHOW else TailscaleCopy.HIDE),
                                             style = ManisType.metadata,
                                         )
                                     }
@@ -610,7 +577,7 @@ internal fun TailscaleSubpage(
                                         },
                                     ) {
                                         Text(
-                                            tr("获取 Key ↗", "Get Key ↗"),
+                                            t(TailscaleCopy.GET_KEY),
                                             style = ManisType.metadata,
                                             color = colors.actionPrimary,
                                         )
@@ -625,7 +592,7 @@ internal fun TailscaleSubpage(
                                     firstSetupNotice = false
                                 },
                                 placeholder = if (hasSavedKey) {
-                                    tr("留空保留已保存密钥", "Leave empty to keep saved key")
+                                    t(TailscaleCopy.AUTH_KEY_KEEP_PLACEHOLDER)
                                 } else {
                                     "tskey-auth-..."
                                 },
@@ -641,11 +608,8 @@ internal fun TailscaleSubpage(
 
                 item(key = "tailscale-subnets") {
                     SettingsGroup(
-                        header = tr("内网网段分流（CIDR）", "LAN Subnet Routes (CIDR)"),
-                        footer = tr(
-                            "开启时 $TAILSCALE_IPV4_CIDR、$TAILSCALE_IPV6_CIDR 及解析到内网 IP 的 *.ts.net 自动置顶分流（外部公网 Funnel 仍走正常分流）；可额外添加家庭或公司子网（如 192.168.1.0/24）。",
-                            "$TAILSCALE_IPV4_CIDR, $TAILSCALE_IPV6_CIDR, and *.ts.net hosts resolving to Tailscale IPs are routed automatically (public Funnel hosts use normal rules). Add LAN CIDRs like 192.168.1.0/24 below.",
-                        ),
+                        header = t(TailscaleCopy.SECTION_SUBNETS),
+                        footer = TailscaleCopy.subnetsFooter(TAILSCALE_IPV4_CIDR, TAILSCALE_IPV6_CIDR),
                     ) {
                         Column(
                             Modifier
@@ -666,7 +630,7 @@ internal fun TailscaleSubpage(
                                     ) {
                                         Text(cidr, style = ManisType.data, color = colors.textPrimary)
                                         SmallChipAction(
-                                            label = tr("移除", "Remove"),
+                                            label = t(TailscaleCopy.REMOVE),
                                             danger = true,
                                             onClick = { subnets = subnets.filterNot { it == cidr } },
                                         )
@@ -685,7 +649,7 @@ internal fun TailscaleSubpage(
                                         placeholder = "192.168.1.0/24",
                                     )
                                 }
-                                ManisButton(tr("添加", "Add"), primary = false, onClick = ::addSubnet)
+                                ManisButton(t(TailscaleCopy.ADD), primary = false, onClick = ::addSubnet)
                             }
                         }
                     }
@@ -704,12 +668,12 @@ internal fun TailscaleSubpage(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    tr("高级设置", "Advanced Settings"),
+                                    t(TailscaleCopy.ADVANCED_SETTINGS),
                                     style = ManisType.label.copy(fontWeight = FontWeight.Medium),
                                     color = colors.textPrimary,
                                 )
                                 Text(
-                                    if (advancedExpanded || confirmingReset) tr("收起", "Hide") else tr("展开", "Show"),
+                                    t(if (advancedExpanded || confirmingReset) TailscaleCopy.HIDE_ADVANCED else TailscaleCopy.SHOW_ADVANCED),
                                     style = ManisType.metadata,
                                     color = colors.textTertiary,
                                 )
@@ -723,7 +687,7 @@ internal fun TailscaleSubpage(
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Text(
-                                        tr("使用出口节点（可选）", "Exit Node (optional)"),
+                                        t(TailscaleCopy.FIELD_EXIT_NODE_OPTIONAL),
                                         style = ManisType.label,
                                         color = colors.textPrimary,
                                     )
@@ -733,7 +697,7 @@ internal fun TailscaleSubpage(
                                         placeholder = "100.x.y.z",
                                     )
                                     Text(
-                                        tr("自定义登录服务器（Control URL）", "Custom Login Server (Control URL)"),
+                                        t(TailscaleCopy.FIELD_CONTROL_URL),
                                         style = ManisType.label,
                                         color = colors.textPrimary,
                                     )
@@ -745,10 +709,7 @@ internal fun TailscaleSubpage(
                                     SettingsInsetDivider(startIndent = 0.dp)
                                     if (confirmingReset) {
                                         Text(
-                                            tr(
-                                                "将清除本地 tailscaled.state，下次连接会重新向 Tailscale 注册设备。",
-                                                "Deletes local tailscaled.state and re-authenticates on next start.",
-                                            ),
+                                            t(TailscaleCopy.RESET_WARNING),
                                             style = ManisType.metadata,
                                             color = colors.statusWarning,
                                         )
@@ -757,12 +718,12 @@ internal fun TailscaleSubpage(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
                                             ManisButton(
-                                                tr("取消", "Cancel"),
+                                                t(CommonCopy.CANCEL),
                                                 primary = false,
                                                 onClick = { confirmingReset = false },
                                             )
                                             ManisButton(
-                                                if (resetting) tr("重置中…", "Resetting…") else tr("确认重置", "Confirm Reset"),
+                                                t(if (resetting) TailscaleCopy.RESETTING else TailscaleCopy.CONFIRM_RESET),
                                                 primary = true,
                                                 onClick = {
                                                     if (resetting) return@ManisButton
@@ -781,9 +742,9 @@ internal fun TailscaleSubpage(
                                                                 activeTab = 0
                                                                 probeToken += 1
                                                             }
-                                                            onMessage(tr("已重置 Tailscale 设备状态", "Tailscale device state cleared"))
+                                                            onMessage(t(TailscaleCopy.RESET_SUCCESS))
                                                         } else {
-                                                            onMessage(tr("清除 Tailscale 状态失败", "Failed to clear Tailscale state"))
+                                                            onMessage(t(TailscaleCopy.RESET_FAILED))
                                                         }
                                                     }
                                                 },
@@ -797,19 +758,14 @@ internal fun TailscaleSubpage(
                                         ) {
                                             Column(Modifier.weight(1f)) {
                                                 Text(
-                                                    tr("重置设备状态 / 退出登录", "Reset device state"),
+                                                    t(TailscaleCopy.RESET_TITLE),
                                                     style = ManisType.body.copy(fontWeight = FontWeight.Medium),
                                                     color = colors.statusError,
                                                 )
-                                                ManisMeta(
-                                                    tr(
-                                                        "删除本地 tailscaled.state（更换账号或自建 Headscale 时使用）",
-                                                        "Delete local tailscaled.state when switching accounts or Headscale",
-                                                    ),
-                                                )
+                                                ManisMeta(t(TailscaleCopy.RESET_DESCRIPTION))
                                             }
                                             SmallChipAction(
-                                                label = tr("重置", "Reset"),
+                                                label = t(TailscaleCopy.RESET_ACTION),
                                                 danger = true,
                                                 onClick = { confirmingReset = true },
                                             )
@@ -828,7 +784,7 @@ internal fun TailscaleSubpage(
                     ) {
                         if (firstSetupNotice) {
                             Text(
-                                tr("首次启用请先填写 Auth Key，再点击「保存并连接」。", "Enter an Auth Key above, then tap Save & Connect."),
+                                t(TailscaleCopy.FIRST_SETUP_NOTICE),
                                 style = ManisType.metadata,
                                 color = colors.actionPrimary,
                             )
@@ -837,11 +793,7 @@ internal fun TailscaleSubpage(
                             Text(err, style = ManisType.metadata, color = colors.statusError)
                         }
                         ManisButton(
-                            label = if (saved.enabled) {
-                                tr("保存并应用", "Save & Apply")
-                            } else {
-                                tr("保存并连接", "Save & Connect")
-                            },
+                            label = t(if (saved.enabled) TailscaleCopy.SAVE_AND_APPLY else TailscaleCopy.SAVE_AND_CONNECT),
                             primary = true,
                             enabled = isDirty || !saved.enabled,
                             onClick = ::saveAndApply,

@@ -1,6 +1,8 @@
 package dev.manis.app.data
 
 import android.content.Context
+import dev.manis.app.i18n.CoreCopy
+import dev.manis.app.i18n.t
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +48,7 @@ internal object UpdateManager {
                             ?: UpdateState.Available(update)
                     }
                 },
-                onFailure = { UpdateState.Failed(it.message ?: "检查更新失败") },
+                onFailure = { UpdateState.Failed(it.message ?: t(CoreCopy.UPDATE_CHECK_FAILED)) },
             )
         }
     }
@@ -63,7 +65,7 @@ internal object UpdateManager {
             }.onSuccess { file ->
                 mutableState.value = UpdateState.Ready(update, file)
             }.onFailure { error ->
-                mutableState.value = UpdateState.Failed(error.message ?: "下载失败", update)
+                mutableState.value = UpdateState.Failed(error.message ?: t(CoreCopy.DOWNLOAD_FAILED), update)
             }
         }
     }

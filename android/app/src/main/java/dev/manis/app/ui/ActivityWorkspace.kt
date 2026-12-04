@@ -47,6 +47,8 @@ import dev.manis.app.data.TrafficGroupBy
 import dev.manis.app.data.TrafficRange
 import dev.manis.app.data.TrafficStore
 import dev.manis.app.data.Workspace
+import dev.manis.app.i18n.ActivityCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -98,7 +100,7 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
                         TrafficStore.record(it)
                     }
                     .onFailure { error ->
-                        loadError = error.message ?: tr("读取连接失败", "Failed to load connections")
+                        loadError = error.message ?: t(ActivityCopy.LOAD_FAILED)
                     }
             } else {
                 snapshot = null
@@ -141,24 +143,24 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
                 // mirroring desktop Activity behavior.
                 Workspace.update { it.copy(ruleEntries = listOf(entry) + it.ruleEntries) }
                 draft = null
-                onMessage(tr("已添加规则，点「应用」后生效", "Rule added; tap Apply to activate"))
+                onMessage(t(ActivityCopy.RULE_ADDED))
             },
         )
     }
 
     Column(Modifier.fillMaxSize().background(colors.surfaceBase)) {
         ManisPageHeader(
-            title = tr("网络活动", "Activity"),
+            title = t(ActivityCopy.TITLE),
             trailing = {
                 if (activeTab == 0 && RuntimeState.active && allConnections.isNotEmpty()) {
-                    ManisSectionAction(tr("全部断开", "Close All")) {
+                    ManisSectionAction(t(ActivityCopy.CLOSE_ALL)) {
                         scope.launch {
                             runCatching { ControllerApi.closeAllConnections() }
                                 .onSuccess {
-                                    onMessage(tr("已断开全部连接", "Closed all connections"))
+                                    onMessage(t(ActivityCopy.CLOSED_ALL))
                                     runCatching { ControllerApi.connections() }.onSuccess { snapshot = it }
                                 }
-                                .onFailure { onMessage(tr("断开失败：${it.message}", "Close failed: ${it.message}")) }
+                                .onFailure { onMessage(ActivityCopy.closeFailed(it.message)) }
                         }
                     }
                 }
@@ -170,7 +172,7 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
                 .padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceXs),
         ) {
             ManisSegmented(
-                options = listOf(tr("实时连接", "Connections"), tr("流量统计", "Traffic")),
+                options = listOf(t(ActivityCopy.TAB_CONNECTIONS), t(ActivityCopy.TAB_TRAFFIC)),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
             )
@@ -206,12 +208,12 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
                         ManisSearchField(
                             value = query,
                             onValueChange = { query = it },
-                            placeholder = tr("搜索域名、规则、分组或出口", "Search host, rule, group, or exit"),
+                            placeholder = t(ActivityCopy.SEARCH_PLACEHOLDER),
                         )
                     }
-                    ManisSectionAction(if (refreshing) tr("刷新中…", "Refreshing…") else tr("刷新", "Refresh")) {
+                    ManisSectionAction(if (refreshing) t(ActivityCopy.REFRESHING) else t(ActivityCopy.REFRESH)) {
                         if (!RuntimeState.active) {
-                            onMessage(tr("先连接 VPN", "Connect VPN first"))
+                            onMessage(t(ActivityCopy.CONNECT_VPN_FIRST))
                         } else {
                             refreshing = true
                             scope.launch {
@@ -220,11 +222,11 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
                                         snapshot = it
                                         loadError = null
                                         TrafficStore.record(it)
-                                        onMessage(tr("已刷新连接", "Connections refreshed"))
+                                        onMessage(t(ActivityCopy.CONNECTIONS_REFRESHED))
                                     }
                                     .onFailure { error ->
-                                        loadError = error.message ?: tr("读取连接失败", "Failed to load connections")
-                                        onMessage(tr("读取连接失败", "Failed to load connections"))
+                                        loadError = error.message ?: t(ActivityCopy.LOAD_FAILED)
+                                        onMessage(t(ActivityCopy.LOAD_FAILED))
                                     }
                                 refreshing = false
                             }
@@ -259,28 +261,28 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
                 if (!RuntimeState.active) {
                     item(key = "inactive") {
                         ManisCard {
-                            Text(tr("暂无活动连接", "No active connections"), style = ManisType.label, color = colors.textPrimary)
-                            ManisMeta(tr("连接 VPN 后，这里会显示每条连接的域名、规则与流量。", "Connect VPN to inspect live connections, rules, and traffic."))
+                            Text(t(ActivityCopy.NO_ACTIVE_CONNECTIONS), style = ManisType.label, color = colors.textPrimary)
+                            ManisMeta(t(ActivityCopy.NO_ACTIVE_CONNECTIONS_HINT))
                         }
                     }
                 } else if (loadError != null && allConnections.isEmpty()) {
                     item(key = "load-error") {
                         ManisCard {
-                            Text(tr("读取连接失败", "Failed to load connections"), style = ManisType.label, color = colors.statusError)
+                            Text(t(ActivityCopy.LOAD_FAILED), style = ManisType.label, color = colors.statusError)
                             ManisMeta(loadError.orEmpty())
                         }
                     }
                 } else if (allConnections.isEmpty()) {
                     item(key = "empty") {
                         ManisCard {
-                            ManisMeta(tr("还没有连接；有流量经过内核时会出现在这里。", "No connections yet; active traffic will appear here."))
+                            ManisMeta(t(ActivityCopy.NO_CONNECTIONS_YET))
                         }
                     }
                 } else if (visibleViews.isEmpty()) {
                     item(key = "no-match") {
                         ManisCard {
-                            Text(tr("没有匹配的连接", "No matching connections"), style = ManisType.label, color = colors.textPrimary)
-                            ManisMeta(tr("试试搜索目标域名、IP、规则名称、规则组或出口节点。", "Try searching by domain, IP, rule, group, or exit."))
+                            Text(t(ActivityCopy.NO_MATCHING_CONNECTIONS), style = ManisType.label, color = colors.textPrimary)
+                            ManisMeta(t(ActivityCopy.NO_MATCHING_CONNECTIONS_HINT))
                         }
                     }
                 } else {
@@ -298,10 +300,10 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
                                     scope.launch {
                                         runCatching { ControllerApi.closeConnection(connId) }
                                             .onSuccess {
-                                                onMessage(tr("已断开连接", "Connection closed"))
+                                                onMessage(t(ActivityCopy.CONNECTION_CLOSED))
                                                 runCatching { ControllerApi.connections() }.onSuccess { snapshot = it }
                                             }
-                                            .onFailure { onMessage(tr("断开失败：${it.message}", "Close failed: ${it.message}")) }
+                                            .onFailure { onMessage(ActivityCopy.closeFailed(it.message)) }
                                     }
                                 }
                             },
@@ -351,7 +353,7 @@ private fun TrafficAnalyticsSection(
                     }
                     Spacer(Modifier.width(4.dp))
                     ManisChip(
-                        label = if (showDirect) tr("含直连", "Incl. DIRECT") else tr("仅代理", "Proxy Only"),
+                        label = if (showDirect) t(ActivityCopy.INCLUDE_DIRECT) else t(ActivityCopy.PROXY_ONLY),
                         selected = !showDirect,
                         onClick = onToggleDirect,
                     )
@@ -361,17 +363,17 @@ private fun TrafficAnalyticsSection(
                     horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceXs),
                 ) {
                     ManisChip(
-                        label = tr("按域名", "By Domain"),
+                        label = t(ActivityCopy.BY_DOMAIN),
                         selected = groupBy == TrafficGroupBy.Domain,
                         onClick = { onGroupByChange(TrafficGroupBy.Domain) },
                     )
                     ManisChip(
-                        label = tr("按规则", "By Rule"),
+                        label = t(ActivityCopy.BY_RULE),
                         selected = groupBy == TrafficGroupBy.Rule,
                         onClick = { onGroupByChange(TrafficGroupBy.Rule) },
                     )
                     ManisChip(
-                        label = tr("按出口", "By Exit"),
+                        label = t(ActivityCopy.BY_EXIT),
                         selected = groupBy == TrafficGroupBy.Exit,
                         onClick = { onGroupByChange(TrafficGroupBy.Exit) },
                     )
@@ -385,7 +387,7 @@ private fun TrafficAnalyticsSection(
                 horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
             ) {
                 ManisCard(modifier = Modifier.weight(1f)) {
-                    ManisMeta(tr("总下载", "Download"))
+                    ManisMeta(t(ActivityCopy.DOWNLOAD))
                     Text(
                         formatBytes(analytics.downloadTotal),
                         style = ManisType.sectionTitle.copy(fontFamily = ManisType.data.fontFamily),
@@ -394,7 +396,7 @@ private fun TrafficAnalyticsSection(
                     ManisMeta("↓ ${formatBytes(analytics.downloadRatePerSec)}/s")
                 }
                 ManisCard(modifier = Modifier.weight(1f)) {
-                    ManisMeta(tr("总上传", "Upload"))
+                    ManisMeta(t(ActivityCopy.UPLOAD))
                     Text(
                         formatBytes(analytics.uploadTotal),
                         style = ManisType.sectionTitle.copy(fontFamily = ManisType.data.fontFamily),
@@ -413,7 +415,7 @@ private fun TrafficAnalyticsSection(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        tr("流量趋势 (${range.key})", "Traffic Trend (${range.key})"),
+                        ActivityCopy.trafficTrend(range.key),
                         style = ManisType.label,
                         color = colors.textPrimary,
                     )
@@ -446,22 +448,14 @@ private fun TrafficAnalyticsSection(
         }
 
         item(key = "traffic-rank-header") {
-            ManisMeta(
-                tr(
-                    "排行（共 ${analytics.rankings.size} 项${if (!showDirect) " · 已隐藏直连" else ""}）",
-                    "Top breakdown (${analytics.rankings.size} items${if (!showDirect) " · DIRECT hidden" else ""})",
-                ),
-            )
+            ManisMeta(ActivityCopy.rankingHeader(analytics.rankings.size, showDirect))
         }
 
         if (analytics.rankings.isEmpty()) {
             item(key = "traffic-empty") {
                 ManisCard {
                     ManisMeta(
-                        tr(
-                            "暂无该时间段的流量记录；连接 VPN 并产生流量后会自动统计。",
-                            "No traffic samples in this window yet; data appears automatically while connected.",
-                        ),
+                        t(ActivityCopy.TRAFFIC_EMPTY),
                         maxLines = 2,
                     )
                 }
@@ -488,7 +482,7 @@ private fun TrafficAnalyticsSection(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (item.direct) {
-                            ManisPill(tr("直连", "DIRECT"), ManisTone.Neutral)
+                            ManisPill(t(ActivityCopy.DIRECT_PILL), ManisTone.Neutral)
                         }
                         Text(
                             text = formatBytes(item.total),
@@ -551,9 +545,9 @@ internal fun matchingRuleGroup(connection: ConnectionInfo, config: MobileConfig)
         val isManual = ownerId.isEmpty() || (ownerId !in enabledGroupIds && ownerId !in disabledGroupIds)
         isManual && ruleEntryMatchesConnection(entry, normalizedKind, payload)
     }
-    if (matchedManual) return "手动规则"
+    if (matchedManual) return t(ActivityCopy.MANUAL_RULES)
 
-    if (kind.equals("Match", ignoreCase = true)) return "默认兜底"
+    if (kind.equals("Match", ignoreCase = true)) return t(ActivityCopy.DEFAULT_FALLBACK)
     return null
 }
 
@@ -588,8 +582,8 @@ internal fun connectionTarget(connection: ConnectionInfo): String {
             "[$host]:$port"
         host.isNotEmpty() && port.isNotEmpty() -> "$host:$port"
         host.isNotEmpty() -> host
-        port.isNotEmpty() -> "未知目标 · 端口 $port"
-        else -> "未知目标"
+        port.isNotEmpty() -> ActivityCopy.unknownTargetPort(port)
+        else -> t(ActivityCopy.UNKNOWN_TARGET)
     }
 }
 
@@ -627,7 +621,7 @@ internal fun matchesActivityQuery(
         add(route.rule)
         if (!route.group.isNullOrBlank()) add(route.group)
         addAll(userRouteStages(connection.chains))
-        if (route.direct) add("直连")
+        if (route.direct) addAll(ActivityCopy.directSearchTerms())
     }
     return fields.any { it.contains(needle, ignoreCase = true) }
 }
@@ -683,7 +677,7 @@ internal fun observedRoute(
     val rule = when {
         ruleKind.isNotEmpty() && rulePayload.isNotEmpty() -> "$ruleKind $rulePayload"
         ruleKind.isNotEmpty() -> ruleKind
-        else -> "未匹配规则"
+        else -> t(ActivityCopy.UNMATCHED_RULE)
     }
     val stages = userRouteStages(connection.chains)
     val exit = stages.firstOrNull()
@@ -765,7 +759,7 @@ private fun ConnectionCard(
                     )
                 }
                 if (onClose != null) {
-                    SmallChipAction(label = tr("断开", "Close"), danger = true, onClick = onClose)
+                    SmallChipAction(label = t(ActivityCopy.CLOSE), danger = true, onClick = onClose)
                 }
             }
         }
@@ -781,10 +775,10 @@ private fun summaryLine(
     pending: Boolean,
     idle: Boolean,
 ): String = when {
-    idle -> "0 个连接 · ↓ 0 B · ↑ 0 B"
-    pending -> "正在读取连接…"
-    shown == total -> "$total 个连接 · ↓ ${formatBytes(download)} · ↑ ${formatBytes(upload)}"
-    else -> "$shown/$total 个连接 · ↓ ${formatBytes(download)} · ↑ ${formatBytes(upload)}"
+    idle -> ActivityCopy.summaryIdle()
+    pending -> t(ActivityCopy.LOADING_CONNECTIONS)
+    shown == total -> ActivityCopy.summaryTotal(total, formatBytes(download), formatBytes(upload))
+    else -> ActivityCopy.summaryFiltered(shown, total, formatBytes(download), formatBytes(upload))
 }
 
 private fun formatBytes(bytes: Long): String = when {

@@ -1,6 +1,8 @@
 package dev.manis.app.data
 
 import android.content.Context
+import dev.manis.app.i18n.CoreCopy
+import dev.manis.app.i18n.t
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -48,17 +50,17 @@ internal object SubscriptionCache {
 
         config.subscriptions.filter { it.enabled }.forEachIndexed { index, subscription ->
             val file = File(directory, fileName(subscription.url))
-            val label = subscription.name.ifBlank { "订阅 ${index + 1}" }
+            val label = subscription.name.ifBlank { CoreCopy.defaultSubscriptionName(index + 1) }
             val response = runCatching { fetch(subscription.url) }
                 .onFailure {
-                    failures += "$label：${it.message ?: "下载失败"}"
-                    AppLogBuffer.warn("订阅「$label」刷新失败：${it.message ?: "下载失败"}")
+                    failures += CoreCopy.subscriptionFailure(label, it.message)
+                    AppLogBuffer.warn(CoreCopy.logSubscriptionFailed(label, it.message))
                 }
                 .getOrNull()
             if (response != null) {
                 val body = response.body
                 if (!body.contains("proxies:")) {
-                    failures += "$label：不是 Clash 订阅（未找到 proxies）"
+                    failures += CoreCopy.subscriptionNotClash(label)
                 } else {
                     file.writeText(body)
                     downloaded += 1
@@ -72,8 +74,7 @@ internal object SubscriptionCache {
                         extractedDns,
                         nowSecs,
                     )
-                    AppLogBuffer.info("已更新订阅「$label」：$count 个节点" +
-                        if (extractedDns.isNotEmpty()) " · ${extractedDns.size} 条 DoH" else "")
+                    AppLogBuffer.info(CoreCopy.logSubscriptionUpdated(label, count, extractedDns.size))
                 }
             } else if (file.isFile) {
                 val cached = file.readText()
@@ -262,7 +263,7 @@ internal object SubscriptionCache {
                     val read = stream.read(buffer)
                     if (read < 0) break
                     output.write(buffer, 0, read)
-                    if (output.size() > MAX_BYTES) error("订阅超过 8 MB")
+                    if (output.size() > MAX_BYTES) error(t(CoreCopy.SUBSCRIPTION_TOO_LARGE))
                 }
             }
             return FetchResponse(

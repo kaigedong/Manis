@@ -11,6 +11,9 @@ import android.os.ParcelFileDescriptor
 import dev.manis.app.core.CoreController
 import dev.manis.app.data.SubscriptionDns
 import dev.manis.app.data.Workspace
+import dev.manis.app.i18n.CoreCopy
+import dev.manis.app.i18n.t
+import dev.manis.app.ui.UiPrefs
 
 class ManisVpnService : VpnService() {
     companion object {
@@ -32,6 +35,7 @@ class ManisVpnService : VpnService() {
     private var tunnel: ParcelFileDescriptor? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        UiPrefs.attach(this)
         android.util.Log.d("Manis", "action=${intent?.action} tunnel=${tunnel != null} active=$active")
         when (intent?.action) {
             ACTION_STOP -> {
@@ -51,7 +55,7 @@ class ManisVpnService : VpnService() {
             workspace.nodes.none { it.enabled } &&
             !workspace.tailscale.enabled
         ) {
-            fail("先添加一个订阅、节点，或启用内置 Tailscale")
+            fail(t(CoreCopy.VPN_ADD_SOURCE_FIRST))
             return START_NOT_STICKY
         }
 
@@ -59,17 +63,17 @@ class ManisVpnService : VpnService() {
             if (tunnel == null) {
                 tunnel = establish()
             }
-            val descriptor = tunnel?.fd ?: error("VPN 接口不可用")
+            val descriptor = tunnel?.fd ?: error(t(CoreCopy.VPN_INTERFACE_UNAVAILABLE))
             if (CoreController.start(this, descriptor)) {
                 active = true
                 lastError = null
                 learnSubscriptionDns()
             } else {
-                fail(CoreController.lastError ?: "内核启动失败")
+                fail(CoreController.lastError ?: t(CoreCopy.VPN_CORE_START_FAILED))
             }
             START_NOT_STICKY
         } catch (error: Throwable) {
-            fail(error.message ?: "VPN 启动失败")
+            fail(error.message ?: t(CoreCopy.VPN_START_FAILED))
             START_NOT_STICKY
         }
     }
@@ -95,12 +99,12 @@ class ManisVpnService : VpnService() {
         if (CoreController.reload(this, descriptor)) {
             lastError = null
         } else {
-            fail(CoreController.lastError ?: "配置应用失败")
+            fail(CoreController.lastError ?: t(CoreCopy.VPN_APPLY_FAILED))
         }
     }
 
     override fun onRevoke() {
-        fail("系统撤销了 VPN 授权")
+        fail(t(CoreCopy.VPN_PERMISSION_REVOKED))
         super.onRevoke()
     }
 
@@ -125,7 +129,7 @@ class ManisVpnService : VpnService() {
             .addDnsServer("172.19.0.2")
             .addDisallowedApplication(packageName)
             .establish()
-            ?: error("Android 未建立 VPN 接口")
+            ?: error(t(CoreCopy.VPN_INTERFACE_NOT_CREATED))
     }
 
     private fun fail(message: String) {
@@ -156,8 +160,8 @@ class ManisVpnService : VpnService() {
         )
         val notification: Notification = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
-            .setContentTitle("Manis 正在接管网络")
-            .setContentText("VPN 路由已启用")
+            .setContentTitle(t(CoreCopy.VPN_NOTIFICATION_TITLE))
+            .setContentText(t(CoreCopy.VPN_NOTIFICATION_TEXT))
             .setContentIntent(launch)
             .setOngoing(true)
             .build()

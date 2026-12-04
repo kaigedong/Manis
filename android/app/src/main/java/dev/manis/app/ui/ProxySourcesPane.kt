@@ -46,6 +46,9 @@ import dev.manis.app.data.REFRESH_INTERVALS
 import dev.manis.app.data.SubscriptionCache
 import dev.manis.app.data.SubscriptionEntry
 import dev.manis.app.data.Workspace
+import dev.manis.app.i18n.CommonCopy
+import dev.manis.app.i18n.ProxySourcesCopy
+import dev.manis.app.i18n.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,23 +89,23 @@ fun ProxySourcesContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        tr("有未应用的更改", "Unapplied changes"),
+                        t(ProxySourcesCopy.UNAPPLIED_CHANGES),
                         style = ManisType.label,
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f),
                     )
-                    ManisButton(tr("应用", "Apply"), primary = true, onClick = {
+                    ManisButton(t(ProxySourcesCopy.APPLY), primary = true, onClick = {
                         applyWorkspace(context)
-                        onMessage(tr("已应用工作区", "Workspace applied"))
+                        onMessage(t(ProxySourcesCopy.WORKSPACE_APPLIED))
                     })
                 }
             }
         }
         SettingsGroup(
-            header = tr("订阅", "Subscriptions"),
+            header = t(ProxySourcesCopy.SECTION_SUBSCRIPTIONS),
             headerAction = {
                 ManisSectionAction(
-                    if (refreshing) tr("刷新中…", "Refreshing…") else tr("刷新", "Refresh"),
+                    if (refreshing) t(ProxySourcesCopy.REFRESHING) else t(CommonCopy.REFRESH),
                     onClick = {
                         if (refreshing || config.subscriptions.none { it.enabled }) return@ManisSectionAction
                         refreshing = true
@@ -112,21 +115,21 @@ fun ProxySourcesContent(
                         }
                     },
                 )
-                ManisSectionAction(tr("添加", "Add"), onClick = {
+                ManisSectionAction(t(ProxySourcesCopy.ADD), onClick = {
                     editor = ActiveSourceEdit(SourceEditor.Subscription)
                 })
             },
         ) {
             if (config.subscriptions.isEmpty()) {
                 Box(Modifier.padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceLg)) {
-                    ManisMeta(tr("粘贴 Clash 订阅地址，添加后立即下载。", "Paste a Clash subscription URL to download immediately."))
+                    ManisMeta(t(ProxySourcesCopy.EMPTY_SUBSCRIPTIONS))
                 }
             } else {
                 config.subscriptions.forEachIndexed { index, entry ->
                     if (index > 0) SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                     Column(Modifier.fillMaxWidth()) {
                         SourceRow(
-                            title = entry.name.ifBlank { tr("订阅 ${index + 1}", "Subscription ${index + 1}") },
+                            title = entry.name.ifBlank { ProxySourcesCopy.subscriptionFallbackName(index + 1) },
                             subtitle = buildString {
                                 append(maskUrl(entry.url))
                                 if (entry.refreshInterval != "manual") {
@@ -160,16 +163,16 @@ fun ProxySourcesContent(
             }
         }
         SettingsGroup(
-            header = tr("手动节点", "Manual Nodes"),
+            header = t(ProxySourcesCopy.SECTION_MANUAL_NODES),
             headerAction = {
-                ManisSectionAction(tr("添加", "Add"), onClick = {
+                ManisSectionAction(t(ProxySourcesCopy.ADD), onClick = {
                     editor = ActiveSourceEdit(SourceEditor.Node)
                 })
             },
         ) {
             if (config.nodes.isEmpty()) {
                 Box(Modifier.padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceLg)) {
-                    ManisMeta(tr("粘贴 vless:// 分享链接。", "Paste a vless:// share link."))
+                    ManisMeta(t(ProxySourcesCopy.EMPTY_NODES))
                 }
             } else {
                 config.nodes.forEachIndexed { index, entry ->
@@ -194,20 +197,17 @@ fun ProxySourcesContent(
             }
         }
         SettingsGroup(
-            header = tr("策略组", "Policy Groups"),
-            footer = tr(
-                "点击任意条目可编辑；点「应用」后内核重载配置，VPN 不会断开。",
-                "Tap any item to edit; tap Apply to reload the core without dropping the VPN.",
-            ),
+            header = t(ProxySourcesCopy.SECTION_POLICY_GROUPS),
+            footer = t(ProxySourcesCopy.POLICY_GROUPS_FOOTER),
             headerAction = {
-                ManisSectionAction(tr("添加", "Add"), onClick = {
+                ManisSectionAction(t(ProxySourcesCopy.ADD), onClick = {
                     editor = ActiveSourceEdit(SourceEditor.Group)
                 })
             },
         ) {
             if (config.groups.isEmpty()) {
                 Box(Modifier.padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceLg)) {
-                    ManisMeta(tr("没有策略组时，直接使用来源里选中的节点。", "Without policy groups, traffic uses your selected node directly."))
+                    ManisMeta(t(ProxySourcesCopy.EMPTY_GROUPS))
                 }
             } else {
                 config.groups.forEachIndexed { index, group ->
@@ -215,9 +215,9 @@ fun ProxySourcesContent(
                     val badge = policyIconBadge(group.icon)
                     val displayName = if (badge.isNotEmpty()) "$badge ${group.name}" else group.name
                     val strategySummary = if (group.strategy == "urltest") {
-                        tr("自动测速 (${group.tolerance}ms / ${group.intervalSecs}s)", "Auto (${group.tolerance}ms / ${group.intervalSecs}s)")
+                        ProxySourcesCopy.strategyAutoSummary(group.tolerance, group.intervalSecs)
                     } else {
-                        tr("手动选择", "Manual")
+                        t(ProxySourcesCopy.STRATEGY_MANUAL)
                     }
                     val memberSummary = buildString {
                         append(strategySummary)
@@ -225,7 +225,7 @@ fun ProxySourcesContent(
                         append(group.scopeSummary())
                         if (group.directPolicies.isNotEmpty()) {
                             append(" + ")
-                            append(tr("${group.directPolicies.size} 子策略", "${group.directPolicies.size} policies"))
+                            append(ProxySourcesCopy.subPoliciesCount(group.directPolicies.size))
                         }
                     }
                     SourceRow(
@@ -296,14 +296,14 @@ fun ProxySourcesContent(
                 }
                 editor = null
                 if (urlChanged) {
-                    onMessage(tr("订阅已保存，正在下载…", "Subscription saved, downloading…"))
+                    onMessage(t(ProxySourcesCopy.SUBSCRIPTION_SAVED_DOWNLOADING))
                     scope.launch {
                         refreshing = true
                         onMessage(refreshSubscriptions(context, Workspace.config.value))
                         refreshing = false
                     }
                 } else {
-                    onMessage(tr("订阅已更新", "Subscription updated"))
+                    onMessage(t(ProxySourcesCopy.SUBSCRIPTION_UPDATED))
                 }
             },
             onSaveNode = { link ->
@@ -318,7 +318,7 @@ fun ProxySourcesContent(
                     current.copy(nodes = updated)
                 }
                 editor = null
-                onMessage(tr("节点已保存，点「应用」生效", "Node saved"))
+                onMessage(t(ProxySourcesCopy.NODE_SAVED))
             },
             onSaveGroup = { group ->
                 Workspace.update { current ->
@@ -332,7 +332,7 @@ fun ProxySourcesContent(
                     current.copy(groups = updated)
                 }
                 editor = null
-                onMessage(tr("策略组已保存，点「应用」生效", "Policy group saved"))
+                onMessage(t(ProxySourcesCopy.GROUP_SAVED))
             },
         )
     }
@@ -372,7 +372,7 @@ internal fun SubscriptionQuotaStrip(
                 )
             } else if (used != null) {
                 Text(
-                    tr("已用 ${formatTraffic(used)}", "Used ${formatTraffic(used)}"),
+                    ProxySourcesCopy.quotaUsed(formatTraffic(used)),
                     style = ManisType.data.copy(fontSize = 11.sp),
                     color = colors.textSecondary,
                 )
@@ -385,7 +385,7 @@ internal fun SubscriptionQuotaStrip(
                 }
                 val expired = expire * 1_000L < System.currentTimeMillis()
                 Text(
-                    if (expired) tr("已到期 $date", "Expired $date") else tr("到期 $date", "Expires $date"),
+                    if (expired) ProxySourcesCopy.quotaExpired(date) else ProxySourcesCopy.quotaExpires(date),
                     style = ManisType.data.copy(fontSize = 11.sp),
                     color = if (expired) colors.statusError else colors.textTertiary,
                 )
@@ -462,7 +462,7 @@ private fun SourceRow(
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_delete),
-                contentDescription = tr("删除 $title", "Delete $title"),
+                contentDescription = ProxySourcesCopy.deleteContentDescription(title),
                 modifier = Modifier.size(20.dp),
                 tint = colors.textTertiary,
             )
@@ -550,14 +550,14 @@ private fun SourceEditorPane(
         when (editor) {
             SourceEditor.Subscription -> {
                 if (url.isBlank()) {
-                    error = tr("订阅地址不能为空", "Subscription URL is required")
+                    error = t(ProxySourcesCopy.ERROR_SUBSCRIPTION_URL_REQUIRED)
                     return
                 }
                 onSaveSubscription(name, url, refreshInterval)
             }
             SourceEditor.Node -> {
                 if (!link.trim().startsWith("vless://")) {
-                    error = tr("请输入 vless:// 分享链接", "Enter a vless:// share link")
+                    error = t(ProxySourcesCopy.ERROR_INVALID_VLESS_LINK)
                     return
                 }
                 onSaveNode(link)
@@ -565,19 +565,19 @@ private fun SourceEditorPane(
             SourceEditor.Group -> {
                 val trimmedName = name.trim()
                 if (trimmedName.isBlank()) {
-                    error = tr("请填写组名", "Group name is required")
+                    error = t(ProxySourcesCopy.ERROR_GROUP_NAME_REQUIRED)
                     return
                 }
                 if (config.groups.any { it.name.equals(trimmedName, true) && it.name != initialGroup?.name }) {
-                    error = tr("已存在同名策略组", "A policy group with this name already exists")
+                    error = t(ProxySourcesCopy.ERROR_DUPLICATE_GROUP_NAME)
                     return
                 }
                 if (scope == "contains" && contains.isBlank()) {
-                    error = tr("请填写要匹配的名称关键字", "Enter a name keyword")
+                    error = t(ProxySourcesCopy.ERROR_KEYWORD_REQUIRED)
                     return
                 }
                 if (scope == "pick" && picked.isEmpty() && directPolicies.isEmpty()) {
-                    error = tr("请至少选择一个节点或子策略", "Select at least one node or sub-policy")
+                    error = t(ProxySourcesCopy.ERROR_PICK_REQUIRED)
                     return
                 }
                 val parsedTolerance = tolerance.trim().toIntOrNull()?.coerceIn(10, 5000) ?: 50
@@ -593,7 +593,7 @@ private fun SourceEditorPane(
                     emptyList()
                 }
                 if (scope == "contains" && available.isNotEmpty() && matched.isEmpty()) {
-                    error = tr("没有节点的名称包含「$keyword」", "No node names match \"$keyword\"")
+                    error = ProxySourcesCopy.errorNoMatchingNodes(keyword)
                     return
                 }
                 val directList = directPolicies.filterNot { it.equals(trimmedName, true) }.sorted()
@@ -668,28 +668,34 @@ private fun SourceEditorPane(
     val isEditing = initialSubscription != null || initialNode != null || initialGroup != null
     EditorSheet(
         title = when (editor) {
-            SourceEditor.Subscription -> if (isEditing) tr("编辑订阅", "Edit Subscription") else tr("添加订阅", "Add Subscription")
-            SourceEditor.Node -> if (isEditing) tr("编辑 VLESS 节点", "Edit VLESS Node") else tr("添加 VLESS 节点", "Add VLESS Node")
-            SourceEditor.Group -> if (isEditing) tr("编辑策略组", "Edit Policy Group") else tr("添加策略组", "Add Policy Group")
+            SourceEditor.Subscription -> t(
+                if (isEditing) ProxySourcesCopy.DIALOG_EDIT_SUBSCRIPTION else ProxySourcesCopy.DIALOG_ADD_SUBSCRIPTION,
+            )
+            SourceEditor.Node -> t(
+                if (isEditing) ProxySourcesCopy.DIALOG_EDIT_NODE else ProxySourcesCopy.DIALOG_ADD_NODE,
+            )
+            SourceEditor.Group -> t(
+                if (isEditing) ProxySourcesCopy.DIALOG_EDIT_GROUP else ProxySourcesCopy.DIALOG_ADD_GROUP,
+            )
         },
         subtitle = when (editor) {
-            SourceEditor.Subscription -> tr("支持 Clash 订阅链接与自动刷新周期", "Clash subscription URL and auto-refresh schedule")
-            SourceEditor.Node -> tr("支持 TLS / WebSocket / Reality 分享链接", "Supports TLS / WebSocket / Reality links")
-            SourceEditor.Group -> tr("配置策略、图标、候选节点范围与嵌套子策略", "Configure strategy, icon, candidates, and sub-policies")
+            SourceEditor.Subscription -> t(ProxySourcesCopy.DIALOG_SUBTITLE_SUBSCRIPTION)
+            SourceEditor.Node -> t(ProxySourcesCopy.DIALOG_SUBTITLE_NODE)
+            SourceEditor.Group -> t(ProxySourcesCopy.DIALOG_SUBTITLE_GROUP)
         },
         onDismiss = onCancel,
         footer = {
             Spacer(Modifier.weight(1f))
-            ManisButton(tr("取消", "Cancel"), onClick = onCancel)
-            ManisButton(tr("保存", "Save"), primary = true, onClick = ::submit)
+            ManisButton(t(CommonCopy.CANCEL), onClick = onCancel)
+            ManisButton(t(ProxySourcesCopy.SAVE), primary = true, onClick = ::submit)
         },
     ) {
         when (editor) {
             SourceEditor.Subscription -> {
-                ManisTextField(value = name, onValueChange = { name = it }, placeholder = tr("名称", "Name"))
+                ManisTextField(value = name, onValueChange = { name = it }, placeholder = t(ProxySourcesCopy.FIELD_NAME))
                 ManisTextField(value = url, onValueChange = { url = it; error = null }, placeholder = "https://…")
                 ManisSelect(
-                    label = tr("自动刷新", "Auto Refresh"),
+                    label = t(ProxySourcesCopy.FIELD_AUTO_REFRESH),
                     options = REFRESH_INTERVALS,
                     selected = refreshInterval,
                     display = ::refreshIntervalLabel,
@@ -700,9 +706,9 @@ private fun SourceEditorPane(
                 ManisTextField(value = link, onValueChange = { link = it; error = null }, placeholder = "vless://…")
             }
             SourceEditor.Group -> {
-                ManisTextField(value = name, onValueChange = { name = it; error = null }, placeholder = tr("组名", "Group name"))
+                ManisTextField(value = name, onValueChange = { name = it; error = null }, placeholder = t(ProxySourcesCopy.FIELD_GROUP_NAME))
                 ManisSelect(
-                    label = tr("图标", "Icon"),
+                    label = t(ProxySourcesCopy.FIELD_ICON),
                     options = POLICY_GROUP_ICONS,
                     selected = icon,
                     display = { key ->
@@ -714,7 +720,7 @@ private fun SourceEditorPane(
                 )
                 val strategyKeys = listOf("select", "urltest")
                 ManisSegmented(
-                    options = listOf(tr("手动选择", "Manual"), tr("自动测速", "Auto Latency")),
+                    options = listOf(t(ProxySourcesCopy.STRATEGY_MANUAL), t(ProxySourcesCopy.STRATEGY_AUTO_LATENCY)),
                     selectedIndex = if (strategy == "urltest") 1 else 0,
                     onSelect = { idx -> strategy = strategyKeys[idx] },
                 )
@@ -724,7 +730,7 @@ private fun SourceEditorPane(
                         horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            ManisMeta(tr("容差 (ms)", "Tolerance (ms)"))
+                            ManisMeta(t(ProxySourcesCopy.FIELD_TOLERANCE_MS))
                             ManisTextField(
                                 value = tolerance,
                                 onValueChange = { tolerance = it.filter(Char::isDigit) },
@@ -732,7 +738,7 @@ private fun SourceEditorPane(
                             )
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            ManisMeta(tr("测速间隔 (秒)", "Interval (s)"))
+                            ManisMeta(t(ProxySourcesCopy.FIELD_INTERVAL_SECONDS))
                             ManisTextField(
                                 value = intervalSecs,
                                 onValueChange = { intervalSecs = it.filter(Char::isDigit) },
@@ -743,7 +749,11 @@ private fun SourceEditorPane(
                 }
                 val scopeKeys = listOf("all", "contains", "pick")
                 ManisSegmented(
-                    options = listOf(tr("全部节点", "All"), tr("按名称", "Keyword"), tr("手动挑选", "Pick")),
+                    options = listOf(
+                        t(ProxySourcesCopy.SCOPE_ALL),
+                        t(ProxySourcesCopy.SCOPE_KEYWORD),
+                        t(ProxySourcesCopy.SCOPE_PICK),
+                    ),
                     selectedIndex = scopeKeys.indexOf(scope).coerceAtLeast(0),
                     onSelect = { idx ->
                         scope = scopeKeys[idx]
@@ -755,7 +765,7 @@ private fun SourceEditorPane(
                         ManisTextField(
                             value = contains,
                             onValueChange = { contains = it; error = null },
-                            placeholder = tr("节点名关键字（例如：香港、HK、日本）", "Keyword (e.g. HK, US, JP)"),
+                            placeholder = t(ProxySourcesCopy.FIELD_KEYWORD_PLACEHOLDER),
                         )
                         val count = if (contains.isBlank()) {
                             0
@@ -763,12 +773,12 @@ private fun SourceEditorPane(
                             available.count { it.first.contains(contains.trim(), ignoreCase = true) }
                         }
                         ManisMeta(
-                            if (contains.isBlank()) tr("匹配所有名称包含该关键字的节点。", "Matches nodes containing this keyword.")
-                            else tr("当前匹配 $count 个节点", "Matches $count nodes"),
+                            if (contains.isBlank()) t(ProxySourcesCopy.KEYWORD_HINT)
+                            else ProxySourcesCopy.matchedNodesCount(count),
                         )
                     }
                     "pick" -> {
-                        ManisMeta(tr("已选 ${picked.size} 个节点", "${picked.size} nodes selected"))
+                        ManisMeta(ProxySourcesCopy.selectedNodesCount(picked.size))
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -796,19 +806,19 @@ private fun SourceEditorPane(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (manualNode) ManisMeta(tr("手动节点", "Manual node"))
+                                        if (manualNode) ManisMeta(t(ProxySourcesCopy.MANUAL_NODE_BADGE))
                                     }
                                 }
                             }
                             if (available.isEmpty()) {
-                                ManisMeta(tr("还没有节点：先添加订阅或手动节点。", "No nodes yet; add a subscription or manual node first."))
+                                ManisMeta(t(ProxySourcesCopy.NO_NODES_AVAILABLE))
                             }
                         }
                     }
-                    else -> ManisMeta(tr("使用全部启用的订阅和手动节点。", "Uses all enabled subscriptions and manual nodes."))
+                    else -> ManisMeta(t(ProxySourcesCopy.SCOPE_ALL_HINT))
                 }
                 if (otherPolicies.isNotEmpty()) {
-                    ManisMeta(tr("附加子策略 / 内置出口（可选）", "Nested Sub-Policies / Built-ins (optional)"))
+                    ManisMeta(t(ProxySourcesCopy.NESTED_POLICIES_LABEL))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -865,13 +875,13 @@ internal suspend fun refreshSubscriptions(context: Context, config: MobileConfig
     val cached = withContext(Dispatchers.IO) { SubscriptionCache.refresh(context, config) }
     val parts = mutableListOf<String>()
     if (cached.downloaded > 0) {
-        parts += tr("已下载 ${cached.downloaded} 个订阅（${cached.nodes} 个节点）", "Downloaded ${cached.downloaded} subscriptions (${cached.nodes} nodes)")
+        parts += ProxySourcesCopy.refreshDownloaded(cached.downloaded, cached.nodes)
     } else if (cached.nodes > 0) {
-        parts += tr("沿用本地缓存（${cached.nodes} 个节点）", "Using local cache (${cached.nodes} nodes)")
+        parts += ProxySourcesCopy.refreshLocalCache(cached.nodes)
     }
     if (cached.failures.isNotEmpty()) {
-        parts += tr("失败：${cached.failures.first()}", "Failed: ${cached.failures.first()}")
-        if (cached.failures.size > 1) parts += tr("另有 ${cached.failures.size - 1} 个订阅失败", "${cached.failures.size - 1} more failed")
+        parts += ProxySourcesCopy.refreshFailed(cached.failures.first())
+        if (cached.failures.size > 1) parts += ProxySourcesCopy.refreshMoreFailed(cached.failures.size - 1)
     }
     if (RuntimeState.active) {
         ControllerApi.configure(CoreController.secret)
@@ -879,8 +889,9 @@ internal suspend fun refreshSubscriptions(context: Context, config: MobileConfig
             .onSuccess { parts += it }
             .onFailure {
                 applyWorkspace(context)
-                parts += tr("内核刷新失败，已用本地缓存重新载入", "Core refresh failed; reloaded from local cache")
+                parts += t(ProxySourcesCopy.REFRESH_CORE_FALLBACK)
             }
     }
-    return parts.joinToString("；").ifBlank { tr("没有启用的订阅", "No enabled subscriptions") }
+    return parts.joinToString(t(ProxySourcesCopy.SUMMARY_SEPARATOR))
+        .ifBlank { t(ProxySourcesCopy.NO_ENABLED_SUBSCRIPTIONS) }
 }

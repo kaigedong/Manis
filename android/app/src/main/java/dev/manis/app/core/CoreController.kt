@@ -9,6 +9,8 @@ import dev.manis.app.data.RemoteRuleCache
 import dev.manis.app.data.SubscriptionCache
 import dev.manis.app.data.Workspace
 import dev.manis.app.data.effectiveProxyDns
+import dev.manis.app.i18n.CoreCopy
+import dev.manis.app.i18n.t
 import java.io.File
 import java.security.SecureRandom
 import org.json.JSONArray
@@ -94,12 +96,12 @@ internal object CoreController {
                     line.contains("NeedsLogin") ||
                     line.contains("NeedsMachineAuth") -> {
                     phase = TailscaleLogPhase.NeedsAuth
-                    detail = "需要认证：请输入有效的 Tailscale Auth Key 后保存，或重置设备状态重新注册。"
+                    detail = t(CoreCopy.TAILSCALE_NEEDS_AUTH)
                 }
                 line.contains("set exit node failed:") -> {
                     phase = TailscaleLogPhase.Error
                     val reason = line.substringAfter("set exit node failed:").trim()
-                    detail = if (reason.isEmpty()) "Exit Node 配置失败" else "Exit Node 失败：$reason"
+                    detail = CoreCopy.tailscaleExitNodeFailed(reason)
                 }
                 line.contains("tsnet starting with hostname") -> {
                     if (phase != TailscaleLogPhase.Connected) {
@@ -152,20 +154,23 @@ internal object CoreController {
             val envelope = Native.renderConfig(document.toString(), TUN_DESCRIPTOR)
             val rendered = JSONObject(envelope)
             config.writeText(rendered.getString("yaml"))
-            warnings = rendered.optJSONArray("warnings")?.let { array ->
+            val rawWarnings = rendered.optJSONArray("warnings")?.let { array ->
                 (0 until array.length()).map(array::getString)
             } ?: emptyList()
-            summary = buildString {
-                append(rendered.optInt("providers"))
-                append(" 个订阅 · ")
-                append(rendered.optInt("nodes"))
-                append(" 个节点 · ")
-                append(rendered.optInt("rules"))
-                append(" 条规则")
-            }
+            warnings = rendered.optJSONArray("warning_items")?.let { array ->
+                (0 until array.length()).mapNotNull { index ->
+                    val item = array.optJSONObject(index)
+                    item?.let(CoreCopy::formatCompileWarning) ?: rawWarnings.getOrNull(index)
+                }
+            } ?: rawWarnings
+            summary = CoreCopy.runtimeSummary(
+                providers = rendered.optInt("providers"),
+                nodes = rendered.optInt("nodes"),
+                rules = rendered.optInt("rules"),
+            )
 
             val binary = File(context.applicationInfo.nativeLibraryDir, CORE_BINARY)
-            check(binary.isFile) { "打包的 Mihomo 内核缺失（$CORE_BINARY）" }
+            check(binary.isFile) { CoreCopy.coreBinaryMissing(CORE_BINARY) }
 
             // Android can restart the foreground service (for example after an install); never
             // leave the previous core running when a new one is started.
@@ -184,18 +189,18 @@ internal object CoreController {
             android.util.Log.d("Manis", "core pid=$pid")
             running = pid > 0
             if (!running) {
-                lastError = "Mihomo 未能启动"
-                AppLogBuffer.error("Mihomo 内核未能启动")
+                lastError = t(CoreCopy.CORE_FAILED_TO_START)
+                AppLogBuffer.error(t(CoreCopy.CORE_LOG_FAILED_TO_START))
             } else {
                 AppLogBuffer.info(
-                    if (restart) "已重载内核配置（$summary）" else "Mihomo 内核已启动（PID $pid · $summary）",
+                    if (restart) CoreCopy.logCoreReloaded(summary) else CoreCopy.logCoreStarted(pid, summary),
                 )
             }
             running
         } catch (error: Throwable) {
             android.util.Log.w("Manis", "renderAndRun failed", error)
             lastError = error.message ?: error.javaClass.simpleName
-            AppLogBuffer.error("内核配置渲染或启动失败：$lastError")
+            AppLogBuffer.error(CoreCopy.logCoreRenderOrStartFailed(lastError))
             running = false
             false
         }
