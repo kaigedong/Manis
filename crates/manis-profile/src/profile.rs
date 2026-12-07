@@ -331,6 +331,16 @@ impl Profile {
         seen_cidrs.insert(TAILSCALE_IPV6_CIDR.to_owned());
 
         let mut prepended = vec![
+            // Keep Mihomo's embedded `tsnet` underlay sockets (STUN/DERP/WireGuard/control-plane)
+            // on the physical interface instead of looping through TUN into user proxy groups.
+            Rule::ProcessName {
+                value: "mihomo".to_owned(),
+                policy: PolicyRef::Direct,
+            },
+            Rule::ProcessName {
+                value: "mihomo.exe".to_owned(),
+                policy: PolicyRef::Direct,
+            },
             Rule::IpCidr {
                 value: TAILSCALE_IPV4_CIDR.to_owned(),
                 policy: target.clone(),

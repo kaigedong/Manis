@@ -40,10 +40,16 @@ impl TailscaleRuntimeStatus {
     }
 
     pub(crate) fn observe_kernel_log(&mut self, payload: &str) -> bool {
+        let previous = self.clone();
+        if is_tailscale_reload_log(payload) && self.phase != TailscaleConnectionPhase::Disabled {
+            self.phase = TailscaleConnectionPhase::Connecting;
+            self.tailscale_ip = None;
+            self.detail = None;
+            return *self != previous;
+        }
         if !payload.contains("[Tailscale]") {
             return false;
         }
-        let previous = self.clone();
         if payload.contains("AuthLoop: state is Running") {
             self.phase = TailscaleConnectionPhase::Connected;
             self.detail = None;
@@ -72,12 +78,6 @@ impl TailscaleRuntimeStatus {
             if self.phase != TailscaleConnectionPhase::Error {
                 self.detail = None;
             }
-        } else if payload.contains("tailscale outbound closed")
-            && self.phase != TailscaleConnectionPhase::Disabled
-        {
-            self.phase = TailscaleConnectionPhase::Connecting;
-            self.tailscale_ip = None;
-            self.detail = None;
         }
         *self != previous
     }
@@ -95,11 +95,44 @@ impl TailscaleRuntimeStatus {
         self.detail = None;
         changed
     }
+
+    pub(crate) fn mark_probe_retrying(&mut self) -> bool {
+        if self.phase != TailscaleConnectionPhase::Connected {
+            return false;
+        }
+        self.phase = TailscaleConnectionPhase::Connecting;
+        self.tailscale_ip = None;
+        self.detail = None;
+        true
+    }
+
+    pub(crate) fn mark_probe_timed_out(&mut self) -> bool {
+        if matches!(
+            self.phase,
+            TailscaleConnectionPhase::Disabled
+                | TailscaleConnectionPhase::NeedsAuth
+                | TailscaleConnectionPhase::Error
+        ) {
+            return false;
+        }
+        self.phase = TailscaleConnectionPhase::Error;
+        self.tailscale_ip = None;
+        self.detail = Some(
+            "Tailscale did not respond to status probe; check kernel logs or retry.".to_owned(),
+        );
+        true
+    }
 }
 
 #[must_use]
 pub(crate) fn is_tailscale_outbound_closed_log(payload: &str) -> bool {
     payload.contains("[Tailscale]") && payload.contains("tailscale outbound closed")
+}
+
+#[must_use]
+pub(crate) fn is_tailscale_reload_log(payload: &str) -> bool {
+    is_tailscale_outbound_closed_log(payload)
+        || payload.contains("Start initial configuration in progress")
 }
 
 #[must_use]
@@ -263,5 +296,29 @@ mod tests {
         assert_eq!(status.phase, TailscaleConnectionPhase::Connecting);
         assert!(status.tailscale_ip.is_none());
         assert!(status.detail.is_none());
+    }
+
+    #[test]
+    fn kernel_config_reload_and_probe_timeout_clear_stale_connected_state() {
+        let mut status = TailscaleRuntimeStatus::default();
+        status.reset_for_config(true);
+        assert!(status.apply_dns_probe(&[IpAddr::V4(Ipv4Addr::new(100, 119, 0, 84))]));
+        assert_eq!(status.phase, TailscaleConnectionPhase::Connected);
+
+        let reload_log = "Start initial configuration in progress";
+        assert!(super::is_tailscale_reload_log(reload_log));
+        assert!(status.observe_kernel_log(reload_log));
+        assert_eq!(status.phase, TailscaleConnectionPhase::Connecting);
+        assert!(status.tailscale_ip.is_none());
+
+        assert!(status.apply_dns_probe(&[IpAddr::V4(Ipv4Addr::new(100, 119, 0, 84))]));
+        assert!(status.mark_probe_retrying());
+        assert_eq!(status.phase, TailscaleConnectionPhase::Connecting);
+        assert!(status.tailscale_ip.is_none());
+
+        assert!(status.mark_probe_timed_out());
+        assert_eq!(status.phase, TailscaleConnectionPhase::Error);
+        assert!(status.detail.is_some());
+        assert!(!status.mark_probe_timed_out());
     }
 }

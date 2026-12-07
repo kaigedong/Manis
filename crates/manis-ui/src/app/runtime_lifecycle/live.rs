@@ -139,7 +139,7 @@ impl ManisApp {
         let mut wake_after_reload = false;
         for entry in logs {
             if self.tailscale.config.enabled {
-                if mihomo::is_tailscale_outbound_closed_log(&entry.payload) {
+                if mihomo::is_tailscale_reload_log(&entry.payload) {
                     wake_after_reload = true;
                 }
                 if self.tailscale.status.observe_kernel_log(&entry.payload) {
@@ -591,6 +591,27 @@ mod tests {
                 TailscaleConnectionPhase::Connecting
             );
             assert!(app.tailscale.status.detail.is_none());
+        });
+
+        app.update(cx, |app, cx| {
+            app.tailscale.status.phase = TailscaleConnectionPhase::Connected;
+            app.tailscale.status.tailscale_ip = Some("100.119.0.84".to_owned());
+            assert!(app.ingest_live_kernel_logs(
+                vec![KernelLogEntry {
+                    sequence: 2,
+                    level: "info".to_owned(),
+                    payload: "Start initial configuration in progress".to_owned(),
+                    timestamp_ms: 2,
+                }],
+                cx,
+            ));
+        });
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.tailscale.status.phase,
+                TailscaleConnectionPhase::Connecting
+            );
+            assert!(app.tailscale.status.tailscale_ip.is_none());
         });
     }
 }

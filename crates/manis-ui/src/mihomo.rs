@@ -77,8 +77,8 @@ pub(crate) use routing_order::{
 };
 pub(crate) use store_snapshot::SourceStoreTransaction;
 pub(crate) use tailscale_runtime::{
-    TailscaleConnectionPhase, TailscaleRuntimeStatus, is_tailscale_outbound_closed_log,
-    probe_tailscale_ip, reset_tailscale_device_state,
+    TailscaleConnectionPhase, TailscaleRuntimeStatus, is_tailscale_reload_log, probe_tailscale_ip,
+    reset_tailscale_device_state,
 };
 pub(crate) use workspace::*;
 use workspace::{

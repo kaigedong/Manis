@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, ParentElement,
@@ -35,6 +35,7 @@ const MAX_EXIT_NODE_INPUT_BYTES: usize = 128;
 const MAX_CONTROL_URL_INPUT_BYTES: usize = 512;
 const TAILSCALE_ADMIN_KEYS_URL: &str = "https://login.tailscale.com/admin/settings/keys";
 const TAILSCALE_PROBE_MAX_ATTEMPTS: u8 = 24;
+const TAILSCALE_PROBE_DEADLINE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum TailscaleTab {
@@ -1710,11 +1711,11 @@ impl ManisApp {
     }
 
     pub(in crate::app) fn maybe_probe_tailscale_status(&mut self, cx: &mut Context<Self>) {
-        if self.tailscale.config.enabled
-            && self.tailscale.status.tailscale_ip.is_none()
-            && !self.tailscale.editor.probing
-        {
-            if self.tailscale.status.phase == TailscaleConnectionPhase::NeedsAuth {
+        if self.tailscale.config.enabled && !self.tailscale.editor.probing {
+            if matches!(
+                self.tailscale.status.phase,
+                TailscaleConnectionPhase::NeedsAuth | TailscaleConnectionPhase::Error
+            ) {
                 self.tailscale.status.reset_for_config(true);
             }
             self.schedule_tailscale_status_probe(cx);
@@ -1731,10 +1732,21 @@ impl ManisApp {
         self.tailscale.probe_generation = self.tailscale.probe_generation.wrapping_add(1);
         let generation = self.tailscale.probe_generation;
         self.tailscale.editor.probing = true;
-        self.spawn_tailscale_probe_attempt(generation, 0, cx);
+        self.spawn_tailscale_probe_attempt(
+            generation,
+            0,
+            Instant::now() + TAILSCALE_PROBE_DEADLINE,
+            cx,
+        );
     }
 
-    fn spawn_tailscale_probe_attempt(&self, generation: u64, attempt: u8, cx: &mut Context<Self>) {
+    fn spawn_tailscale_probe_attempt(
+        &self,
+        generation: u64,
+        attempt: u8,
+        deadline: Instant,
+        cx: &mut Context<Self>,
+    ) {
         if attempt >= TAILSCALE_PROBE_MAX_ATTEMPTS {
             return;
         }
@@ -1765,11 +1777,21 @@ impl ManisApp {
                             this.tailscale.status.phase,
                             TailscaleConnectionPhase::NeedsAuth | TailscaleConnectionPhase::Error
                         );
-                        if terminal || attempt + 1 >= TAILSCALE_PROBE_MAX_ATTEMPTS {
+                        let exhausted = attempt + 1 >= TAILSCALE_PROBE_MAX_ATTEMPTS
+                            || Instant::now() >= deadline;
+                        if terminal {
+                            this.tailscale.editor.probing = false;
+                            cx.notify();
+                            false
+                        } else if exhausted {
+                            this.tailscale.status.mark_probe_timed_out();
                             this.tailscale.editor.probing = false;
                             cx.notify();
                             false
                         } else {
+                            if this.tailscale.status.mark_probe_retrying() {
+                                cx.notify();
+                            }
                             true
                         }
                     }
@@ -1783,7 +1805,7 @@ impl ManisApp {
                     if generation == this.tailscale.probe_generation
                         && this.tailscale.config.enabled
                     {
-                        this.spawn_tailscale_probe_attempt(generation, attempt + 1, cx);
+                        this.spawn_tailscale_probe_attempt(generation, attempt + 1, deadline, cx);
                     }
                 })
                 .ok();

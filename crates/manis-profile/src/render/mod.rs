@@ -245,6 +245,8 @@ mod tests {
         assert_eq!(
             rules,
             &vec![
+                json!("PROCESS-NAME,mihomo,DIRECT"),
+                json!("PROCESS-NAME,mihomo.exe,DIRECT"),
                 json!("IP-CIDR,100.64.0.0/10,Tailscale,no-resolve"),
                 json!("IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve"),
                 json!("AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR,100.64.0.0/10)),Tailscale"),
@@ -303,6 +305,8 @@ mod tests {
         assert_eq!(
             document["rules"],
             json!([
+                "PROCESS-NAME,mihomo,DIRECT",
+                "PROCESS-NAME,mihomo.exe,DIRECT",
                 "IP-CIDR,100.64.0.0/10,Tailscale,no-resolve",
                 "IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve",
                 "AND,((DOMAIN-SUFFIX,ts.net),(IP-CIDR,100.64.0.0/10)),Tailscale",
