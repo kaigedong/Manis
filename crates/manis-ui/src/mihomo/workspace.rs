@@ -226,6 +226,7 @@ impl fmt::Debug for StoredQxRuleSource {
 pub(crate) enum SubscriptionPreviewError {
     UnsupportedPlatform,
     BinaryUnavailable,
+    #[cfg_attr(not(all(test, unix)), allow(dead_code))]
     InvalidSource,
     WorkspaceUnavailable,
     ProfileUnavailable,

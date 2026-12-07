@@ -346,13 +346,17 @@ fn encode_managed_policy_record(
         ),
     };
     let icon_key = group.icon.key();
+    let is_latency = group.strategy == ManagedPolicyStrategy::LowestLatency;
     Ok(PolicyGroupRecord {
         id: group.id.clone(),
         name: group.name.clone(),
         icon: (icon_key != "none").then(|| icon_key.to_owned()),
         strategy: group.strategy.key().to_owned(),
-        interval: Some(group.test_interval_secs),
-        tolerance_ms: Some(group.switch_tolerance_ms),
+        interval: (is_latency && group.test_interval_secs != 600)
+            .then_some(group.test_interval_secs),
+        tolerance_ms: (is_latency
+            && group.switch_tolerance_ms != ManagedPolicyGroup::DEFAULT_SWITCH_TOLERANCE_MS)
+            .then_some(group.switch_tolerance_ms),
         matcher,
         filter,
         members,
@@ -428,5 +432,39 @@ mod tests {
             let encoded = encode_managed_policy_record(&group).unwrap();
             assert_eq!(decode_managed_policy_record(&encoded).unwrap(), group);
         }
+    }
+
+    #[test]
+    fn manual_policy_groups_omit_latency_settings_from_config_jsonc() {
+        let manual = ManagedPolicyGroup::new("policy-a1", "Proxy").unwrap();
+        let encoded_manual = encode_managed_policy_record(&manual).unwrap();
+        assert_eq!(encoded_manual.interval, None);
+        assert_eq!(encoded_manual.tolerance_ms, None);
+        assert_eq!(
+            decode_managed_policy_record(&encoded_manual).unwrap(),
+            manual
+        );
+
+        let mut default_latency = ManagedPolicyGroup::new("policy-a2", "Auto").unwrap();
+        default_latency.strategy = ManagedPolicyStrategy::LowestLatency;
+        let encoded_default = encode_managed_policy_record(&default_latency).unwrap();
+        assert_eq!(encoded_default.interval, None);
+        assert_eq!(encoded_default.tolerance_ms, None);
+        assert_eq!(
+            decode_managed_policy_record(&encoded_default).unwrap(),
+            default_latency
+        );
+
+        let mut custom_latency = ManagedPolicyGroup::new("policy-a3", "Fast").unwrap();
+        custom_latency.strategy = ManagedPolicyStrategy::LowestLatency;
+        custom_latency.set_test_interval_secs(300).unwrap();
+        custom_latency.switch_tolerance_ms = 50;
+        let encoded_custom = encode_managed_policy_record(&custom_latency).unwrap();
+        assert_eq!(encoded_custom.interval, Some(300));
+        assert_eq!(encoded_custom.tolerance_ms, Some(50));
+        assert_eq!(
+            decode_managed_policy_record(&encoded_custom).unwrap(),
+            custom_latency
+        );
     }
 }

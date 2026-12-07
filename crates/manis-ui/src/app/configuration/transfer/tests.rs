@@ -436,6 +436,20 @@ fn open_configuration_editor_responds_immediately_during_background_benchmark(
             "editor should load even while a background benchmark is running"
         );
         assert!(!app.configuration_transfer.failed);
+        assert!(
+            !app.configuration_mutation_busy(),
+            "background benchmarks must not block configuration replacement either"
+        );
+        assert!(
+            !crate::localization::Language::English
+                .localized(super::copy::backup::BUSY)
+                .contains("speed test")
+        );
+        assert!(
+            !crate::localization::Language::SimplifiedChinese
+                .localized(super::copy::backup::BUSY)
+                .contains("测速")
+        );
     });
     std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }

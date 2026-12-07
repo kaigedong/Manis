@@ -374,18 +374,111 @@ mod subscription_import_concurrency_tests {
             app.proxy_source_editor.import_generation = 42;
             app.proxy_source_editor.feedback =
                 SubscriptionFeedback::Importing(SourceKind::HttpsSubscription);
-            app.finish_subscription_import(
+            assert!(!app.finish_subscription_import(
                 41,
                 SourceKind::HttpsSubscription,
                 Err(ImportSubscriptionError::Store(
                     SubscriptionStoreError::StoreUnavailable,
                 )),
                 cx,
-            );
+            ));
             assert!(matches!(
                 app.proxy_source_editor.feedback,
                 SubscriptionFeedback::Importing(SourceKind::HttpsSubscription)
             ));
+        });
+    }
+
+    #[gpui::test]
+    fn subscription_edit_surfaces_errors_and_updates_url_on_commit(cx: &mut gpui::TestAppContext) {
+        let app = cx.new(|_| app_fixture());
+        app.update(cx, |app, cx| {
+            app.proxy_source_editor.import_generation = 50;
+            app.proxy_source_editor.feedback =
+                SubscriptionFeedback::Importing(SourceKind::HttpsSubscription);
+            assert!(!app.finish_subscription_import(
+                50,
+                SourceKind::HttpsSubscription,
+                Err(ImportSubscriptionError::Store(
+                    SubscriptionStoreError::StoreUnavailable,
+                )),
+                cx,
+            ));
+            assert!(
+                app.proxy_source_editor.error.is_some(),
+                "store errors must be surfaced inside the proxy source editor"
+            );
+
+            let updated_url = "https://new-mirror.example.invalid/sub?token=abc";
+            let updated = StoredSubscription {
+                id: "subscription:import-concurrency".to_owned(),
+                name: "Existing source".to_owned(),
+                source: manis_profile::SecretUrl::parse_subscription(updated_url)
+                    .expect("valid updated url"),
+                enabled: true,
+                refresh_interval: RemoteSourceRefreshInterval::Hourly,
+                last_successful_update_unix_secs: 0,
+                proxy_server_nameservers: Vec::new(),
+            };
+            assert!(app.finish_subscription_import(
+                50,
+                SourceKind::HttpsSubscription,
+                Ok(crate::app::SourceLoadOutcome {
+                    providers: Vec::new(),
+                    mutation: crate::app::SourceMutation::Committed {
+                        value: updated,
+                        apply: crate::app::SourceRuntimeApply::MetadataOnly,
+                    },
+                }),
+                cx,
+            ));
+            assert_eq!(app.proxy_source_editor.error, None);
+            assert_eq!(
+                app.imported_subscriptions[0]
+                    .source
+                    .expose_to(str::to_owned),
+                updated_url
+            );
+            assert!(matches!(
+                app.imported_subscriptions[0].state,
+                ImportedSubscriptionState::Refreshing(SourceKind::HttpsSubscription)
+                    | ImportedSubscriptionState::Pending(SourceKind::HttpsSubscription)
+            ));
+        });
+    }
+
+    #[gpui::test]
+    fn submit_source_import_trims_url_and_reports_invalid_url_in_editor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let mut app = None;
+        let (_, window_cx) = cx.add_window_view(|window, cx| {
+            let entity = cx.new(|_| app_fixture());
+            app = Some(entity.clone());
+            crate::root(entity, window, cx)
+        });
+        let app = app.expect("app fixture");
+        window_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        app.update(cx, |app, cx| {
+            app.open_subscription_editor("subscription:import-concurrency".to_owned(), cx);
+            let input = app.proxy_source_editor.input.clone().expect("url input");
+            input.update(cx, |field, cx| {
+                field.set_value_without_event("not-a-valid-url", cx);
+            });
+            assert!(!app.submit_source_import(&input, None, cx));
+            assert!(
+                app.proxy_source_editor.error.is_some(),
+                "invalid URL must show an inline error in the editor"
+            );
+
+            input.update(cx, |field, cx| {
+                field.set_value_without_event("  https://trimmed.example.invalid/sub  ", cx);
+            });
+            assert!(app.submit_source_import(&input, None, cx));
+            assert_eq!(app.proxy_source_editor.error, None);
+            assert!(app.proxy_source_editor.is_importing());
         });
     }
 }

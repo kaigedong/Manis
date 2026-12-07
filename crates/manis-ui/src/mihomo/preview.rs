@@ -106,13 +106,6 @@ pub(super) fn extract_subscription_proxy_nameservers(document: &str) -> Vec<Prox
     nameservers
 }
 
-pub(crate) fn preview_subscription(
-    input: &str,
-) -> Result<Vec<LoadedProvider>, SubscriptionPreviewError> {
-    let binary = discover_preview_binary()?;
-    preview_subscription_with_binary(input, &binary)
-}
-
 pub(crate) fn preview_single_node(
     input: &str,
 ) -> Result<Vec<LoadedProvider>, SubscriptionStoreError> {
@@ -180,6 +173,7 @@ pub(crate) fn preview_imported_subscription(
     preview_secret_subscription_with_binary(subscription, &binary)
 }
 
+#[cfg(all(test, unix))]
 pub(super) fn preview_subscription_with_binary(
     input: &str,
     binary: &Path,

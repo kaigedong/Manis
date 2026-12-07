@@ -312,7 +312,6 @@ impl ManisApp {
                 SubscriptionFeedback::Importing(_)
             )
             || self.managed_policies.mutation_state.is_busy()
-            || self.managed_policies.active_benchmark_generation.is_some()
             || self.busy.routing_apply.is_busy()
             || self.updates.mihomo_core.is_busy()
             || self.busy.proxy_mode.is_some()

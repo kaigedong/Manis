@@ -488,8 +488,8 @@ impl ManisApp {
                 )
                 .when(view.busy(), gpui::Styled::cursor_default)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if !view.busy() && this.submit_source_import(&input, cx) {
-                        crate::app::windows::close_host(window, cx);
+                    if !view.busy() {
+                        this.submit_source_import(&input, Some(window.window_handle()), cx);
                     }
                 })),
             )

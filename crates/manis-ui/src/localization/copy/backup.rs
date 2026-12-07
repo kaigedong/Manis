@@ -55,8 +55,8 @@ pub(crate) const SHOW_BACKUPS: LocalizedText =
     LocalizedText::new("Show automatic backups", "查看自动备份");
 pub(crate) const DONE: LocalizedText = LocalizedText::new("Done", "完成");
 pub(crate) const BUSY: LocalizedText = LocalizedText::new(
-    "Wait for the current refresh, speed test or configuration change to finish, then try again.",
-    "请等待正在进行的刷新、测速或配置更改完成后重试。",
+    "Wait for the current configuration change to finish, then try again.",
+    "请等待正在进行的配置更改完成后重试。",
 );
 pub(crate) const NO_STORE: LocalizedText = LocalizedText::new(
     "The local configuration directory is unavailable.",

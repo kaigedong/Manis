@@ -83,6 +83,7 @@ pub(in crate::app) struct SubscriptionImportRequest {
     pub(in crate::app) enabled: bool,
     pub(in crate::app) editing_id: Option<String>,
     pub(in crate::app) kind: SourceKind,
+    pub(in crate::app) dialog_window: Option<gpui::AnyWindowHandle>,
 }
 
 pub(in crate::app) struct SourceLoadOutcome<T> {

@@ -116,7 +116,7 @@ pub(crate) fn update_subscription_source_in(
                 existing.proxy_dns
             },
             last_success: if source_changed {
-                Some(current_unix_secs())
+                None
             } else {
                 existing.last_success
             },
