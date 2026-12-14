@@ -177,6 +177,24 @@ struct ActivityRowContext {
     is_last: bool,
 }
 
+struct ActivityToolbarView {
+    compact: bool,
+    counts: ActivityRouteCounts,
+    visible_count: usize,
+    total_count: usize,
+    unfiltered: bool,
+    total_download: u64,
+    total_upload: u64,
+    reconnect: AnyElement,
+}
+
+struct ActivityRowsView {
+    visible_indices: Option<ActivityVisibleIndices>,
+    visible_count: usize,
+    no_query: bool,
+    compact: bool,
+}
+
 /// What the rule editor should be prefilled with when a connection row is clicked.
 struct RuleDraft {
     kind: ManualRuleKind,
@@ -328,10 +346,12 @@ impl ManisApp {
         .on_click(cx.listener(|this, _, _, cx| this.connect_mihomo(cx)))
         .into_any_element();
         let rows = self.activity_rows(
-            view.visible_indices,
-            visible_count,
-            unfiltered,
-            compact,
+            ActivityRowsView {
+                visible_indices: view.visible_indices,
+                visible_count,
+                no_query: unfiltered,
+                compact,
+            },
             language,
             theme,
             cx,
@@ -345,14 +365,16 @@ impl ManisApp {
             .flex_col()
             .bg(theme.surface_base)
             .child(self.activity_toolbar(
-                compact,
-                view.route_counts,
-                visible_count,
-                total_count,
-                unfiltered,
-                view.total_download,
-                view.total_upload,
-                reconnect,
+                ActivityToolbarView {
+                    compact,
+                    counts: view.route_counts,
+                    visible_count,
+                    total_count,
+                    unfiltered,
+                    total_download: view.total_download,
+                    total_upload: view.total_upload,
+                    reconnect,
+                },
                 language,
                 theme,
                 cx,
@@ -361,21 +383,23 @@ impl ManisApp {
     }
 
     /// Filter chips, search input, live tabular traffic totals and a refresh command.
-    #[allow(clippy::too_many_arguments)]
     fn activity_toolbar(
         &self,
-        compact: bool,
-        counts: ActivityRouteCounts,
-        visible_count: usize,
-        total_count: usize,
-        unfiltered: bool,
-        total_download: u64,
-        total_upload: u64,
-        reconnect: AnyElement,
+        view: ActivityToolbarView,
         language: Language,
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
+        let ActivityToolbarView {
+            compact,
+            counts,
+            visible_count,
+            total_count,
+            unfiltered,
+            total_download,
+            total_upload,
+            reconnect,
+        } = view;
         let pad_x = if compact {
             Space::Lg.px()
         } else {
@@ -566,17 +590,19 @@ impl ManisApp {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn activity_rows(
         &self,
-        visible_indices: Option<ActivityVisibleIndices>,
-        visible_count: usize,
-        no_query: bool,
-        compact: bool,
+        view: ActivityRowsView,
         language: Language,
         theme: Theme,
         cx: &mut gpui::Context<Self>,
     ) -> Div {
+        let ActivityRowsView {
+            visible_indices,
+            visible_count,
+            no_query,
+            compact,
+        } = view;
         let pad_x = if compact {
             Space::Lg.px()
         } else {

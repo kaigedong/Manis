@@ -196,10 +196,12 @@ impl ManisApp {
                     continue;
                 }
                 rules = rules.child(self.manual_routing_rule_row(
-                    *rule_order,
-                    index,
+                    super::ManualRuleRowSlot {
+                        order: *rule_order,
+                        index,
+                        scope: RuleRowScope::Manual,
+                    },
                     rule,
-                    RuleRowScope::Manual,
                     theme,
                     language,
                     cx,
@@ -371,10 +373,12 @@ impl ManisApp {
         if open {
             for (index, rule) in group.rules.iter().enumerate() {
                 rules = rules.child(self.manual_routing_rule_row(
-                    *rule_order,
-                    index,
+                    super::ManualRuleRowSlot {
+                        order: *rule_order,
+                        index,
+                        scope: RuleRowScope::Local(group_index),
+                    },
                     rule,
-                    RuleRowScope::Local(group_index),
                     theme,
                     language,
                     cx,

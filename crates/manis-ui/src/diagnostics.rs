@@ -128,16 +128,21 @@ impl UiEvent {
     }
 }
 
+fn lock_diagnostic<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    // Diagnostic ring-buffer & file logging must never panic inside a tracing subscriber
+    // if an unrelated thread poisoned the lock while unwinding.
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Enables a durable, user-readable event log and restores its recent entries into the UI.
 pub(crate) fn initialize(root: Option<&Path>) {
     let Some(root) = root else {
         return;
     };
     let path = root.join(LOG_DIRECTORY).join(LOG_FILE);
-    let diagnostics = diagnostics_state();
-    let mut diagnostics = diagnostics
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut diagnostics = lock_diagnostic(diagnostics_state());
     if diagnostics.path.is_some() {
         return;
     }
@@ -228,19 +233,12 @@ impl<S: tracing::Subscriber> Layer<S> for EventLayer {
         let Some(name) = fields.event else {
             return;
         };
-        let path = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .path
-            .clone();
+        let path = lock_diagnostic(&self.state).path.clone();
         // Serialize disk writes with `LOG_FILE_LOCK` without holding `self.state` across blocking
         // I/O so UI readers (`recent_ui_logs`, `ui_log_count`) never stall on filesystem latency,
         // while keeping `sequence` strictly monotonic in both the ring buffer and the log file.
         if let Some(log_path) = path {
-            let io_guard = LOG_FILE_LOCK
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let io_guard = lock_diagnostic(&LOG_FILE_LOCK);
             let mut entry = UiLogEntry {
                 sequence: NEXT_LOG_SEQUENCE.fetch_add(1, Ordering::Relaxed),
                 timestamp_ms: now_ms(),
@@ -259,10 +257,7 @@ impl<S: tracing::Subscriber> Layer<S> for EventLayer {
             }
             let stderr_line = self.stderr.then(|| format_line(&entry));
             let durable_err_to_print = {
-                let mut diagnostics = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut diagnostics = lock_diagnostic(&self.state);
                 let err_notice = match durable_result {
                     Ok(()) => {
                         diagnostics.durable_error = None;
@@ -290,10 +285,7 @@ impl<S: tracing::Subscriber> Layer<S> for EventLayer {
         }
 
         let stderr_line = {
-            let mut diagnostics = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut diagnostics = lock_diagnostic(&self.state);
             let entry = UiLogEntry {
                 sequence: NEXT_LOG_SEQUENCE.fetch_add(1, Ordering::Relaxed),
                 timestamp_ms: now_ms(),
@@ -344,17 +336,11 @@ pub(crate) fn ui_log_generation() -> u64 {
 }
 
 pub(crate) fn ui_log_count() -> usize {
-    diagnostics_state()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .logs
-        .len()
+    lock_diagnostic(diagnostics_state()).logs.len()
 }
 
 pub(crate) fn ui_log_count_since(cleared_seq: u64) -> usize {
-    diagnostics_state()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    lock_diagnostic(diagnostics_state())
         .logs
         .iter()
         .filter(|entry| entry.sequence > cleared_seq)
@@ -362,9 +348,7 @@ pub(crate) fn ui_log_count_since(cleared_seq: u64) -> usize {
 }
 
 pub(crate) fn recent_ui_logs() -> Vec<UiLogEntry> {
-    diagnostics_state()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    lock_diagnostic(diagnostics_state())
         .logs
         .iter()
         .cloned()

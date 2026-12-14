@@ -14,6 +14,17 @@ use crate::components::{
 use crate::theme::{MONO_FAMILY, Radius};
 use gpui_component::IconName;
 
+pub(in crate::app) struct NodeRowColumnsView<'a> {
+    pub(in crate::app) node: &'a LoadedProviderNode,
+    pub(in crate::app) latency: GroupBenchmarkNodeState,
+    pub(in crate::app) latency_measured_at: Option<u64>,
+    pub(in crate::app) idle_latency: &'a str,
+    pub(in crate::app) exit_ip: Option<String>,
+    pub(in crate::app) spinner_id: &'a str,
+    pub(in crate::app) selected: bool,
+    pub(in crate::app) compact: bool,
+}
+
 impl ManisApp {
     pub(super) fn source_group_list(
         &self,
@@ -529,16 +540,18 @@ impl ManisApp {
         let selection_locked = self.busy.global_selection.is_some();
         let selected_name = node.name.clone();
         let row_body = Self::node_row_columns(
-            node,
-            latency,
-            latency_measured_at,
-            idle_latency,
-            exit_ip,
-            &spinner_id,
-            global_selected,
+            NodeRowColumnsView {
+                node,
+                latency,
+                latency_measured_at,
+                idle_latency,
+                exit_ip,
+                spinner_id: &spinner_id,
+                selected: global_selected,
+                compact,
+            },
             language,
             theme,
-            compact,
         );
         let selector = row_id.clone();
         div()
@@ -647,19 +660,21 @@ impl ManisApp {
 
     /// The four-column node row: `[region] name` | protocol | exit IP | signal bars and latency.
     /// A compact window drops the IP column so the name keeps its width.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn node_row_columns(
-        node: &LoadedProviderNode,
-        latency: GroupBenchmarkNodeState,
-        latency_measured_at: Option<u64>,
-        idle_latency: &str,
-        exit_ip: Option<String>,
-        spinner_id: &str,
-        selected: bool,
+        view: NodeRowColumnsView<'_>,
         language: Language,
         theme: Theme,
-        compact: bool,
     ) -> Div {
+        let NodeRowColumnsView {
+            node,
+            latency,
+            latency_measured_at,
+            idle_latency,
+            exit_ip,
+            spinner_id,
+            selected,
+            compact,
+        } = view;
         div()
             .min_w(px(0.0))
             .flex_1()

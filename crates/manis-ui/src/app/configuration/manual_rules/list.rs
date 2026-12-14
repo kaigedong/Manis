@@ -14,18 +14,27 @@ use super::{
     empty_state, manual_rule_keyboard_action, mihomo, px, rule_group_is_open,
     rule_source_expansion_key, source_update_label,
 };
+#[derive(Clone, Copy)]
+pub(in crate::app) struct ManualRuleRowSlot {
+    pub(super) order: usize,
+    pub(super) index: usize,
+    pub(super) scope: RuleRowScope,
+}
+
 impl ManisApp {
-    #[allow(clippy::too_many_arguments)] // One row needs its slot, rule, scope and render context.
     pub(in crate::app) fn manual_routing_rule_row(
         &self,
-        order: usize,
-        index: usize,
+        slot: ManualRuleRowSlot,
         rule: &crate::manual_rule::ManualRule,
-        scope: RuleRowScope,
         theme: Theme,
         language: Language,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ManualRuleRowSlot {
+            order,
+            index,
+            scope,
+        } = slot;
         let enabled = rule.is_enabled();
         // A local group pins the target policy every rule in it uses.
         let target = match scope {
