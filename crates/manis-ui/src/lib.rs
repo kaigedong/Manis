@@ -18,6 +18,7 @@ mod diagnostics;
 mod kernel;
 #[cfg(target_os = "linux")]
 mod linux_privileged;
+mod local_state;
 mod localization;
 #[cfg(target_os = "macos")]
 mod macos_privileged;

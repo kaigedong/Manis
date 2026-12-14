@@ -1,6 +1,10 @@
-//! Single-source-of-truth JSONC configuration store (`config.jsonc`).
+//! Single-source-of-truth portable JSONC configuration store (`config.jsonc`).
 //!
-//! All user configuration lives in one private `0o600` JSONC file (`config.jsonc`).
+//! User proxy & routing configuration lives in one private `0o600` JSONC file (`config.jsonc`)
+//! designed to be copied directly across machines. Per-device state (language, startup preferences,
+//! active node selections, local Tailscale identity, and sync timestamps) lives separately in
+//! `crate::local_state`.
+//!
 //! Comments and trailing commas are supported via `jsonc-parser`.
 //!
 //! Routing rules (`manual`, `remote`, and `local` groups) live in one ordered `rules` array
@@ -51,10 +55,6 @@ pub(crate) struct ConfigDocument {
     pub format: String,
     #[serde(default, skip_serializing_if = "RoutingConfig::is_empty")]
     pub routing: RoutingConfig,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language: Option<String>,
-    #[serde(default, skip_serializing_if = "StartupConfig::is_empty")]
-    pub startup: StartupConfig,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subscriptions: Vec<SubscriptionRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -65,12 +65,8 @@ pub(crate) struct ConfigDocument {
     pub rules: Vec<RuleGroupEntry>,
     #[serde(rename = "final", default, skip_serializing_if = "Option::is_none")]
     pub final_rule: Option<FinalRuleRecord>,
-    #[serde(default, skip_serializing_if = "NodeSelectionsRecord::is_empty")]
-    pub node_selections: NodeSelectionsRecord,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proxy_dns: Vec<ProxyDnsRecord>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tailscale: Option<TailscaleRecord>,
 }
 
 impl Default for ConfigDocument {
@@ -78,16 +74,12 @@ impl Default for ConfigDocument {
         Self {
             format: default_format(),
             routing: RoutingConfig::default(),
-            language: None,
-            startup: StartupConfig::default(),
             subscriptions: Vec::new(),
             nodes: Vec::new(),
             groups: Vec::new(),
             rules: Vec::new(),
             final_rule: None,
-            node_selections: NodeSelectionsRecord::default(),
             proxy_dns: Vec::new(),
-            tailscale: None,
         }
     }
 }
@@ -132,21 +124,6 @@ impl RoutingConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StartupConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_at_login: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_connect: Option<bool>,
-}
-
-impl StartupConfig {
-    fn is_empty(&self) -> bool {
-        self.launch_at_login.is_none() && self.auto_connect.is_none()
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SubscriptionRecord {
@@ -159,8 +136,6 @@ pub(crate) struct SubscriptionRecord {
     pub refresh: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proxy_dns: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_success: Option<u64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -222,8 +197,6 @@ pub(crate) enum RuleGroupEntry {
         refresh: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        last_success: Option<u64>,
     },
     #[serde(rename_all = "camelCase")]
     Local {
@@ -304,51 +277,12 @@ pub(crate) struct ManualRuleConditionRecord {
     pub parameter: String,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct NodeSelectionsRecord {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub global: Option<NodeIdentityRecord>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub policies: BTreeMap<String, String>,
-}
-
-impl NodeSelectionsRecord {
-    fn is_empty(&self) -> bool {
-        self.global.is_none() && self.policies.is_empty()
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct NodeIdentityRecord {
-    pub source: String,
-    pub node: String,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProxyDnsRecord {
     pub server: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct TailscaleRecord {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hostname: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub control_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_node: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub subnets: Vec<String>,
 }
 
 pub(crate) fn config_path(directory: &Path) -> Result<PathBuf, ConfigError> {
@@ -660,9 +594,6 @@ mod tests {
         }"#;
         let doc = parse_document(input).expect("parse v2 jsonc");
         assert_eq!(doc.routing.mode.as_deref(), Some("global"));
-        assert_eq!(doc.language.as_deref(), Some("zh-CN"));
-        assert_eq!(doc.startup.launch_at_login, Some(false));
-        assert_eq!(doc.startup.auto_connect, Some(true));
         assert_eq!(doc.rules.len(), 3);
         assert_eq!(doc.rules[0].group_id(), "manual");
         assert_eq!(doc.rules[1].group_id(), "qx-rule-1");
@@ -671,16 +602,12 @@ mod tests {
             doc.final_rule,
             Some(FinalRuleRecord::Target("Proxy".to_owned()))
         );
-        let ts = doc.tailscale.as_ref().expect("tailscale present");
-        assert!(ts.enabled);
-        assert_eq!(ts.auth_key.as_deref(), Some("tskey-auth-secret-123"));
-        assert_eq!(
-            ts.control_url.as_deref(),
-            Some("https://headscale.example.test")
-        );
 
         let rendered = render_document(&doc).expect("render v2 jsonc");
         assert!(rendered.contains("\"final\": \"Proxy\""), "{rendered}");
+        assert!(!rendered.contains("\"tailscale\""), "{rendered}");
+        assert!(!rendered.contains("\"language\""), "{rendered}");
+        assert!(!rendered.contains("\"startup\""), "{rendered}");
         let reparsed = parse_document(&rendered).expect("reparse rendered jsonc");
         assert_eq!(reparsed, doc);
     }

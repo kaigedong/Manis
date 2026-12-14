@@ -64,8 +64,8 @@ pub(crate) const DELETE_POLICY_GROUP: LocalizedText =
 pub(crate) const DISCONNECTED: LocalizedText = LocalizedText::new("disconnected", "未连接");
 pub(crate) const DOWNLOADING_AND_VERIFYING_THE_STABLE_MIHOMO_RELEASE: LocalizedText =
     LocalizedText::new(
-        "Downloading and verifying the stable Mihomo release…",
-        "正在下载并校验 Mihomo 稳定版…",
+        "Downloading and verifying the stable core release…",
+        "正在下载并校验内核稳定版…",
     );
 pub(crate) const ENABLED: LocalizedText = LocalizedText::new(" enabled", "已生效");
 pub(crate) const ENABLING: LocalizedText = LocalizedText::new("Enabling…", "启用中…");
@@ -141,13 +141,13 @@ pub(crate) const MANUAL_SELECTION: LocalizedText =
     LocalizedText::new("Manual selection", "手动选择");
 pub(crate) const MIHOMO_COULD_NOT_BE_STARTED_CHECK_LOGS_FOR_DETAILS_THEN: LocalizedText =
     LocalizedText::new(
-        "Mihomo could not be started. Check Logs for details, then try again.",
-        "Mihomo 启动失败。请在“日志”中查看原因，然后重试。",
+        "The core could not be started. Check Logs for details, then try again.",
+        "内核启动失败。请在“日志”中查看原因，然后重试。",
     );
 pub(crate) const MIHOMO_UPDATE_FAILED_THE_PREVIOUS_CORE_WAS_RESTORED: LocalizedText =
     LocalizedText::new(
-        "Mihomo update failed; the previous core was restored: ",
-        "Mihomo 更新失败，已恢复原内核：",
+        "Core update failed; the previous core was restored: ",
+        "内核更新失败，已恢复原内核：",
     );
 pub(crate) const NETWORK_ACTIVITY_OPENED: LocalizedText =
     LocalizedText::new("Network activity opened", "已打开网络活动");
@@ -196,8 +196,8 @@ pub(crate) const SAVED_SOURCES_ARE_READY: LocalizedText =
     LocalizedText::new("Saved sources are ready", "已载入保存的来源");
 pub(crate) const SAVED_SOURCES_ARE_READY_AND_MIHOMO_WAS_RESTARTED: LocalizedText =
     LocalizedText::new(
-        "Saved sources are ready and Mihomo was restarted",
-        "已载入保存的来源，Mihomo 已重新启动",
+        "Saved sources are ready and the core was restarted",
+        "已载入保存的来源，内核已重新启动",
     );
 pub(crate) const SAVED_SOURCES_WERE_LOADED_BUT_THE_CHANGES_COULD_NOT_BE: LocalizedText =
     LocalizedText::new(
@@ -210,17 +210,17 @@ pub(crate) const SEARCH_OPERATIONS_ERRORS_OR_LOG_LEVELS: LocalizedText = Localiz
 );
 pub(crate) const START_MIHOMO_BEFORE_SELECTING_A_NODE_FOR_THIS_POLICY_GROUP: LocalizedText =
     LocalizedText::new(
-        "Start Mihomo before selecting a node for this policy group.",
-        "请先启动 Mihomo，再为此策略组选择节点。",
+        "Start the core before selecting a node for this policy group.",
+        "请先启动内核，再为此策略组选择节点。",
     );
 pub(crate) const START_MIHOMO_BEFORE_TESTING_THIS_POLICY_GROUP: LocalizedText = LocalizedText::new(
-    "Start Mihomo before testing this policy group",
-    "请先启动 Mihomo，再测试此策略组",
+    "Start the core before testing this policy group",
+    "请先启动内核，再测试此策略组",
 );
 pub(crate) const START_MIHOMO_TO_LOAD_YOUR_POLICY_GROUPS_AND_SELECTED_NODES: LocalizedText =
     LocalizedText::new(
-        "Start Mihomo to load your policy groups and selected nodes.",
-        "启动 Mihomo 后即可查看策略组和已选节点。",
+        "Start the core to load your policy groups and selected nodes.",
+        "启动内核后即可查看策略组和已选节点。",
     );
 pub(crate) const SUBSCRIPTION_IMPORT_FAILED: LocalizedText =
     LocalizedText::new("Subscription import failed: ", "订阅导入失败：");
@@ -268,8 +268,8 @@ pub(crate) const TEST_FIXTURE_IS_READ_ONLY: LocalizedText =
     LocalizedText::new("test fixture is read-only", "测试快照只读");
 pub(crate) const THE_MANIS_DATA_DIRECTORY_IS_UNAVAILABLE_MIHOMO_CANNOT_BE_UPDATED: LocalizedText =
     LocalizedText::new(
-        "The Manis data directory is unavailable; Mihomo cannot be updated",
-        "无法确定 Manis 数据目录，不能更新 Mihomo",
+        "The Manis data directory is unavailable; the core cannot be updated",
+        "无法确定 Manis 数据目录，不能更新内核",
     );
 pub(crate) const THE_MANIS_MANAGED_KERNEL_STOPPED_UNEXPECTEDLY: LocalizedText = LocalizedText::new(
     "The Manis-managed kernel stopped unexpectedly",
@@ -316,8 +316,8 @@ pub(crate) const TUN_IS_DISABLED_BUT_RESTORING_THE_ORIGINAL_DNS_FAILED_RECOVERY:
 pub(crate) const TURNING_OFF: LocalizedText = LocalizedText::new("Turning off…", "关闭中…");
 pub(crate) const TURN_OFF_THE_ACTIVE_PROXY_MODE_BEFORE_UPDATING_MIHOMO: LocalizedText =
     LocalizedText::new(
-        "Turn off the active proxy mode before updating Mihomo",
-        "请先关闭当前代理模式，再更新 Mihomo",
+        "Turn off the active proxy mode before updating the core",
+        "请先关闭当前代理模式，再更新内核",
     );
 pub(crate) const UNKNOWN_TYPE: LocalizedText = LocalizedText::new("Unknown type", "类型未知");
 pub(crate) const UPDATING_SUBSCRIPTION_NODES: LocalizedText =

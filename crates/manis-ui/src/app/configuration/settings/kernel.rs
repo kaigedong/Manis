@@ -18,13 +18,12 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let language = self.language();
-        let runtime_name = self.runtime.kind().display_name();
         div()
             .id("configuration-kernel-section")
             .w_full()
             .child(settings_section_header(
                 language.localized(copy::configuration::RUNTIME),
-                Some(runtime_name.into()),
+                None,
                 None,
                 theme,
             ))

@@ -52,13 +52,18 @@ fn node_selection_preferences_round_trip_privately() -> Result<(), Box<dyn std::
 
     #[cfg(unix)]
     {
-        assert_eq!(fs::metadata(&store)?.permissions().mode() & 0o077, 0);
-        let path = store.join("config.jsonc");
+        let cache_dir = crate::local_state::local_state_dir(&store)?;
+        assert_eq!(fs::metadata(&cache_dir)?.permissions().mode() & 0o077, 0);
+        let path = crate::local_state::local_state_path(&store)?;
         assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o077, 0);
         let stored_text = fs::read_to_string(&path)?;
         assert!(stored_text.contains("\"nodeSelections\""));
         assert!(stored_text.contains("Hong Kong Edge"));
         assert!(stored_text.contains("Tokyo Manual"));
+        assert!(
+            !store.join("config.jsonc").exists(),
+            "node selections belong to per-device local state, not portable config.jsonc"
+        );
     }
 
     fs::remove_dir_all(root)?;
@@ -71,16 +76,17 @@ fn node_selection_preferences_reject_malformed_and_invalid_records()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = test_temp_dir("manis-node-selection-invalid");
     let store = root.join("subscriptions");
-    fs::create_dir(&store)?;
+    let cache_dir = store.join("cache");
+    fs::create_dir_all(&cache_dir)?;
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
-    let path = store.join("config.jsonc");
+    fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700))?;
+    let path = cache_dir.join(crate::local_state::LOCAL_STATE_FILE_NAME);
 
-    fs::write(&path, "{ invalid jsonc")?;
+    fs::write(&path, "{ invalid json")?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     assert!(super::load_node_selection_preferences_in(&store).is_err());
 
     let invalid_target = r#"{
-        "format": "manis-config-v2",
         "nodeSelections": {
             "policies": {
                 "Proxy": " bad target "
@@ -101,10 +107,12 @@ fn node_selection_preferences_reject_group_readable_files() -> Result<(), Box<dy
 {
     let root = test_temp_dir("manis-node-selection-permission");
     let store = root.join("subscriptions");
-    fs::create_dir(&store)?;
+    let cache_dir = store.join("cache");
+    fs::create_dir_all(&cache_dir)?;
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
-    let path = store.join("config.jsonc");
-    fs::write(&path, r#"{ "format": "manis-config-v2" }"#)?;
+    fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700))?;
+    let path = cache_dir.join(crate::local_state::LOCAL_STATE_FILE_NAME);
+    fs::write(&path, "{}")?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
 
     assert!(super::load_node_selection_preferences_in(&store).is_err());
@@ -127,7 +135,14 @@ fn node_selection_preferences_updates_existing_config_jsonc_without_loose_file()
         super::load_node_selection_preferences_in(&store)?.policy_target("🤖 AI Platforms"),
         Some("Proxy")
     );
-    assert!(store.join("config.jsonc").is_file());
+    assert!(
+        crate::local_state::local_state_path(&store)?.is_file(),
+        "node selections should persist in cache/local-state.json"
+    );
+    assert!(
+        !store.join("config.jsonc").exists(),
+        "node selections must not dirty portable config.jsonc"
+    );
 
     let mut updated = initial;
     updated.set_policy_target("🤖 AI Platforms", "233boy-tcp-66.98.118.202")?;

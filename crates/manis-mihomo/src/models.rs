@@ -383,7 +383,7 @@ impl ObservedRouteEvidence {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProxiesResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     proxies: HashMap<String, RawProxy>,
 }
 
@@ -401,7 +401,7 @@ impl ProxiesResponse {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProvidersResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     providers: HashMap<String, RawProvider>,
 }
 
@@ -423,7 +423,7 @@ struct RawProvider {
     name: Option<String>,
     #[serde(rename = "vehicleType", default, alias = "vehicle-type")]
     vehicle_type: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     proxies: Vec<RawProxy>,
 }
 
@@ -519,7 +519,7 @@ impl DnsQueryResponse {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct RulesResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) rules: Vec<Rule>,
 }
 
@@ -579,4 +579,23 @@ where
         Value::Number(value) => Some(value.to_string()),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_providers_and_proxies_payloads_deserialize_as_empty() {
+        let providers: ProvidersResponse =
+            serde_json::from_str(r#"{"providers": null}"#).expect("null providers");
+        assert!(providers.into_providers().is_empty());
+
+        let proxies: ProxiesResponse =
+            serde_json::from_str(r#"{"proxies": null}"#).expect("null proxies");
+        assert!(proxies.into_proxies().is_empty());
+
+        let rules: RulesResponse = serde_json::from_str(r#"{"rules": null}"#).expect("null rules");
+        assert!(rules.rules.is_empty());
+    }
 }

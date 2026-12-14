@@ -146,6 +146,19 @@ fn scheduled_refresh_selects_one_due_source_with_subscriptions_first() {
     rule_source.enabled = true;
     rule_source.refresh_interval = mihomo::RemoteSourceRefreshInterval::Manual;
     assert_eq!(
+        super::next_due_remote_source(&[], &[rule_source.clone()], &BTreeMap::new(), 3_700),
+        None
+    );
+
+    // Even a manual remote rule source is scheduled immediately when its local cache is missing.
+    rule_source.content.clear();
+    rule_source.rule_count = 0;
+    assert_eq!(
+        super::next_due_remote_source(&[], &[rule_source.clone()], &BTreeMap::new(), 3_700),
+        Some(DueRemoteSource::QxRule(rule_source.id.clone()))
+    );
+    rule_source.enabled = false;
+    assert_eq!(
         super::next_due_remote_source(&[], &[rule_source], &BTreeMap::new(), 3_700),
         None
     );

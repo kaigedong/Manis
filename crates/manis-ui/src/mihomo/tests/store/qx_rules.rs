@@ -547,7 +547,52 @@ fn qx_rule_sources_support_inline_content_fallback_in_config_jsonc()
         loaded.refresh_interval,
         super::RemoteSourceRefreshInterval::Hourly
     );
-    assert_eq!(loaded.last_successful_update_unix_secs, 123);
+    // Sync timestamps live in per-device local state, not portable config.jsonc.
+    assert_eq!(loaded.last_successful_update_unix_secs, 0);
+
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+#[test]
+fn qx_rule_sources_load_and_compile_gracefully_when_cache_file_is_missing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = test_temp_dir("manis-qx-rule-missing-cache");
+    let store = root.join("subscriptions");
+    fs::create_dir(&store)?;
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700))?;
+    let id = "qx-rule-2001-0";
+    let jsonc = format!(
+        r#"{{
+  "format": "manis-config-v2",
+  "rules": [
+    {{
+      "type": "remote",
+      "id": "{id}",
+      "name": "Missing Cache Source",
+      "url": "https://rules.example.invalid/list?token=fixture-secret",
+      "target": "Proxy",
+      "enabled": true,
+      "refresh": "manual",
+      "lastSuccess": 123
+    }}
+  ]
+}}"#
+    );
+    let path = store.join("config.jsonc");
+    fs::write(&path, jsonc)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+
+    let loaded = super::load_qx_rule_sources_in(&store)?;
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].id, id);
+    assert!(loaded[0].content.is_empty());
+    assert_eq!(loaded[0].rule_count, 0);
+    assert_eq!(loaded[0].diagnostic_count, 0);
+
+    let mut profile = manis_profile::Profile::managed_empty(17890)?;
+    super::apply_qx_rule_sources(&mut profile, &loaded)?;
 
     fs::remove_dir_all(root)?;
     Ok(())

@@ -150,10 +150,10 @@ pub(crate) const fn subscription_preview_error(
 ) -> &'static str {
     match (language, error) {
         (Language::English, SubscriptionPreviewError::UnsupportedPlatform) => {
-            "This platform cannot start an isolated Mihomo preview process"
+            "This platform cannot start an isolated preview process"
         }
         (Language::English, SubscriptionPreviewError::BinaryUnavailable) => {
-            "The Manis-managed Mihomo core is not installed; download it in Settings and try again"
+            "The Manis-managed core is not installed; download it in Settings and try again"
         }
         (Language::English, SubscriptionPreviewError::InvalidSource) => {
             "The subscription URL is invalid; check it and try again"
@@ -165,19 +165,19 @@ pub(crate) const fn subscription_preview_error(
             "A secure subscription preview profile could not be created"
         }
         (Language::English, SubscriptionPreviewError::EngineUnavailable) => {
-            "The Mihomo preview process could not start"
+            "The preview process could not start"
         }
         (Language::English, SubscriptionPreviewError::ProviderUnavailable) => {
-            "Mihomo could not download or parse this subscription; check the network and subscription status"
+            "Could not download or parse this subscription; check the network and subscription status"
         }
         (Language::English, SubscriptionPreviewError::EmptyProvider) => {
             "The subscription is reachable, but it contains no proxy nodes"
         }
         (Language::SimplifiedChinese, SubscriptionPreviewError::UnsupportedPlatform) => {
-            "当前平台尚不能启动隔离的 Mihomo 预览进程"
+            "当前平台尚不能启动隔离的预览进程"
         }
         (Language::SimplifiedChinese, SubscriptionPreviewError::BinaryUnavailable) => {
-            "找不到 Manis 管理的 Mihomo 内核，请在设置中下载后重试"
+            "找不到 Manis 管理的内核，请在设置中下载后重试"
         }
         (Language::SimplifiedChinese, SubscriptionPreviewError::InvalidSource) => {
             "订阅地址无效，请检查后重试"
@@ -189,10 +189,10 @@ pub(crate) const fn subscription_preview_error(
             "无法生成安全的订阅预览配置"
         }
         (Language::SimplifiedChinese, SubscriptionPreviewError::EngineUnavailable) => {
-            "Mihomo 预览进程启动失败"
+            "预览进程启动失败"
         }
         (Language::SimplifiedChinese, SubscriptionPreviewError::ProviderUnavailable) => {
-            "Mihomo 无法下载或解析这份订阅，请检查网络和订阅状态"
+            "无法下载或解析这份订阅，请检查网络和订阅状态"
         }
         (Language::SimplifiedChinese, SubscriptionPreviewError::EmptyProvider) => {
             "订阅可以访问，但没有解析出任何代理节点"

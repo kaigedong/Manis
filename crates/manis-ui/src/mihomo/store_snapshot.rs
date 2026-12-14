@@ -9,6 +9,7 @@ use super::{SubscriptionStoreError, qx_rule_cache_dir};
 #[derive(Clone)]
 pub(crate) struct SubscriptionStoreSnapshot {
     fields: Map<String, Value>,
+    local_fields: Map<String, Value>,
     rule_cache: BTreeMap<String, Vec<u8>>,
 }
 
@@ -16,8 +17,14 @@ impl SubscriptionStoreSnapshot {
     pub(crate) fn capture(directory: &Path) -> Result<Self, SubscriptionStoreError> {
         let fields = crate::config_jsonc::read_json_object(directory)
             .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+        let local_fields = crate::local_state::read_json_object(directory)
+            .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
         let rule_cache = capture_rule_cache(directory)?;
-        Ok(Self { fields, rule_cache })
+        Ok(Self {
+            fields,
+            local_fields,
+            rule_cache,
+        })
     }
 }
 
@@ -76,6 +83,10 @@ impl SourceStoreTransaction {
             .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
         crate::config_jsonc::save(staged.path(), &doc)
             .map_err(|_| SubscriptionStoreError::StoreUnavailable)?;
+        let local_doc = crate::local_state::load(directory)
+            .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+        crate::local_state::save(staged.path(), &local_doc)
+            .map_err(|_| SubscriptionStoreError::StoreUnavailable)?;
         let staged_cache = qx_rule_cache_dir(staged.path());
         for (name, bytes) in &before.rule_cache {
             manis_profile::write_private_atomic(&staged_cache, name, bytes)
@@ -105,6 +116,21 @@ impl SourceStoreTransaction {
                 after: after.fields.get(key).cloned(),
             })
             .collect();
+        let local_keys: BTreeSet<&String> = self
+            .before
+            .local_fields
+            .keys()
+            .chain(after.local_fields.keys())
+            .collect();
+        let local_field_changes = local_keys
+            .into_iter()
+            .filter(|key| self.before.local_fields.get(*key) != after.local_fields.get(*key))
+            .map(|key| FieldChange {
+                key: key.clone(),
+                before: self.before.local_fields.get(key).cloned(),
+                after: after.local_fields.get(key).cloned(),
+            })
+            .collect();
         let cache_names: BTreeSet<&String> = self
             .before
             .rule_cache
@@ -123,6 +149,8 @@ impl SourceStoreTransaction {
         Ok(SourceStoreChanges {
             field_changes,
             installed_fields: 0,
+            local_field_changes,
+            installed_local_fields: 0,
             cache_changes,
             installed_cache: 0,
         })
@@ -144,6 +172,8 @@ struct CacheChange {
 pub(crate) struct SourceStoreChanges {
     field_changes: Vec<FieldChange>,
     installed_fields: usize,
+    local_field_changes: Vec<FieldChange>,
+    installed_local_fields: usize,
     cache_changes: Vec<CacheChange>,
     installed_cache: usize,
 }
@@ -154,6 +184,13 @@ impl SourceStoreChanges {
             .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
         for change in &self.field_changes {
             if current.get(&change.key) != change.before.as_ref() {
+                return Err(SubscriptionStoreError::StoreUnavailable);
+            }
+        }
+        let current_local = crate::local_state::read_json_object(directory)
+            .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+        for change in &self.local_field_changes {
+            if current_local.get(&change.key) != change.before.as_ref() {
                 return Err(SubscriptionStoreError::StoreUnavailable);
             }
         }
@@ -183,11 +220,53 @@ impl SourceStoreChanges {
                 return Err(SubscriptionStoreError::StoreUnavailable);
             }
         }
+        for change in &self.local_field_changes {
+            self.installed_local_fields += 1;
+            if !crate::local_state::replace_field_if_unchanged(
+                directory,
+                &change.key,
+                change.before.as_ref(),
+                change.after.as_ref(),
+            )
+            .map_err(|_| SubscriptionStoreError::StoreUnavailable)?
+            {
+                return Err(SubscriptionStoreError::StoreUnavailable);
+            }
+        }
         Ok(())
     }
 
     pub(crate) fn rollback(&self, directory: &Path) -> Result<(), SubscriptionStoreError> {
         let mut result = Ok(());
+        for change in self
+            .local_field_changes
+            .iter()
+            .take(self.installed_local_fields)
+            .rev()
+        {
+            let restored = (|| -> Result<(), SubscriptionStoreError> {
+                if crate::local_state::replace_field_if_unchanged(
+                    directory,
+                    &change.key,
+                    change.after.as_ref(),
+                    change.before.as_ref(),
+                )
+                .map_err(|_| SubscriptionStoreError::StoreUnavailable)?
+                {
+                    return Ok(());
+                }
+                let current = crate::local_state::read_json_object(directory)
+                    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+                if current.get(&change.key) == change.before.as_ref() {
+                    Ok(())
+                } else {
+                    Err(SubscriptionStoreError::StoreUnavailable)
+                }
+            })();
+            if let Err(error) = restored {
+                result = Err(error);
+            }
+        }
         for change in self.field_changes.iter().take(self.installed_fields).rev() {
             let restored = (|| -> Result<(), SubscriptionStoreError> {
                 if crate::config_jsonc::replace_field_if_unchanged(

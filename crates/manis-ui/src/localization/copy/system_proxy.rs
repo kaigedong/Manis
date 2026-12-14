@@ -117,8 +117,8 @@ pub(crate) const MANIS_TUN_DNS_RECOVERY_SNAPSHOT_IS_INVALID: LocalizedText = Loc
 );
 pub(crate) const MIHOMO_HAS_NO_OPEN_HTTP_MIXED_OR_SOCKS_LISTENER: LocalizedText =
     LocalizedText::new(
-        "Mihomo has no open HTTP, mixed, or SOCKS listener",
-        "Mihomo 没有开放 HTTP、mixed 或 SOCKS 端口",
+        "The core has no open HTTP, mixed, or SOCKS listener",
+        "内核没有开放 HTTP、mixed 或 SOCKS 端口",
     );
 #[cfg(target_os = "macos")]
 pub(crate) const THE_MACOS_DEFAULT_ROUTE_DID_NOT_IDENTIFY_AN_INTERFACE: LocalizedText =

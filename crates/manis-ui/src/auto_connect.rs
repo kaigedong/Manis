@@ -1,13 +1,13 @@
 //! Remembers whether opening Manis should start the managed kernel.
 //!
-//! The choice lives in `config.jsonc` next to the other startup preferences, so a user who prefers
-//! a manual start keeps it across updates and a fresh install gets the familiar client behaviour:
-//! open the app and the proxy is already running.
+//! The choice lives in per-device local state (`cache/local-state.json`), so a user who prefers
+//! a manual start keeps it across updates without leaking device preferences into portable
+//! `config.jsonc` exports.
 
 use std::path::{Path, PathBuf};
 
-use crate::config_jsonc::{ConfigDocument, ConfigError};
 use crate::diagnostics::{LogLevel, record_event};
+use crate::local_state::{LocalStateDocument, LocalStateError};
 
 const DEFAULT_AUTO_CONNECT: bool = true;
 
@@ -26,7 +26,10 @@ fn load_preference_in(directory: &Path) -> bool {
     )
 }
 
-pub(crate) fn save_preference_in(directory: &Path, enabled: bool) -> Result<PathBuf, ConfigError> {
+pub(crate) fn save_preference_in(
+    directory: &Path,
+    enabled: bool,
+) -> Result<PathBuf, LocalStateError> {
     save_bool_preference_in(directory, |doc| {
         doc.startup.auto_connect = Some(enabled);
     })
@@ -36,9 +39,9 @@ pub(crate) fn load_bool_preference_in(
     directory: &Path,
     default: bool,
     read_failed_event: &'static str,
-    select: impl FnOnce(&ConfigDocument) -> Option<bool>,
+    select: impl FnOnce(&LocalStateDocument) -> Option<bool>,
 ) -> bool {
-    match crate::config_jsonc::load(directory) {
+    match crate::local_state::load(directory) {
         Ok(doc) => select(&doc).unwrap_or(default),
         Err(error) => {
             record_event(LogLevel::Warn, read_failed_event, error.to_string());
@@ -49,13 +52,13 @@ pub(crate) fn load_bool_preference_in(
 
 pub(crate) fn save_bool_preference_in(
     directory: &Path,
-    mutate: impl FnOnce(&mut ConfigDocument),
-) -> Result<PathBuf, ConfigError> {
-    crate::config_jsonc::update(directory, std::convert::identity, |doc| {
+    mutate: impl FnOnce(&mut LocalStateDocument),
+) -> Result<PathBuf, LocalStateError> {
+    crate::local_state::update(directory, std::convert::identity, |doc| {
         mutate(doc);
         Ok(())
     })?;
-    crate::config_jsonc::config_path(directory)
+    crate::local_state::local_state_path(directory)
 }
 
 #[cfg(test)]
@@ -92,12 +95,13 @@ mod tests {
     #[test]
     fn falls_back_to_enabled_when_config_is_invalid() {
         let directory = scratch("invalid");
+        let cache_dir = crate::local_state::local_state_dir(&directory).expect("local state dir");
         manis_profile::write_private_atomic(
-            &directory,
-            crate::config_jsonc::CONFIG_FILE_NAME,
+            &cache_dir,
+            crate::local_state::LOCAL_STATE_FILE_NAME,
             b"{invalid",
         )
-        .expect("write invalid config");
+        .expect("write invalid local state");
         assert!(load_preference_in(&directory));
         let _ = std::fs::remove_dir_all(&directory);
     }

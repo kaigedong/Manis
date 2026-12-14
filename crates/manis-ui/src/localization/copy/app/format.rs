@@ -274,8 +274,8 @@ pub(crate) fn latency_tooltip(
 
 pub(crate) fn mihomo_installed(language: Language, version: &str) -> String {
     match language {
-        Language::English => format!("Mihomo {version} installed and verified"),
-        Language::SimplifiedChinese => format!("Mihomo {version} 已安装并校验"),
+        Language::English => format!("Core {version} installed and verified"),
+        Language::SimplifiedChinese => format!("内核 {version} 已安装并校验"),
     }
 }
 
@@ -447,7 +447,7 @@ pub(crate) fn memory_ui_tooltip(language: Language, formatted: &str) -> String {
 
 pub(crate) fn memory_kernel_tooltip(language: Language, formatted: &str) -> String {
     match language {
-        Language::SimplifiedChinese => format!("Mihomo 堆内存：{formatted}（/memory）"),
-        Language::English => format!("Mihomo Go heap in-use: {formatted}"),
+        Language::SimplifiedChinese => format!("内核堆内存：{formatted}"),
+        Language::English => format!("Core heap in-use: {formatted}"),
     }
 }

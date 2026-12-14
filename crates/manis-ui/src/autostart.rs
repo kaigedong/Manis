@@ -85,7 +85,7 @@ fn load_preference_in(directory: &Path) -> bool {
 pub(crate) fn save_preference_in(
     directory: &Path,
     enabled: bool,
-) -> Result<PathBuf, crate::config_jsonc::ConfigError> {
+) -> Result<PathBuf, crate::local_state::LocalStateError> {
     crate::auto_connect::save_bool_preference_in(directory, |doc| {
         doc.startup.launch_at_login = Some(enabled);
     })

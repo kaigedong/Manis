@@ -22,7 +22,6 @@ pub(crate) fn save_imported_subscription_in(
                 url: input.trim().to_owned(),
                 enabled: true,
                 refresh: Some(super::RemoteSourceRefreshInterval::Manual.key().to_owned()),
-                last_success: None,
                 proxy_dns: Vec::new(),
             }];
             Ok(())

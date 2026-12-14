@@ -312,7 +312,7 @@ impl ManisApp {
             ..
         } = &self.controller
         {
-            let kernel_prefix = format!("{} {version} ·", self.runtime.kind().display_name());
+            let kernel_prefix = format!("{} {version} ·", language.localized(copy::kernel::CORE));
             let connections_label =
                 language.count(super::CountNoun::Connection, *active_connections);
             return div()
@@ -355,7 +355,7 @@ impl ManisApp {
         }
         let kernel = controller_status_label(
             &self.controller,
-            self.runtime.kind().display_name(),
+            language.localized(copy::kernel::CORE),
             language,
         );
         div()

@@ -17,7 +17,7 @@ pub(crate) const HTTP_SUBSCRIPTION: LocalizedText =
     LocalizedText::new("HTTP subscription", "HTTP 订阅");
 pub(crate) const MANUAL_RULES: LocalizedText = LocalizedText::new("Manual rules", "手动规则");
 pub(crate) const MIHOMO_DID_NOT_RETURN_A_RESULT: LocalizedText =
-    LocalizedText::new("Mihomo did not return a result", "Mihomo 未返回结果");
+    LocalizedText::new("The core did not return a result", "内核未返回结果");
 pub(crate) const OFF: LocalizedText = LocalizedText::new("Pause", "暂停");
 pub(crate) const SAVED: LocalizedText = LocalizedText::new("Saved", "已保存");
 pub(crate) const SYSTEM_PROXY: LocalizedText = LocalizedText::new("System proxy", "系统代理");

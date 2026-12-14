@@ -84,7 +84,7 @@ pub(crate) const MANIS_IS_LOADING_NODES_FROM_YOUR_SAVED_SUBSCRIPTIONS: Localized
         "Manis is loading nodes from your saved subscriptions.",
         "正在从已保存的订阅中载入节点。",
     );
-pub(crate) const MIHOMO_SOURCE: LocalizedText = LocalizedText::new("Mihomo source", "Mihomo 来源");
+pub(crate) const MIHOMO_SOURCE: LocalizedText = LocalizedText::new("Managed source", "托管来源");
 pub(crate) const NAME_CONTAINS: LocalizedText = LocalizedText::new("Name contains", "名称包含");
 pub(crate) const NEW_POLICY_GROUP: LocalizedText =
     LocalizedText::new("New policy group", "新建策略组");
@@ -169,7 +169,7 @@ pub(crate) const TYPE: LocalizedText = LocalizedText::new("Type", "类型");
 pub(crate) const SOURCE_UNAVAILABLE: LocalizedText =
     LocalizedText::new("Unavailable", "当前不可用");
 pub(crate) const USING_MIHOMO_CACHE: LocalizedText =
-    LocalizedText::new("Using Mihomo cache", "使用 Mihomo 缓存");
+    LocalizedText::new("Using local cache", "使用本地缓存");
 
 pub(crate) const SWITCH_TOLERANCE: LocalizedText =
     LocalizedText::new("Switching tolerance", "切换余量");

@@ -557,7 +557,7 @@ impl ManisApp {
         };
 
         let endpoint = self.runtime.endpoint_label();
-        let kernel_name = self.runtime.kind().display_name();
+        let kernel_name = language.localized(copy::kernel::CORE);
         let runtime = self.runtime.clone();
         self.controller = ControllerState::Connecting {
             endpoint: endpoint.clone(),
@@ -590,6 +590,14 @@ impl ManisApp {
                         );
                         this.sync_saved_node_selections(cx);
                         this.start_pending_policy_benchmark(cx);
+                        if this
+                            .rule_sources
+                            .sources
+                            .iter()
+                            .any(|source| source.enabled && source.content.trim().is_empty())
+                        {
+                            this.refresh_next_due_source(cx);
+                        }
                     }
                     Err(error) => {
                         this.managed_policies.pending_benchmark_name = None;

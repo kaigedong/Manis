@@ -173,8 +173,9 @@ fn prepare_import_with_download(
             }
         )
     });
-    let rule_contents = collect_rule_source_contents(&mut doc, &download)?;
-    let source = if is_v2_jsonc(text) && !has_inline_remote_content {
+    let rule_contents = collect_rule_source_contents(&mut doc, &download);
+    let has_device_only_keys = has_non_portable_keys(text);
+    let source = if is_v2_jsonc(text) && !has_inline_remote_content && !has_device_only_keys {
         text.to_owned()
     } else {
         crate::config_jsonc::render_document(&doc)?
@@ -205,10 +206,35 @@ fn is_v2_jsonc(text: &str) -> bool {
         == Some(crate::config_jsonc::CONFIG_FORMAT)
 }
 
+fn has_non_portable_keys(text: &str) -> bool {
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Ok(Some(serde_json::Value::Object(map))) =
+        jsonc_parser::parse_to_serde_value(trimmed, &jsonc_parser::ParseOptions::default())
+    else {
+        return false;
+    };
+    if ["language", "startup", "nodeSelections", "tailscale"]
+        .iter()
+        .any(|key| map.contains_key(*key))
+    {
+        return true;
+    }
+    if map
+        .get("subscriptions")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.get("lastSuccess").is_some()))
+    {
+        return true;
+    }
+    map.get("rules")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.get("lastSuccess").is_some()))
+}
+
 fn collect_rule_source_contents(
     doc: &mut ConfigDocument,
     download: &(impl Fn(&str) -> Result<String, BackupError> + Sync),
-) -> Result<BTreeMap<String, String>, BackupError> {
+) -> BTreeMap<String, String> {
     let urls_to_fetch: Vec<String> = doc
         .rules
         .iter()
@@ -266,16 +292,21 @@ fn collect_rule_source_contents(
         let inline = content
             .take()
             .filter(|c| !c.is_empty() && c != "<re-downloaded on import>");
-        let body = match inline {
-            Some(text) => text,
-            None => downloaded
-                .get(url)
-                .cloned()
-                .unwrap_or(Err(BackupError::RemoteSourceUnavailable))?,
-        };
-        contents.insert(id.clone(), body);
+        match inline {
+            Some(text) => {
+                contents.insert(id.clone(), text);
+            }
+            None => {
+                // Best-effort prefetch: if the new machine cannot reach the remote rule host yet
+                // (e.g., before the proxy starts), allow import to succeed and let Manis populate
+                // the cache automatically once connected.
+                if let Some(Ok(body)) = downloaded.get(url) {
+                    contents.insert(id.clone(), body.clone());
+                }
+            }
+        }
     }
-    Ok(contents)
+    contents
 }
 
 struct TempStore {
@@ -376,6 +407,55 @@ mod tests {
             before
         );
         assert_eq!(crate::config_jsonc::read_source(&target)?, after);
+        fs::remove_dir_all(target)?;
+        Ok(())
+    }
+
+    #[test]
+    fn offline_import_succeeds_without_remote_rule_download_and_strips_device_keys()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let target = store("offline-import");
+        let pasted = r#"{
+  "format": "manis-config-v2",
+  "language": "zh-CN",
+  "startup": { "launchAtLogin": true },
+  "tailscale": { "enabled": true, "hostname": "manis-m4" },
+  "nodeSelections": { "policies": { "Proxy": "HK 01" } },
+  "subscriptions": [
+    {
+      "id": "source-1",
+      "name": "Airport",
+      "url": "https://sub.example.invalid/api",
+      "lastSuccess": 999
+    }
+  ],
+  "rules": [
+    {
+      "type": "remote",
+      "id": "qx-rule-2001-0",
+      "name": "AI",
+      "url": "https://rules.example.invalid/ai.list",
+      "target": "Proxy",
+      "lastSuccess": 888
+    }
+  ]
+}"#;
+        let prepared =
+            prepare_import_with_download(pasted, |_| Err(BackupError::RemoteSourceUnavailable))?;
+        assert_eq!(prepared.summary().subscriptions, 1);
+        assert_eq!(prepared.summary().rule_sources, 1);
+        assert!(prepared.rule_contents.is_empty());
+        assert!(!prepared.source.contains("tailscale"));
+        assert!(!prepared.source.contains("manis-m4"));
+        assert!(!prepared.source.contains("language"));
+        assert!(!prepared.source.contains("startup"));
+        assert!(!prepared.source.contains("nodeSelections"));
+        assert!(!prepared.source.contains("lastSuccess"));
+
+        restore(&target, &prepared)?;
+        let sources = mihomo::load_qx_rule_sources_in(&target)?;
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].content.is_empty());
         fs::remove_dir_all(target)?;
         Ok(())
     }

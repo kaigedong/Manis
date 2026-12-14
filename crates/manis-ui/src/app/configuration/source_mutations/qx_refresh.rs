@@ -112,6 +112,17 @@ impl ManisApp {
             }
         }
         cx.notify();
+        if matches!(
+            self.controller,
+            crate::mihomo::ControllerState::Connected { .. }
+        ) && self
+            .rule_sources
+            .sources
+            .iter()
+            .any(|source| source.enabled && source.content.trim().is_empty())
+        {
+            self.refresh_next_due_source(cx);
+        }
     }
 
     fn finish_successful_qx_rule_refresh(
@@ -168,6 +179,10 @@ impl ManisApp {
                 generation,
                 message: message.clone(),
             },
+        );
+        self.rule_sources.refresh_retry_not_before.insert(
+            crate::app::DueRemoteSource::QxRule(id.to_owned()).scheduler_key(),
+            mihomo::current_unix_secs().saturating_add(300),
         );
         self.status = format!(
             "{}: {message}",

@@ -136,7 +136,7 @@ impl ManisApp {
                 format!(
                     "{} {}",
                     language.localized(copy::app::CONNECT_BEFORE_CHANGING_PROXY_MODE),
-                    self.runtime.kind().display_name(),
+                    language.localized(copy::kernel::CORE),
                 ),
             )
         } else if requested == ProxyMode::Tun && self.runtime.is_fixture() {

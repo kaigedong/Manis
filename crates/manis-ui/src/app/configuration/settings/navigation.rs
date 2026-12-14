@@ -168,12 +168,12 @@ impl ManisApp {
     ) -> Option<String> {
         match section {
             ConfigurationSection::General => Some(self.language().display_name().to_owned()),
-            ConfigurationSection::Runtime => {
-                Some(self.updates.mihomo_core.available_version().map_or_else(
-                    || self.runtime.kind().display_name().to_owned(),
-                    str::to_owned,
-                ))
-            }
+            ConfigurationSection::Runtime => self
+                .updates
+                .mihomo_core
+                .available_version()
+                .or_else(|| self.updates.mihomo_core.current_version())
+                .map(str::to_owned),
             ConfigurationSection::Tailscale => Some(if self.tailscale.config.enabled {
                 match self.tailscale.status.phase {
                     crate::mihomo::TailscaleConnectionPhase::Connected => language

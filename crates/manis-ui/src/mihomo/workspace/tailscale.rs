@@ -7,7 +7,7 @@ use manis_profile::{
     normalize_tailscale_exit_node, normalize_tailscale_hostname,
 };
 
-use crate::config_jsonc::TailscaleRecord;
+use crate::local_state::TailscaleRecord;
 
 use super::SubscriptionStoreError;
 
@@ -121,7 +121,7 @@ pub(crate) fn save_tailscale_config_in(
             subnets: normalized.subnet_cidrs,
         })
     };
-    crate::config_jsonc::update(
+    crate::local_state::update(
         directory,
         |_| SubscriptionStoreError::StoreUnavailable,
         |doc| {
@@ -134,7 +134,7 @@ pub(crate) fn save_tailscale_config_in(
 pub(crate) fn load_tailscale_config_in(
     directory: &Path,
 ) -> Result<StoredTailscaleConfig, SubscriptionStoreError> {
-    let doc = crate::config_jsonc::load(directory)
+    let doc = crate::local_state::load(directory)
         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
     let Some(record) = doc.tailscale else {
         return Ok(StoredTailscaleConfig::default());

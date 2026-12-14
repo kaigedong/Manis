@@ -59,24 +59,26 @@ pub(crate) fn save_subscription_source_with_options_in(
                     .iter()
                     .map(|dns| dns.as_str().to_owned())
                     .collect(),
-                last_success: Some(existing.last_successful_update_unix_secs),
             },
+            existing.last_successful_update_unix_secs,
         );
     }
     let id = next_stored_source_id(STORED_SUBSCRIPTION_PREFIX);
     let last_successful_update_unix_secs = current_unix_secs();
-    upsert_subscription_record(
+    let stored = upsert_subscription_record(
         directory,
         SubscriptionRecord {
-            id,
+            id: id.clone(),
             name,
             url: input.to_owned(),
             enabled,
             refresh: Some(refresh_interval.key().to_owned()),
             proxy_dns: Vec::new(),
-            last_success: Some(last_successful_update_unix_secs),
         },
-    )
+        last_successful_update_unix_secs,
+    )?;
+    save_subscription_last_success(directory, &id, Some(last_successful_update_unix_secs))?;
+    Ok(stored)
 }
 
 pub(crate) fn update_subscription_source_in(
@@ -102,7 +104,12 @@ pub(crate) fn update_subscription_source_in(
         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
     let source_changed = existing_source != source;
     let validated_name = validate_subscription_source_name(name)?;
-    upsert_subscription_record(
+    let last_success = if source_changed {
+        0
+    } else {
+        load_subscription_last_success(directory, id)
+    };
+    let stored = upsert_subscription_record(
         directory,
         SubscriptionRecord {
             id: id.to_owned(),
@@ -115,13 +122,13 @@ pub(crate) fn update_subscription_source_in(
             } else {
                 existing.proxy_dns
             },
-            last_success: if source_changed {
-                None
-            } else {
-                existing.last_success
-            },
         },
-    )
+        last_success,
+    )?;
+    if source_changed {
+        save_subscription_last_success(directory, id, None)?;
+    }
+    Ok(stored)
 }
 
 pub(crate) fn update_subscription_source_enabled_in(
@@ -131,7 +138,8 @@ pub(crate) fn update_subscription_source_enabled_in(
 ) -> Result<StoredSubscription, SubscriptionStoreError> {
     let mut record = find_subscription_record_by_id(directory, id)?;
     record.enabled = enabled;
-    upsert_subscription_record(directory, record)
+    let last_success = load_subscription_last_success(directory, id);
+    upsert_subscription_record(directory, record, last_success)
 }
 
 #[cfg(all(test, not(windows)))]
@@ -142,7 +150,8 @@ pub(crate) fn update_subscription_source_refresh_interval_in(
 ) -> Result<StoredSubscription, SubscriptionStoreError> {
     let mut record = find_subscription_record_by_id(directory, id)?;
     record.refresh = Some(refresh_interval.key().to_owned());
-    upsert_subscription_record(directory, record)
+    let last_success = load_subscription_last_success(directory, id);
+    upsert_subscription_record(directory, record, last_success)
 }
 
 pub(crate) fn mark_subscription_source_update_success_in(
@@ -150,9 +159,11 @@ pub(crate) fn mark_subscription_source_update_success_in(
     id: &str,
     last_successful_update_unix_secs: u64,
 ) -> Result<StoredSubscription, SubscriptionStoreError> {
-    let mut record = find_subscription_record_by_id(directory, id)?;
-    record.last_success = Some(last_successful_update_unix_secs);
-    upsert_subscription_record(directory, record)
+    let record = find_subscription_record_by_id(directory, id)?;
+    let stored = decode_subscription_record(&record, last_successful_update_unix_secs)
+        .map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    save_subscription_last_success(directory, id, Some(last_successful_update_unix_secs))?;
+    Ok(stored)
 }
 
 pub(crate) fn update_subscription_source_proxy_nameservers_in(
@@ -168,7 +179,8 @@ pub(crate) fn update_subscription_source_proxy_nameservers_in(
         .iter()
         .map(|dns| dns.as_str().to_owned())
         .collect();
-    upsert_subscription_record(directory, record)
+    let last_success = load_subscription_last_success(directory, id);
+    upsert_subscription_record(directory, record, last_success)
 }
 
 pub(crate) fn remove_subscription_source_in(
@@ -186,7 +198,9 @@ pub(crate) fn remove_subscription_source_in(
             doc.subscriptions.retain(|sub| sub.id != id);
             Ok(())
         },
-    )
+    )?;
+    let _ = save_subscription_last_success(directory, id, None);
+    Ok(())
 }
 
 pub(crate) fn load_subscription_sources_in(
@@ -195,9 +209,16 @@ pub(crate) fn load_subscription_sources_in(
     require_clean_absolute_store(directory)?;
     let doc = crate::config_jsonc::load(directory)
         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+    let last_success_map = crate::local_state::load(directory)
+        .map(|state| state.subscription_last_success)
+        .unwrap_or_default();
     let mut sources = Vec::with_capacity(doc.subscriptions.len());
     for record in doc.subscriptions {
-        sources.push(decode_subscription_record(&record)?);
+        let last_success = last_success_map
+            .get(&record.id)
+            .copied()
+            .unwrap_or_default();
+        sources.push(decode_subscription_record(&record, last_success)?);
     }
     sources.sort_by(|left, right| left.id.cmp(&right.id));
     Ok(sources)
@@ -254,12 +275,42 @@ fn find_subscription_record_by_id(
         .ok_or(SubscriptionStoreError::StoredSourceUnavailable)
 }
 
+fn load_subscription_last_success(directory: &Path, id: &str) -> u64 {
+    crate::local_state::load(directory)
+        .ok()
+        .and_then(|state| state.subscription_last_success.get(id).copied())
+        .unwrap_or_default()
+}
+
+fn save_subscription_last_success(
+    directory: &Path,
+    id: &str,
+    timestamp: Option<u64>,
+) -> Result<(), SubscriptionStoreError> {
+    crate::local_state::update(
+        directory,
+        |_| SubscriptionStoreError::StoreUnavailable,
+        |state| {
+            match timestamp {
+                Some(ts) if ts > 0 => {
+                    state.subscription_last_success.insert(id.to_owned(), ts);
+                }
+                _ => {
+                    state.subscription_last_success.remove(id);
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
 fn upsert_subscription_record(
     directory: &Path,
     record: SubscriptionRecord,
+    last_successful_update_unix_secs: u64,
 ) -> Result<StoredSubscription, SubscriptionStoreError> {
-    let stored =
-        decode_subscription_record(&record).map_err(|_| SubscriptionStoreError::InvalidSource)?;
+    let stored = decode_subscription_record(&record, last_successful_update_unix_secs)
+        .map_err(|_| SubscriptionStoreError::InvalidSource)?;
     crate::config_jsonc::update(
         directory,
         |_| SubscriptionStoreError::StoreUnavailable,
@@ -278,6 +329,7 @@ fn upsert_subscription_record(
 
 fn decode_subscription_record(
     record: &SubscriptionRecord,
+    last_successful_update_unix_secs: u64,
 ) -> Result<StoredSubscription, SubscriptionStoreError> {
     if !valid_subscription_source_id(&record.id) {
         return Err(SubscriptionStoreError::StoredSourceUnavailable);
@@ -311,7 +363,7 @@ fn decode_subscription_record(
         source,
         enabled: record.enabled,
         refresh_interval,
-        last_successful_update_unix_secs: record.last_success.unwrap_or_default(),
+        last_successful_update_unix_secs,
         proxy_server_nameservers,
     })
 }

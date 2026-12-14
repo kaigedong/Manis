@@ -12,7 +12,7 @@ pub(crate) const ABOUT_AND_UPDATES: LocalizedText =
 pub(crate) const APP_LICENSE: LocalizedText =
     LocalizedText::new("Application code: Apache-2.0", "应用代码：Apache-2.0");
 pub(crate) const CORE_LICENSE: LocalizedText =
-    LocalizedText::new("Bundled Mihomo core: GPL-3.0", "内置 Mihomo 内核：GPL-3.0");
+    LocalizedText::new("Bundled routing core: GPL-3.0", "内置路由内核：GPL-3.0");
 pub(crate) const DOWNLOAD: LocalizedText = LocalizedText::new("Download", "下载");
 pub(crate) const INSTALL_AND_RESTART: LocalizedText =
     LocalizedText::new("Install and restart", "安装并重启");

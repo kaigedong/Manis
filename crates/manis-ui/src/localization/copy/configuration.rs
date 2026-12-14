@@ -96,8 +96,8 @@ pub(crate) const DOWNLOADING_AND_PARSING_QX_RULES: LocalizedText =
     LocalizedText::new("Downloading and parsing QX rules", "正在下载并解析 QX 规则");
 pub(crate) const DOWNLOAD_OR_UPDATE_THE_MANIS_MANAGED_MIHOMO_CORE: LocalizedText =
     LocalizedText::new(
-        "Download or update the Manis-managed Mihomo core",
-        "下载或更新 Manis 托管的 Mihomo 内核",
+        "Download or update the Manis-managed core",
+        "下载或更新 Manis 托管的内核",
     );
 pub(crate) const EDIT_PROXY_SOURCE: LocalizedText =
     LocalizedText::new("Edit proxy source", "编辑代理来源");
@@ -485,7 +485,7 @@ pub(crate) const PROXY_DNS_SAVE_FAILED: LocalizedText = LocalizedText::new(
 
 pub(crate) const TAILSCALE_TITLE: LocalizedText = LocalizedText::new("Tailscale", "Tailscale");
 pub(crate) const TAILSCALE_SUBTITLE: LocalizedText = LocalizedText::new(
-    "Connect directly to your Tailnet inside Mihomo without affecting global proxy rules.",
+    "Connect directly to your Tailnet inside Manis without affecting global proxy rules.",
     "在内核内部直连 Tailscale 内网，精准分流家庭 NAS 与子网，不影响全局代理与国内直连。",
 );
 pub(crate) const TAILSCALE_TAB_INFO: LocalizedText = LocalizedText::new("Info", "信息");
@@ -531,8 +531,8 @@ pub(crate) const TAILSCALE_AUTH_KEY_PLACEHOLDER: LocalizedText = LocalizedText::
     "输入 tskey-auth-…（已认证时留空可复用现有身份）",
 );
 pub(crate) const TAILSCALE_AUTH_KEY_SAVED_HINT: LocalizedText = LocalizedText::new(
-    "Saved privately in config.jsonc and redacted from logs.",
-    "已私有保存在 config.jsonc 中，不会出现在日志里；留空保存则保留当前密钥。",
+    "Saved privately on this device (not exported in config.jsonc) and redacted from logs.",
+    "已私有保存在本机设备状态中（不会随 config.jsonc 导出），也不会出现在日志里；留空保存则保留当前密钥。",
 );
 pub(crate) const TAILSCALE_HOSTNAME: LocalizedText = LocalizedText::new("Device name", "设备名称");
 pub(crate) const TAILSCALE_HOSTNAME_PLACEHOLDER: LocalizedText =
@@ -583,8 +583,8 @@ pub(crate) const TAILSCALE_CONNECTED_TOAST: LocalizedText =
 pub(crate) const TAILSCALE_DISABLED_TOAST: LocalizedText =
     LocalizedText::new("Tailscale disabled", "已关闭内置 Tailscale");
 pub(crate) const TAILSCALE_SAVE_FAILED: LocalizedText = LocalizedText::new(
-    "Tailscale settings could not be saved (ensure Mihomo core is up to date)",
-    "无法应用 Tailscale 设置（请确认 Mihomo 内核已更新至支持版本）",
+    "Tailscale settings could not be saved (ensure the proxy core is up to date)",
+    "无法应用 Tailscale 设置（请确认内核已更新至支持版本）",
 );
 pub(crate) const TAILSCALE_RESET_SUCCEEDED: LocalizedText = LocalizedText::new(
     "Tailscale device state cleared; re-authenticating",

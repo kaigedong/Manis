@@ -234,7 +234,7 @@ mod tests {
                 std::io::Error::other("offline"),
             )
             .localized_message(Language::English),
-            "The Mihomo release download failed; check the network and try again"
+            "The core release download failed; check the network and try again"
         );
         assert_eq!(
             CoreUpdateError::caused(
@@ -243,11 +243,11 @@ mod tests {
                 std::io::Error::other("offline"),
             )
             .localized_message(Language::SimplifiedChinese),
-            "Mihomo release 下载失败，请检查网络后重试"
+            "内核版本下载失败，请检查网络后重试"
         );
         assert_eq!(
             CoreUpdateError::PublishFailed.to_string(),
-            "The Mihomo core update could not be published"
+            "The core update could not be published"
         );
     }
 

@@ -25,13 +25,13 @@ impl fmt::Display for LinuxPrivilegeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PackagedCoreUnavailable => formatter.write_str(
-                "Linux TUN requires the packaged Manis Mihomo core; reinstall manis-bin",
+                "Linux TUN requires the packaged Manis routing core; reinstall manis-bin",
             ),
             Self::UnsafePackagedCore => formatter.write_str(
-                "Linux TUN refused a packaged Mihomo core that is not safely owned by root",
+                "Linux TUN refused a packaged routing core that is not safely owned by root",
             ),
             Self::Inspect(error) => {
-                write!(formatter, "Mihomo TUN capabilities could not be inspected: {error}")
+                write!(formatter, "TUN capabilities could not be inspected: {error}")
             }
             Self::Authorization(error) => {
                 write!(formatter, "Linux TUN authorization could not be started: {error}")
@@ -40,7 +40,7 @@ impl fmt::Display for LinuxPrivilegeError {
                 formatter.write_str("Linux TUN authorization was canceled")
             }
             Self::VerificationFailed => formatter.write_str(
-                "the packaged Mihomo core lacks Linux TUN capabilities; reinstall or upgrade manis-bin",
+                "the packaged routing core lacks Linux TUN capabilities; reinstall or upgrade manis-bin",
             ),
             Self::DnsHelperUnavailable => formatter.write_str(
                 "Linux TUN DNS requires the packaged Manis helper; reinstall or upgrade manis-bin",
@@ -48,7 +48,7 @@ impl fmt::Display for LinuxPrivilegeError {
             Self::UnsafeDnsHelper => formatter
                 .write_str("Linux TUN DNS refused a helper that is not safely owned by root"),
             Self::TunInterfaceUnavailable => formatter.write_str(
-                "Mihomo did not create the expected Linux TUN interface for DNS routing",
+                "the routing core did not create the expected Linux TUN interface for DNS routing",
             ),
             Self::DnsHelperFailed(code) => write!(
                 formatter,

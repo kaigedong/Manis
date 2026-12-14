@@ -51,21 +51,18 @@ impl KernelRuntime {
 
     #[must_use]
     pub(crate) fn initial_status_in(&self, language: Language) -> String {
+        let core_label = language.localized(copy::kernel::CORE);
         match &self.controller {
             #[cfg(any(test, feature = "snapshot-fixtures"))]
             ControllerRuntime::Fixture { .. } => format!(
-                "{} {}",
+                "{} {core_label}",
                 language.localized(copy::kernel::NOT_CONNECTED_TO),
-                self.kind.display_name()
             ),
-            ControllerRuntime::Managed { .. } => format!(
-                "{} {}",
-                language.localized(copy::kernel::MANAGED_KERNEL_CONFIGURED_CLICK_TO_START),
-                self.kind.display_name()
-            ),
+            ControllerRuntime::Managed { .. } => language
+                .localized(copy::kernel::MANAGED_KERNEL_CONFIGURED_CLICK_TO_START)
+                .to_owned(),
             ControllerRuntime::Invalid { message } => format!(
-                "{} {}: {message}",
-                self.kind.display_name(),
+                "{core_label} {}: {message}",
                 language.localized(copy::kernel::CONFIGURATION_IS_INVALID)
             ),
         }

@@ -171,7 +171,7 @@ impl Language {
             Message::Enable => ("Enable", "启用"),
             Message::Disable => ("Disable", "禁用"),
             Message::Retry => ("Try again", "重试"),
-            Message::ConnectMihomo => ("Connect Mihomo", "连接 Mihomo"),
+            Message::ConnectMihomo => ("Connect core", "连接内核"),
             Message::NoPolicyGroups => ("No policy groups yet", "暂无策略组"),
             Message::NoNodes => ("No nodes yet", "暂无节点"),
             Message::NoActiveConnections => ("No active connections", "暂无活动连接"),
@@ -179,8 +179,8 @@ impl Language {
             Message::NoFilterMatches => ("No results match this filter", "没有符合当前筛选的结果"),
             Message::ChangesApplied => (" · changes applied", " · 更改已生效"),
             Message::ChangesAppliedAndRestarted => (
-                " · changes applied and Mihomo restarted",
-                " · 更改已生效，Mihomo 已重新启动",
+                " · changes applied and core restarted",
+                " · 更改已生效，内核已重新启动",
             ),
             Message::ChangesFailedAndRestored => (
                 " · changes could not be applied; the previous rules were restored: ",
@@ -330,11 +330,11 @@ fn is_neutral_locale(locale: &str) -> bool {
 pub(crate) fn load_language_preference_in(
     directory: &Path,
 ) -> Result<LanguagePreference, LanguagePreferenceError> {
-    let doc = crate::config_jsonc::load(directory).map_err(|error| match error {
-        crate::config_jsonc::ConfigError::UnsafePath
-        | crate::config_jsonc::ConfigError::Oversized => LanguagePreferenceError::UnsafeFile,
-        crate::config_jsonc::ConfigError::Unavailable
-        | crate::config_jsonc::ConfigError::InvalidFormat => {
+    let doc = crate::local_state::load(directory).map_err(|error| match error {
+        crate::local_state::LocalStateError::UnsafePath
+        | crate::local_state::LocalStateError::Oversized => LanguagePreferenceError::UnsafeFile,
+        crate::local_state::LocalStateError::Unavailable
+        | crate::local_state::LocalStateError::InvalidFormat => {
             LanguagePreferenceError::unavailable("read language preference", error)
         }
     })?;
@@ -348,7 +348,7 @@ pub(crate) fn save_language_preference_in(
     directory: &Path,
     preference: LanguagePreference,
 ) -> Result<PathBuf, LanguagePreferenceError> {
-    crate::config_jsonc::update(
+    crate::local_state::update(
         directory,
         |error| LanguagePreferenceError::unavailable("save language preference", error),
         |doc| {
@@ -356,7 +356,7 @@ pub(crate) fn save_language_preference_in(
             Ok(())
         },
     )?;
-    crate::config_jsonc::config_path(directory)
+    crate::local_state::local_state_path(directory)
         .map_err(|error| LanguagePreferenceError::unavailable("save language preference", error))
 }
 

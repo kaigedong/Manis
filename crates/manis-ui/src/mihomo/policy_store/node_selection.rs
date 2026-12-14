@@ -1,4 +1,4 @@
-use crate::config_jsonc::{NodeIdentityRecord, NodeSelectionsRecord};
+use crate::local_state::{NodeIdentityRecord, NodeSelectionsRecord};
 
 use super::super::{
     BTreeMap, MAX_NODE_SELECTION_POLICY_TARGETS, Name, NodeIdentity, Path, SubscriptionStoreError,
@@ -103,7 +103,7 @@ pub(crate) fn save_node_selection_preferences_in(
         .iter_policy_targets()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
-    crate::config_jsonc::update(
+    crate::local_state::update(
         directory,
         |_| SubscriptionStoreError::StoreUnavailable,
         |doc| {
@@ -117,7 +117,7 @@ pub(crate) fn load_node_selection_preferences_in(
     directory: &Path,
 ) -> Result<NodeSelectionPreferences, SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
-    let doc = crate::config_jsonc::load(directory)
+    let doc = crate::local_state::load(directory)
         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
     let mut preferences = NodeSelectionPreferences::default();
     if let Some(global) = doc.node_selections.global {

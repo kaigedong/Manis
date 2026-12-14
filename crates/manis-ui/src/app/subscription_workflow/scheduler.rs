@@ -56,9 +56,10 @@ pub(in crate::app) fn next_due_remote_source(
                 .iter()
                 .find(|source| {
                     source.enabled
-                        && source
-                            .refresh_interval
-                            .is_due(source.last_successful_update_unix_secs, now_unix_secs)
+                        && (source.content.trim().is_empty()
+                            || source
+                                .refresh_interval
+                                .is_due(source.last_successful_update_unix_secs, now_unix_secs))
                         && retry_not_before
                             .get(&DueRemoteSource::QxRule(source.id.clone()).scheduler_key())
                             .is_none_or(|retry_at| now_unix_secs >= *retry_at)
