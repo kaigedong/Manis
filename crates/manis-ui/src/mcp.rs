@@ -28,7 +28,6 @@ struct JsonRpcRequest {
 
 /// Distinguishes an explicit `"id": null` (`Some(Value::Null)`) from an omitted `"id"` field
 /// (`None`, which denotes a JSON-RPC notification expecting no reply).
-#[allow(clippy::unnecessary_wraps)]
 fn deserialize_present_id<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
 where
     D: serde::Deserializer<'de>,

@@ -357,7 +357,13 @@ fn managed_engine_config(
     )
 }
 
-#[allow(clippy::unnecessary_wraps)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "Linux privileged mode can fail resolving the packaged TUN core",
+    )
+)]
 fn managed_engine_config_for_privilege(
     spec: &ManagedGeneratedProfile,
     config_file: PathBuf,

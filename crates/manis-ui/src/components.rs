@@ -819,7 +819,10 @@ pub fn button_gallery_fixture(dark: bool, cx: &mut gpui::App) -> impl gpui::Rend
 }
 
 #[cfg(feature = "snapshot-fixtures")]
-#[allow(clippy::too_many_lines)] // Keep the native button-state fixture in one view.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the native button-state fixture in one view"
+)]
 fn render_button_gallery(dark: bool) -> Div {
     use gpui_component::{Disableable as _, Selectable as _};
     let theme = if dark { Theme::dark() } else { Theme::light() };

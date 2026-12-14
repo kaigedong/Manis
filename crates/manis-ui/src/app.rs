@@ -316,7 +316,6 @@ impl ManisApp {
         )
     }
 
-    #[allow(clippy::too_many_lines)] // One place that assembles the whole application state.
     fn with_runtime_and_store(
         runtime: KernelRuntime,
         subscription_store_dir: Option<PathBuf>,
