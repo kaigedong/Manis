@@ -6,12 +6,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::Read as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use crate::private_io::{self, PermissionPolicy, PrivateIoError};
 
 const LOCAL_STATE_DIR_NAME: &str = "cache";
 pub(crate) const LOCAL_STATE_FILE_NAME: &str = "local-state.json";
@@ -111,36 +112,50 @@ pub(crate) struct TailscaleRecord {
     pub subnets: Vec<String>,
 }
 
+impl From<PrivateIoError> for LocalStateError {
+    fn from(error: PrivateIoError) -> Self {
+        match error {
+            PrivateIoError::UnsafePath => Self::UnsafePath,
+            PrivateIoError::Oversized => Self::Oversized,
+            PrivateIoError::InvalidUtf8 => Self::InvalidFormat,
+            PrivateIoError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
 pub(crate) fn local_state_dir(directory: &Path) -> Result<PathBuf, LocalStateError> {
-    require_clean_absolute_directory(directory)?;
-    Ok(
-        if crate::brand::config_dir().as_deref() == Some(directory) {
-            crate::brand::data_dir().map_or_else(
-                || directory.join(LOCAL_STATE_DIR_NAME),
-                |data_dir| data_dir.join(LOCAL_STATE_DIR_NAME),
-            )
-        } else {
-            directory.join(LOCAL_STATE_DIR_NAME)
-        },
-    )
+    private_io::require_clean_absolute_directory(directory)?;
+    Ok(crate::brand::data_subdir_for_config(
+        directory,
+        LOCAL_STATE_DIR_NAME,
+    ))
 }
 
 pub(crate) fn local_state_path(directory: &Path) -> Result<PathBuf, LocalStateError> {
     Ok(local_state_dir(directory)?.join(LOCAL_STATE_FILE_NAME))
 }
 
+fn local_state_lock() -> Result<std::sync::MutexGuard<'static, ()>, LocalStateError> {
+    LOCAL_STATE_WRITE_LOCK
+        .lock()
+        .map_err(|_| LocalStateError::Unavailable)
+}
+
 pub(crate) fn load(directory: &Path) -> Result<LocalStateDocument, LocalStateError> {
     let path = local_state_path(directory)?;
-    let Some(bytes) = read_private_file(&path)? else {
+    let Some(bytes) = private_io::read_private_bytes(
+        &path,
+        MAX_LOCAL_STATE_BYTES,
+        PermissionPolicy::StrictPrivate,
+    )?
+    else {
         return Ok(LocalStateDocument::default());
     };
     serde_json::from_slice(&bytes).map_err(|_| LocalStateError::InvalidFormat)
 }
 
 pub(crate) fn save(directory: &Path, doc: &LocalStateDocument) -> Result<(), LocalStateError> {
-    let _guard = LOCAL_STATE_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = local_state_lock()?;
     write_document_unlocked(directory, doc)
 }
 
@@ -158,9 +173,7 @@ pub(crate) fn replace_field_if_unchanged(
     expected: Option<&Value>,
     replacement: Option<&Value>,
 ) -> Result<bool, LocalStateError> {
-    let _guard = LOCAL_STATE_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = local_state_lock()?;
     let doc = load(directory)?;
     let Value::Object(mut map) =
         serde_json::to_value(doc).map_err(|_| LocalStateError::InvalidFormat)?
@@ -189,9 +202,7 @@ pub(crate) fn update<E>(
     map_err: impl Fn(LocalStateError) -> E,
     mutate: impl FnOnce(&mut LocalStateDocument) -> Result<(), E>,
 ) -> Result<(), E> {
-    let _guard = LOCAL_STATE_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = local_state_lock().map_err(&map_err)?;
     let mut doc = load(directory).map_err(&map_err)?;
     mutate(&mut doc)?;
     write_document_unlocked(directory, &doc).map_err(map_err)
@@ -220,59 +231,4 @@ fn write_document_unlocked(
             | manis_profile::WriteError::FinalPathNotFile => LocalStateError::UnsafePath,
             manis_profile::WriteError::Io(_) => LocalStateError::Unavailable,
         })
-}
-
-fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>, LocalStateError> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(LocalStateError::Unavailable),
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(LocalStateError::UnsafePath);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(LocalStateError::UnsafePath);
-        }
-    }
-    if metadata.len() > MAX_LOCAL_STATE_BYTES {
-        return Err(LocalStateError::Oversized);
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options
-        .open(path)
-        .map_err(|_| LocalStateError::Unavailable)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_LOCAL_STATE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| LocalStateError::Unavailable)?;
-    if bytes.len() as u64 > MAX_LOCAL_STATE_BYTES {
-        return Err(LocalStateError::Oversized);
-    }
-    Ok(Some(bytes))
-}
-
-fn require_clean_absolute_directory(directory: &Path) -> Result<(), LocalStateError> {
-    if !directory.is_absolute()
-        || directory
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-    {
-        return Err(LocalStateError::UnsafePath);
-    }
-    if let Ok(metadata) = fs::symlink_metadata(directory)
-        && metadata.file_type().is_symlink()
-    {
-        return Err(LocalStateError::UnsafePath);
-    }
-    Ok(())
 }

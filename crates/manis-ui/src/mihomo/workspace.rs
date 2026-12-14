@@ -1,5 +1,3 @@
-use std::fs;
-
 use super::{
     Error, LEGACY_GENERATED_PROXY_GROUP_NAME, LOCAL_ROUTING_RULE_GROUP_PREFIX, LoadError,
     MAX_LOCAL_ROUTING_RULE_GROUP_RULES, MAX_QX_RULE_SOURCE_CONTENT_BYTES, MAX_ROUTING_RULE_GROUPS,
@@ -7,7 +5,6 @@ use super::{
     Name, Ordering, Path, PathBuf, PolicyRef, Profile, ProfileMode, ProxyDnsServer,
     QX_RULE_SOURCE_PREFIX, QxRuleList, RoutingMode, SAVED_SINGLE_NODE_PREFIX,
     STORED_SUBSCRIPTION_PREFIX, SecretUrl, SingleNodeSource, SystemTime, UNIX_EPOCH, brand, fmt,
-    has_only_clean_components,
 };
 #[cfg(all(test, not(windows)))]
 mod imported_subscription;
@@ -311,15 +308,6 @@ fn valid_workspace_group_id(id: &str) -> bool {
 }
 
 pub(super) fn require_clean_absolute_store(directory: &Path) -> Result<(), SubscriptionStoreError> {
-    if !directory.is_absolute() || !has_only_clean_components(directory) {
-        return Err(SubscriptionStoreError::StoreUnavailable);
-    }
-    match fs::symlink_metadata(directory) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            Err(SubscriptionStoreError::StoreUnavailable)
-        }
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_error) => Err(SubscriptionStoreError::StoreUnavailable),
-    }
+    crate::private_io::require_clean_absolute_directory(directory)
+        .map_err(|_| SubscriptionStoreError::StoreUnavailable)
 }

@@ -6,11 +6,11 @@ use manis_core::{PolicyCandidateKind, PolicyGroupId, PolicyGroupKind, ProxyId, P
 use crate::{
     app_update,
     control_api::{
-        AuditRoutesParams, ConnectionsFilter, ControlRequest, ControlResponse, DnsQueryParams,
-        ExplainContext, ExplainParams, LogsFilter, PoliciesData, PolicyCandidateData,
-        PolicyGroupData, RedactedSubscriptionData, ResponseSource, SelectPolicyData,
-        SelectPolicyParams, SetRoutingModeData, SetRoutingModeParams, StatusData, TrafficParams,
-        audit_routes, build_config_summary, build_dns_query_data, build_rules_data,
+        AuditRoutesParams, ConfigSummaryInput, ConnectionsFilter, ControlRequest, ControlResponse,
+        DnsQueryParams, ExplainContext, ExplainParams, LogsFilter, PoliciesData,
+        PolicyCandidateData, PolicyGroupData, RedactedSubscriptionData, ResponseSource,
+        SelectPolicyData, SelectPolicyParams, SetRoutingModeData, SetRoutingModeParams, StatusData,
+        TrafficParams, audit_routes, build_config_summary, build_dns_query_data, build_rules_data,
         build_traffic_data, explain_route, filter_connections, filter_logs, needs_dns_resolution,
         parse_routing_mode, redact_url_host, strategy_wire_name, validate_config,
     },
@@ -560,17 +560,17 @@ impl ManisApp {
             .collect();
         ControlResponse::ok(
             ResponseSource::LiveDaemon,
-            &build_config_summary(
-                self.routing_mode,
+            &build_config_summary(ConfigSummaryInput {
+                routing_mode: self.routing_mode,
                 subscriptions,
-                &self.saved_single_nodes,
-                &self.proxy_dns.entries,
-                &self.tailscale.config,
-                &self.managed_policies.groups,
-                self.manual_rules.len(),
-                self.local_rule_groups.len(),
-                self.rule_sources.sources.len(),
-            ),
+                single_nodes: &self.saved_single_nodes,
+                custom_doh: &self.proxy_dns.entries,
+                tailscale: &self.tailscale.config,
+                policy_groups: &self.managed_policies.groups,
+                manual_rule_count: self.manual_rules.len(),
+                local_rule_group_count: self.local_rule_groups.len(),
+                remote_rule_source_count: self.rule_sources.sources.len(),
+            }),
         )
     }
 }

@@ -1,5 +1,7 @@
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+
+use crate::private_io::{self, PrivateIoError};
 
 use super::{BACKUP_DIRECTORY_NAME, BackupError};
 
@@ -36,31 +38,14 @@ pub(super) fn create_backup_dir(directory: &Path) -> Result<PathBuf, BackupError
 }
 
 pub(super) fn backup_root(configuration_directory: &Path) -> PathBuf {
-    if crate::brand::config_dir().as_deref() == Some(configuration_directory) {
-        crate::brand::data_dir().map_or_else(
-            || configuration_directory.join(BACKUP_DIRECTORY_NAME),
-            |directory| directory.join(BACKUP_DIRECTORY_NAME),
-        )
-    } else {
-        configuration_directory.join(BACKUP_DIRECTORY_NAME)
-    }
+    crate::brand::data_subdir_for_config(configuration_directory, BACKUP_DIRECTORY_NAME)
 }
 
 pub(super) fn require_clean_absolute_path(path: &Path) -> Result<(), BackupError> {
-    if !path.is_absolute()
-        || !path.components().all(|component| {
-            matches!(
-                component,
-                Component::Prefix(_) | Component::RootDir | Component::Normal(_)
-            )
-        })
-    {
-        return Err(BackupError::UnsafePath);
-    }
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(BackupError::UnsafePath),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(BackupError::Unavailable),
-    }
+    private_io::require_clean_absolute_directory(path).map_err(|error| match error {
+        PrivateIoError::UnsafePath => BackupError::UnsafePath,
+        PrivateIoError::Oversized => BackupError::Oversized,
+        PrivateIoError::InvalidUtf8 => BackupError::InvalidFormat,
+        PrivateIoError::Unavailable => BackupError::Unavailable,
+    })
 }

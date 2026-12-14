@@ -1,5 +1,5 @@
 use super::{
-    Arc, AtomicBool, Component, ControllerEndpoint, ControllerRuntime, DATA_DIR_ENV,
+    Arc, AtomicBool, ControllerEndpoint, ControllerRuntime, DATA_DIR_ENV,
     DEFAULT_MANAGED_MIXED_PORT, EngineManager, GENERATED_PROFILE_FILE, KernelKind,
     LEGACY_RELAY_DATA_DIR_ENV, LEGACY_RELAY_MIXED_PORT_ENV, MIXED_PORT_ENV,
     ManagedGeneratedProfile, Mutex, Path, PathBuf, ReadinessPolicy, RuntimeProfileSource,
@@ -14,7 +14,7 @@ pub(crate) fn configured_runtime(store_dir: Option<&Path>) -> ControllerRuntime 
     if let Some(variable) = first_unsupported_runtime_override(|name| env::var_os(name).is_some()) {
         return ControllerRuntime::Invalid {
             message: format!(
-                "{variable} is no longer supported; Mihomo configuration and controller settings are managed only by Manis"
+                "{variable} is no longer supported; core configuration and controller settings are managed only by Manis"
             ),
         };
     }
@@ -115,15 +115,6 @@ fn discover_mihomo_binary() -> Result<PathBuf, String> {
                     .to_owned()
             })
         })
-}
-
-pub(super) fn has_only_clean_components(path: &Path) -> bool {
-    path.components().all(|component| {
-        matches!(
-            component,
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_)
-        )
-    })
 }
 
 pub(super) fn configured_mixed_port() -> Result<u16, String> {

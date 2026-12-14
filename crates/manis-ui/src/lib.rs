@@ -26,6 +26,7 @@ mod manual_rule;
 mod mcp;
 mod memory;
 mod mihomo;
+mod private_io;
 mod rule_source;
 mod single_instance;
 mod smooth_scroll;

@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use crate::config_jsonc::RuleGroupEntry;
 use crate::diagnostics::{LogLevel, record_event};
+use crate::private_io::{self, PermissionPolicy};
 
 struct RemoteRuleRecord {
     id: String,
@@ -64,14 +64,7 @@ use super::{
 const QX_RULE_CACHE_DIR_NAME: &str = "qx-rule-cache";
 
 pub(crate) fn qx_rule_cache_dir(directory: &Path) -> PathBuf {
-    if crate::brand::config_dir().as_deref() == Some(directory) {
-        crate::brand::data_dir().map_or_else(
-            || directory.join(QX_RULE_CACHE_DIR_NAME),
-            |data_dir| data_dir.join(QX_RULE_CACHE_DIR_NAME),
-        )
-    } else {
-        directory.join(QX_RULE_CACHE_DIR_NAME)
-    }
+    crate::brand::data_subdir_for_config(directory, QX_RULE_CACHE_DIR_NAME)
 }
 
 pub(crate) fn write_qx_rule_cache(
@@ -96,37 +89,12 @@ fn read_qx_rule_cache(
         return Err(SubscriptionStoreError::StoredSourceUnavailable);
     }
     let path = qx_rule_cache_dir(directory).join(format!("{id}.qxrules"));
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(SubscriptionStoreError::StoredSourceUnavailable),
-    };
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.len() > MAX_QX_RULE_SOURCE_CONTENT_BYTES as u64
-    {
-        return Err(SubscriptionStoreError::StoredSourceUnavailable);
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options
-        .open(&path)
-        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_QX_RULE_SOURCE_CONTENT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-    if bytes.len() > MAX_QX_RULE_SOURCE_CONTENT_BYTES {
-        return Err(SubscriptionStoreError::StoredSourceUnavailable);
-    }
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)
+    private_io::read_private_text(
+        &path,
+        MAX_QX_RULE_SOURCE_CONTENT_BYTES as u64,
+        PermissionPolicy::StrictPrivate,
+    )
+    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)
 }
 
 fn remove_qx_rule_cache(directory: &Path, id: &str) {

@@ -13,11 +13,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::Read as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+
+use crate::private_io::{self, PermissionPolicy, PrivateIoError};
 
 pub(crate) const CONFIG_FILE_NAME: &str = "config.jsonc";
 pub(crate) const CONFIG_FORMAT: &str = "manis-config-v2";
@@ -327,16 +328,14 @@ pub(crate) fn parse_document(source: &str) -> Result<ConfigDocument, ConfigError
 pub(crate) fn read_source(directory: &Path) -> Result<String, ConfigError> {
     let _guard = config_lock()?;
     let path = config_path(directory)?;
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) => {
-            let source = read_private_text(&path, &metadata, MAX_CONFIG_BYTES)?;
+    match private_io::read_private_text(&path, MAX_CONFIG_BYTES, PermissionPolicy::StrictPrivate)
+        .map_err(ConfigError::from)?
+    {
+        Some(source) => {
             parse_document(&source)?;
             Ok(source)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            render_document(&ConfigDocument::default())
-        }
-        Err(_) => Err(ConfigError::Unavailable),
+        None => render_document(&ConfigDocument::default()),
     }
 }
 
@@ -420,13 +419,11 @@ fn document_to_map(
 
 fn load_unlocked(directory: &Path) -> Result<ConfigDocument, ConfigError> {
     let path = config_path(directory)?;
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) => {
-            let source = read_private_text(&path, &metadata, MAX_CONFIG_BYTES)?;
-            parse_document(&source)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ConfigDocument::default()),
-        Err(_) => Err(ConfigError::Unavailable),
+    match private_io::read_private_text(&path, MAX_CONFIG_BYTES, PermissionPolicy::StrictPrivate)
+        .map_err(ConfigError::from)?
+    {
+        Some(source) => parse_document(&source),
+        None => Ok(ConfigDocument::default()),
     }
 }
 
@@ -456,63 +453,19 @@ fn write_source(directory: &Path, source: &str) -> Result<(), ConfigError> {
         })
 }
 
-fn require_clean_absolute_directory(directory: &Path) -> Result<(), ConfigError> {
-    if !directory.is_absolute()
-        || !directory.components().all(|component| {
-            matches!(
-                component,
-                Component::Prefix(_) | Component::RootDir | Component::Normal(_)
-            )
-        })
-    {
-        return Err(ConfigError::UnsafePath);
-    }
-    match fs::symlink_metadata(directory) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(ConfigError::UnsafePath);
-            }
-            Ok(())
+impl From<PrivateIoError> for ConfigError {
+    fn from(error: PrivateIoError) -> Self {
+        match error {
+            PrivateIoError::UnsafePath => Self::UnsafePath,
+            PrivateIoError::Oversized => Self::Oversized,
+            PrivateIoError::InvalidUtf8 => Self::InvalidFormat,
+            PrivateIoError::Unavailable => Self::Unavailable,
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(ConfigError::Unavailable),
     }
 }
 
-fn read_private_text(
-    path: &Path,
-    metadata: &fs::Metadata,
-    max_bytes: u64,
-) -> Result<String, ConfigError> {
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(ConfigError::UnsafePath);
-    }
-    if metadata.len() > max_bytes {
-        return Err(ConfigError::Oversized);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(ConfigError::UnsafePath);
-        }
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options.open(path).map_err(|_| ConfigError::Unavailable)?;
-    let mut bytes = Vec::new();
-    file.take(max_bytes + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ConfigError::Unavailable)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(ConfigError::Oversized);
-    }
-    String::from_utf8(bytes).map_err(|_| ConfigError::InvalidFormat)
+fn require_clean_absolute_directory(directory: &Path) -> Result<(), ConfigError> {
+    private_io::require_clean_absolute_directory(directory).map_err(ConfigError::from)
 }
 
 /// Allows human-written policy group members to reference subscriptions or

@@ -413,32 +413,44 @@ fn offline_config_summary(store_dir: &Path) -> ControlResponse {
 
     ControlResponse::ok(
         ResponseSource::OfflineStore,
-        &build_config_summary(
+        &build_config_summary(ConfigSummaryInput {
             routing_mode,
             subscriptions,
-            &single_nodes,
-            &custom_doh,
-            &tailscale,
-            &policy_groups,
-            manual_rules.len(),
-            local_groups.len(),
-            remote_sources.len(),
-        ),
+            single_nodes: &single_nodes,
+            custom_doh: &custom_doh,
+            tailscale: &tailscale,
+            policy_groups: &policy_groups,
+            manual_rule_count: manual_rules.len(),
+            local_rule_group_count: local_groups.len(),
+            remote_rule_source_count: remote_sources.len(),
+        }),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_config_summary(
-    routing_mode: RoutingMode,
-    subscriptions: Vec<RedactedSubscriptionData>,
-    single_nodes: &[mihomo::StoredSingleNode],
-    custom_doh: &[mihomo::StoredProxyDnsEntry],
-    tailscale: &mihomo::StoredTailscaleConfig,
-    policy_groups: &[ManagedPolicyGroup],
-    manual_rule_count: usize,
-    local_rule_group_count: usize,
-    remote_rule_source_count: usize,
-) -> ConfigSummaryData {
+pub(crate) struct ConfigSummaryInput<'a> {
+    pub(crate) routing_mode: RoutingMode,
+    pub(crate) subscriptions: Vec<RedactedSubscriptionData>,
+    pub(crate) single_nodes: &'a [mihomo::StoredSingleNode],
+    pub(crate) custom_doh: &'a [mihomo::StoredProxyDnsEntry],
+    pub(crate) tailscale: &'a mihomo::StoredTailscaleConfig,
+    pub(crate) policy_groups: &'a [ManagedPolicyGroup],
+    pub(crate) manual_rule_count: usize,
+    pub(crate) local_rule_group_count: usize,
+    pub(crate) remote_rule_source_count: usize,
+}
+
+pub(crate) fn build_config_summary(input: ConfigSummaryInput<'_>) -> ConfigSummaryData {
+    let ConfigSummaryInput {
+        routing_mode,
+        subscriptions,
+        single_nodes,
+        custom_doh,
+        tailscale,
+        policy_groups,
+        manual_rule_count,
+        local_rule_group_count,
+        remote_rule_source_count,
+    } = input;
     let tailscale_summary = (!tailscale.is_empty_default()).then(|| RedactedTailscaleData {
         enabled: tailscale.enabled,
         hostname: tailscale.effective_hostname(),

@@ -308,17 +308,18 @@ mod tests {
         assert!(enabled_yaml.contains("exit-node: \"100.64.0.8\""));
 
         // Control API config summary must never expose the auth key.
-        let summary = crate::control_api::build_config_summary(
-            manis_core::RoutingMode::Rule,
-            Vec::new(),
-            &[],
-            &[],
-            &enabled_cfg,
-            &[],
-            2,
-            0,
-            0,
-        );
+        let summary =
+            crate::control_api::build_config_summary(crate::control_api::ConfigSummaryInput {
+                routing_mode: manis_core::RoutingMode::Rule,
+                subscriptions: Vec::new(),
+                single_nodes: &[],
+                custom_doh: &[],
+                tailscale: &enabled_cfg,
+                policy_groups: &[],
+                manual_rule_count: 2,
+                local_rule_group_count: 0,
+                remote_rule_source_count: 0,
+            });
         let summary_json = serde_json::to_string(&summary).expect("serialize");
         assert!(!summary_json.contains("tskey-auth-live-secret"));
         assert!(summary_json.contains("\"has_auth_key\":true"));

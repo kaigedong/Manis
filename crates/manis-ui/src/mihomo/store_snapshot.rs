@@ -101,36 +101,16 @@ impl SourceStoreTransaction {
 
     pub(crate) fn changes(&self) -> Result<SourceStoreChanges, SubscriptionStoreError> {
         let after = SubscriptionStoreSnapshot::capture(self.staged.path())?;
-        let keys: BTreeSet<&String> = self
-            .before
-            .fields
-            .keys()
-            .chain(after.fields.keys())
-            .collect();
-        let field_changes = keys
-            .into_iter()
-            .filter(|key| self.before.fields.get(*key) != after.fields.get(*key))
-            .map(|key| FieldChange {
-                key: key.clone(),
-                before: self.before.fields.get(key).cloned(),
-                after: after.fields.get(key).cloned(),
-            })
-            .collect();
-        let local_keys: BTreeSet<&String> = self
-            .before
-            .local_fields
-            .keys()
-            .chain(after.local_fields.keys())
-            .collect();
-        let local_field_changes = local_keys
-            .into_iter()
-            .filter(|key| self.before.local_fields.get(*key) != after.local_fields.get(*key))
-            .map(|key| FieldChange {
-                key: key.clone(),
-                before: self.before.local_fields.get(key).cloned(),
-                after: after.local_fields.get(key).cloned(),
-            })
-            .collect();
+        let mut field_changes = diff_json_objects(
+            JsonStoreKind::ConfigJsonc,
+            &self.before.fields,
+            &after.fields,
+        );
+        field_changes.extend(diff_json_objects(
+            JsonStoreKind::LocalState,
+            &self.before.local_fields,
+            &after.local_fields,
+        ));
         let cache_names: BTreeSet<&String> = self
             .before
             .rule_cache
@@ -149,15 +129,73 @@ impl SourceStoreTransaction {
         Ok(SourceStoreChanges {
             field_changes,
             installed_fields: 0,
-            local_field_changes,
-            installed_local_fields: 0,
             cache_changes,
             installed_cache: 0,
         })
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum JsonStoreKind {
+    ConfigJsonc,
+    LocalState,
+}
+
+impl JsonStoreKind {
+    fn read_object(self, directory: &Path) -> Result<Map<String, Value>, SubscriptionStoreError> {
+        match self {
+            Self::ConfigJsonc => crate::config_jsonc::read_json_object(directory)
+                .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable),
+            Self::LocalState => crate::local_state::read_json_object(directory)
+                .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable),
+        }
+    }
+
+    fn replace_field_if_unchanged(
+        self,
+        directory: &Path,
+        key: &str,
+        expected: Option<&Value>,
+        replacement: Option<&Value>,
+    ) -> Result<bool, SubscriptionStoreError> {
+        match self {
+            Self::ConfigJsonc => crate::config_jsonc::replace_field_if_unchanged(
+                directory,
+                key,
+                expected,
+                replacement,
+            )
+            .map_err(|_| SubscriptionStoreError::StoreUnavailable),
+            Self::LocalState => crate::local_state::replace_field_if_unchanged(
+                directory,
+                key,
+                expected,
+                replacement,
+            )
+            .map_err(|_| SubscriptionStoreError::StoreUnavailable),
+        }
+    }
+}
+
+fn diff_json_objects(
+    store: JsonStoreKind,
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) -> Vec<FieldChange> {
+    let keys: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    keys.into_iter()
+        .filter(|key| before.get(*key) != after.get(*key))
+        .map(|key| FieldChange {
+            store,
+            key: key.clone(),
+            before: before.get(key).cloned(),
+            after: after.get(key).cloned(),
+        })
+        .collect()
+}
+
 struct FieldChange {
+    store: JsonStoreKind,
     key: String,
     before: Option<Value>,
     after: Option<Value>,
@@ -172,25 +210,20 @@ struct CacheChange {
 pub(crate) struct SourceStoreChanges {
     field_changes: Vec<FieldChange>,
     installed_fields: usize,
-    local_field_changes: Vec<FieldChange>,
-    installed_local_fields: usize,
     cache_changes: Vec<CacheChange>,
     installed_cache: usize,
 }
 
 impl SourceStoreChanges {
     pub(crate) fn install(&mut self, directory: &Path) -> Result<(), SubscriptionStoreError> {
-        let current = crate::config_jsonc::read_json_object(directory)
-            .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+        let current_config = JsonStoreKind::ConfigJsonc.read_object(directory)?;
+        let current_local = JsonStoreKind::LocalState.read_object(directory)?;
         for change in &self.field_changes {
+            let current = match change.store {
+                JsonStoreKind::ConfigJsonc => &current_config,
+                JsonStoreKind::LocalState => &current_local,
+            };
             if current.get(&change.key) != change.before.as_ref() {
-                return Err(SubscriptionStoreError::StoreUnavailable);
-            }
-        }
-        let current_local = crate::local_state::read_json_object(directory)
-            .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-        for change in &self.local_field_changes {
-            if current_local.get(&change.key) != change.before.as_ref() {
                 return Err(SubscriptionStoreError::StoreUnavailable);
             }
         }
@@ -209,27 +242,12 @@ impl SourceStoreChanges {
         }
         for change in &self.field_changes {
             self.installed_fields += 1;
-            if !crate::config_jsonc::replace_field_if_unchanged(
+            if !change.store.replace_field_if_unchanged(
                 directory,
                 &change.key,
                 change.before.as_ref(),
                 change.after.as_ref(),
-            )
-            .map_err(|_| SubscriptionStoreError::StoreUnavailable)?
-            {
-                return Err(SubscriptionStoreError::StoreUnavailable);
-            }
-        }
-        for change in &self.local_field_changes {
-            self.installed_local_fields += 1;
-            if !crate::local_state::replace_field_if_unchanged(
-                directory,
-                &change.key,
-                change.before.as_ref(),
-                change.after.as_ref(),
-            )
-            .map_err(|_| SubscriptionStoreError::StoreUnavailable)?
-            {
+            )? {
                 return Err(SubscriptionStoreError::StoreUnavailable);
             }
         }
@@ -238,49 +256,17 @@ impl SourceStoreChanges {
 
     pub(crate) fn rollback(&self, directory: &Path) -> Result<(), SubscriptionStoreError> {
         let mut result = Ok(());
-        for change in self
-            .local_field_changes
-            .iter()
-            .take(self.installed_local_fields)
-            .rev()
-        {
-            let restored = (|| -> Result<(), SubscriptionStoreError> {
-                if crate::local_state::replace_field_if_unchanged(
-                    directory,
-                    &change.key,
-                    change.after.as_ref(),
-                    change.before.as_ref(),
-                )
-                .map_err(|_| SubscriptionStoreError::StoreUnavailable)?
-                {
-                    return Ok(());
-                }
-                let current = crate::local_state::read_json_object(directory)
-                    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-                if current.get(&change.key) == change.before.as_ref() {
-                    Ok(())
-                } else {
-                    Err(SubscriptionStoreError::StoreUnavailable)
-                }
-            })();
-            if let Err(error) = restored {
-                result = Err(error);
-            }
-        }
         for change in self.field_changes.iter().take(self.installed_fields).rev() {
             let restored = (|| -> Result<(), SubscriptionStoreError> {
-                if crate::config_jsonc::replace_field_if_unchanged(
+                if change.store.replace_field_if_unchanged(
                     directory,
                     &change.key,
                     change.after.as_ref(),
                     change.before.as_ref(),
-                )
-                .map_err(|_| SubscriptionStoreError::StoreUnavailable)?
-                {
+                )? {
                     return Ok(());
                 }
-                let current = crate::config_jsonc::read_json_object(directory)
-                    .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
+                let current = change.store.read_object(directory)?;
                 if current.get(&change.key) == change.before.as_ref() {
                     Ok(())
                 } else {

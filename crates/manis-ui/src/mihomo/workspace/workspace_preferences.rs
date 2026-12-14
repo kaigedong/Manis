@@ -1,10 +1,9 @@
-use std::fs;
-use std::io::Read as _;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config_jsonc::ProxyDnsRecord;
+use crate::private_io::{self, PermissionPolicy};
 
 use super::{
     MAX_SUBSCRIPTION_PROXY_DNS_SERVERS, Path, ProfileMode, ProxyDnsServer, RoutingMode,
@@ -23,14 +22,7 @@ struct UiStateCache {
 }
 
 fn ui_state_cache_dir(directory: &Path) -> PathBuf {
-    if crate::brand::config_dir().as_deref() == Some(directory) {
-        crate::brand::data_dir().map_or_else(
-            || directory.join(UI_STATE_CACHE_DIR_NAME),
-            |data_dir| data_dir.join(UI_STATE_CACHE_DIR_NAME),
-        )
-    } else {
-        directory.join(UI_STATE_CACHE_DIR_NAME)
-    }
+    crate::brand::data_subdir_for_config(directory, UI_STATE_CACHE_DIR_NAME)
 }
 
 pub(crate) fn save_collapsed_groups_in<'a>(
@@ -60,34 +52,12 @@ pub(crate) fn load_collapsed_groups_in(
 ) -> Result<Vec<String>, SubscriptionStoreError> {
     require_clean_absolute_store(directory)?;
     let path = ui_state_cache_dir(directory).join(UI_STATE_FILE_NAME);
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err(SubscriptionStoreError::StoredSourceUnavailable),
+    let Some(bytes) =
+        private_io::read_private_bytes(&path, MAX_UI_STATE_BYTES, PermissionPolicy::StrictPrivate)
+            .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?
+    else {
+        return Ok(Vec::new());
     };
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.len() > MAX_UI_STATE_BYTES
-    {
-        return Err(SubscriptionStoreError::StoredSourceUnavailable);
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options
-        .open(&path)
-        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_UI_STATE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
-    if bytes.len() as u64 > MAX_UI_STATE_BYTES {
-        return Err(SubscriptionStoreError::StoredSourceUnavailable);
-    }
     let state: UiStateCache = serde_json::from_slice(&bytes)
         .map_err(|_| SubscriptionStoreError::StoredSourceUnavailable)?;
     state

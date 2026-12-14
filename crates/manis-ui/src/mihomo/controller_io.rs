@@ -168,7 +168,11 @@ fn rounded_u16_delay(delay: f64) -> Option<u16> {
     if !delay.is_finite() || delay <= 0.0 {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 1.0..=u16::MAX after checking delay is finite and positive"
+    )]
     let rounded = delay.round().clamp(1.0, f64::from(u16::MAX)) as u16;
     Some(rounded)
 }

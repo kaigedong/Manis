@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -483,6 +483,7 @@ impl ReadinessProbe for MihomoReadinessProbe {
     }
 }
 
+use runtime_build::configured_mixed_port;
 pub(crate) use runtime_build::configured_runtime;
 #[cfg(any(unix, windows))]
 use runtime_build::default_managed_endpoint;
@@ -491,7 +492,6 @@ use runtime_build::{
     build_saved_sources_mihomo_runtime_in, first_unsupported_runtime_override,
     windows_pipe_name_for_dir,
 };
-use runtime_build::{configured_mixed_port, has_only_clean_components};
 
 pub(crate) use controller_io::load;
 #[cfg(unix)]

@@ -19,6 +19,22 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
     })
 }
 
+/// Resolves a data/cache subdirectory associated with a configuration store.
+///
+/// For the live application `config_dir()`, runtime caches and device state live under
+/// `data_dir().join(subdir)` (so Linux keeps XDG config and data separate). For isolated test or
+/// custom directories, the subdirectory sits directly inside `configuration_directory`.
+pub(crate) fn data_subdir_for_config(configuration_directory: &Path, subdir: &str) -> PathBuf {
+    if config_dir().as_deref() == Some(configuration_directory) {
+        data_dir().map_or_else(
+            || configuration_directory.join(subdir),
+            |directory| directory.join(subdir),
+        )
+    } else {
+        configuration_directory.join(subdir)
+    }
+}
+
 pub(crate) fn env_var_os(primary: &str, legacy: &str) -> Option<OsString> {
     std::env::var_os(primary).or_else(|| std::env::var_os(legacy))
 }
