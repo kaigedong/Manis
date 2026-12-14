@@ -270,20 +270,29 @@ pub(crate) fn update_qx_rule_source_enabled_in(
     Ok(stored)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Atomic update of all QX rule source fields"
-)]
+#[derive(Clone, Copy)]
+pub(crate) struct QxRuleSourceDefinitionUpdate<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) url_input: &'a str,
+    pub(crate) target_policy: &'a str,
+    pub(crate) content: &'a str,
+    pub(crate) refresh_interval: RemoteSourceRefreshInterval,
+    pub(crate) last_successful_update_unix_secs: u64,
+}
+
 pub(crate) fn replace_qx_rule_source_definition_in(
     directory: &Path,
     id: &str,
-    name: &str,
-    url_input: &str,
-    target_policy: &str,
-    content: &str,
-    refresh_interval: RemoteSourceRefreshInterval,
-    last_successful_update_unix_secs: u64,
+    update: QxRuleSourceDefinitionUpdate<'_>,
 ) -> Result<StoredQxRuleSource, SubscriptionStoreError> {
+    let QxRuleSourceDefinitionUpdate {
+        name,
+        url_input,
+        target_policy,
+        content,
+        refresh_interval,
+        last_successful_update_unix_secs,
+    } = update;
     require_clean_absolute_store(directory)?;
     let source =
         SecretUrl::parse_https(url_input).map_err(|_| SubscriptionStoreError::InvalidSource)?;

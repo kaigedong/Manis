@@ -502,12 +502,14 @@ impl ManisApp {
             && preview.dragged_id == group_id
         {
             return Self::rule_group_drag_placeholder(
-                group_id,
-                name,
-                position,
-                preview.slot_height,
-                compact,
-                None,
+                super::reorder::RuleGroupDragPlaceholder {
+                    group_id,
+                    name,
+                    position,
+                    slot_height: preview.slot_height,
+                    compact,
+                    port_tracker: None,
+                },
                 theme,
                 cx,
             );

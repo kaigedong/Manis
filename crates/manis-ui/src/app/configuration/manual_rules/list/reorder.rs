@@ -12,6 +12,16 @@ use super::{
 };
 use crate::{app::topology::RuleGroupDragPreview, localization::copy};
 
+/// Dashed drop-slot placeholder for a routing rule group being dragged in list or tree view.
+pub(in crate::app) struct RuleGroupDragPlaceholder<'a> {
+    pub(in crate::app) group_id: &'a str,
+    pub(in crate::app) name: &'a str,
+    pub(in crate::app) position: usize,
+    pub(in crate::app) slot_height: Pixels,
+    pub(in crate::app) compact: bool,
+    pub(in crate::app) port_tracker: Option<AnyElement>,
+}
+
 /// Live metadata for an in-flight routing-rule group drag.
 #[derive(Clone)]
 pub(in crate::app) struct RuleGroupDrag {
@@ -244,11 +254,9 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.rule_group_drag_handle_sized(
-            group_id,
-            group_name,
+            (group_id, group_name),
             (position, group_count),
-            px(32.0),
-            px(16.0),
+            (px(32.0), px(16.0)),
             theme,
             language,
             cx,
@@ -265,28 +273,20 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.rule_group_drag_handle_sized(
-            group_id,
-            group_name,
+            (group_id, group_name),
             (position, group_count),
-            px(22.0),
-            px(13.0),
+            (px(22.0), px(13.0)),
             theme,
             language,
             cx,
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Shared drag handle builder parameterized by hit-target and icon size for list and tree cards"
-    )]
     fn rule_group_drag_handle_sized(
         &self,
-        group_id: &str,
-        group_name: &str,
+        (group_id, group_name): (&str, &str),
         (position, group_count): (usize, usize),
-        button_size: Pixels,
-        icon_size: Pixels,
+        (button_size, icon_size): (Pixels, Pixels),
         theme: Theme,
         language: Language,
         cx: &mut Context<Self>,
@@ -420,20 +420,19 @@ impl ManisApp {
             .into_any_element()
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Shared dashed drag placeholder for list and tree cards with optional tree port tracker"
-    )]
     pub(in crate::app) fn rule_group_drag_placeholder(
-        group_id: &str,
-        name: &str,
-        position: usize,
-        slot_height: Pixels,
-        compact: bool,
-        port_tracker: Option<AnyElement>,
+        placeholder: RuleGroupDragPlaceholder<'_>,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let RuleGroupDragPlaceholder {
+            group_id,
+            name,
+            position,
+            slot_height,
+            compact,
+            port_tracker,
+        } = placeholder;
         let id = group_id.to_owned();
         div()
             .id(format!("rule-group-drop-{group_id}"))

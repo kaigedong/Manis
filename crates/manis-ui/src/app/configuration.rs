@@ -32,7 +32,7 @@ mod source_mutations;
 pub(in crate::app) use manual_rules::{
     LocalRuleGroupDraft, LocalRuleGroupEditorState, ManualRuleConditionEditor,
     ManualRuleEditorState, ManualRuleInsert, ManualRulePopover, ManualRulePrefill, RuleGroupDrag,
-    RuleRowScope,
+    RuleGroupDragPlaceholder, RuleRowScope,
 };
 pub(in crate::app) use proxy_sources::ProxySourceEditorState;
 pub(in crate::app) use source_mutations::{
@@ -221,12 +221,14 @@ fn replace_qx_rule_source(
         mihomo::replace_qx_rule_source_definition_in(
             store_dir,
             id,
-            &request.name,
-            &request.url,
-            &request.target,
-            content,
-            request.refresh_interval,
-            last_success,
+            mihomo::QxRuleSourceDefinitionUpdate {
+                name: &request.name,
+                url_input: &request.url,
+                target_policy: &request.target,
+                content,
+                refresh_interval: request.refresh_interval,
+                last_successful_update_unix_secs: last_success,
+            },
         )
     })
     .map_err(ImportQxRuleError::Store)?;

@@ -21,9 +21,10 @@ pub(crate) use local_routing_groups::{
 #[cfg(test)]
 pub(crate) use qx_rule_sources::save_qx_rule_source_in;
 pub(crate) use qx_rule_sources::{
-    apply_qx_rule_sources, load_qx_rule_sources_in, qx_rule_cache_dir, remove_qx_rule_source_in,
-    replace_qx_rule_source_content_in, replace_qx_rule_source_definition_in,
-    save_named_qx_rule_source_in, update_qx_rule_source_enabled_in, update_qx_rule_source_name_in,
+    QxRuleSourceDefinitionUpdate, apply_qx_rule_sources, load_qx_rule_sources_in,
+    qx_rule_cache_dir, remove_qx_rule_source_in, replace_qx_rule_source_content_in,
+    replace_qx_rule_source_definition_in, save_named_qx_rule_source_in,
+    update_qx_rule_source_enabled_in, update_qx_rule_source_name_in,
     update_qx_rule_source_refresh_interval_in, update_qx_rule_source_target_in,
     write_qx_rule_cache,
 };

@@ -138,12 +138,14 @@ fn qx_rule_source_name_survives_existing_mutations() -> Result<(), Box<dyn std::
     let edited = super::replace_qx_rule_source_definition_in(
         &store,
         &stored.id,
-        "编辑后的规则",
-        "https://rules.example.invalid/new.list?token=fixture-secret",
-        "Proxy",
-        "DOMAIN-SUFFIX,new.example,PROXY\n",
-        super::RemoteSourceRefreshInterval::Daily,
-        456,
+        super::QxRuleSourceDefinitionUpdate {
+            name: "编辑后的规则",
+            url_input: "https://rules.example.invalid/new.list?token=fixture-secret",
+            target_policy: "Proxy",
+            content: "DOMAIN-SUFFIX,new.example,PROXY\n",
+            refresh_interval: super::RemoteSourceRefreshInterval::Daily,
+            last_successful_update_unix_secs: 456,
+        },
     )?;
 
     assert_eq!(interval.name.as_deref(), Some("初始规则"));
@@ -443,12 +445,14 @@ fn qx_rule_source_definition_can_be_edited_without_changing_its_identity()
     let edited = super::replace_qx_rule_source_definition_in(
         &store,
         &stored.id,
-        "",
-        "https://rules.example.invalid/new.list",
-        "DIRECT",
-        "DOMAIN-SUFFIX,new.example,DIRECT\n",
-        super::RemoteSourceRefreshInterval::SixHours,
-        456,
+        super::QxRuleSourceDefinitionUpdate {
+            name: "",
+            url_input: "https://rules.example.invalid/new.list",
+            target_policy: "DIRECT",
+            content: "DOMAIN-SUFFIX,new.example,DIRECT\n",
+            refresh_interval: super::RemoteSourceRefreshInterval::SixHours,
+            last_successful_update_unix_secs: 456,
+        },
     )?;
 
     assert_eq!(edited.id, stored.id);

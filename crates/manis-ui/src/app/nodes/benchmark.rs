@@ -3,6 +3,15 @@ use super::{
     UiEvent, benchmark_timestamp, copy, mihomo, trace_ui,
 };
 
+pub(in crate::app) struct SourceGroupBenchmarkOutcome<'a> {
+    pub(in crate::app) key: &'a str,
+    pub(in crate::app) generation: u64,
+    pub(in crate::app) total: usize,
+    pub(in crate::app) tested_nodes: &'a [String],
+    pub(in crate::app) result: Result<BTreeMap<String, u16>, mihomo::LoadError>,
+    pub(in crate::app) exit_ip_targets: Vec<ProxyDelayTarget>,
+}
+
 impl ManisApp {
     pub(in crate::app) fn clear_managed_policy_benchmarks(
         &mut self,
@@ -93,12 +102,14 @@ impl ManisApp {
                 .await;
             this.update(cx, |this, cx| {
                 this.finish_source_group_benchmark(
-                    &key,
-                    generation,
-                    total,
-                    &tested_nodes,
-                    result,
-                    exit_ip_targets,
+                    SourceGroupBenchmarkOutcome {
+                        key: &key,
+                        generation,
+                        total,
+                        tested_nodes: &tested_nodes,
+                        result,
+                        exit_ip_targets,
+                    },
                     cx,
                 );
             })
@@ -108,20 +119,19 @@ impl ManisApp {
         cx.notify();
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Completes a source benchmark with generation guard, tested node names, delays, and exit IP targets"
-    )]
     pub(in crate::app) fn finish_source_group_benchmark(
         &mut self,
-        key: &str,
-        generation: u64,
-        total: usize,
-        tested_nodes: &[String],
-        result: Result<BTreeMap<String, u16>, mihomo::LoadError>,
-        exit_ip_targets: Vec<ProxyDelayTarget>,
+        outcome: SourceGroupBenchmarkOutcome<'_>,
         cx: &mut Context<Self>,
     ) {
+        let SourceGroupBenchmarkOutcome {
+            key,
+            generation,
+            total,
+            tested_nodes,
+            result,
+            exit_ip_targets,
+        } = outcome;
         let language = self.language();
         if self.managed_policies.active_benchmark_generation != Some(generation) {
             return;
