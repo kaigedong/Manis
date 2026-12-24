@@ -1,0 +1,58 @@
+[package]
+name = "manis-service"
+description = "Headless cross-platform Manis runtime, config store, and control service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+publish.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+snapshot-fixtures = []
+
+[dependencies]
+manis-core = { path = "../manis-core", features = ["serde"] }
+manis-engine = { path = "../manis-engine" }
+manis-mihomo = { path = "../manis-mihomo" }
+manis-profile = { path = "../manis-profile" }
+async-channel = "2.5.0"
+dirs = "5.0.1"
+flate2 = "1.1.11"
+hex = "0.4.3"
+ipnet = "2.12.2"
+jiff = "1.0.3"
+jsonc-parser = { version = "0.33.1", features = ["serde"] }
+percent-encoding = "2.3.2"
+regex = "1.13.2"
+schemars = "1.2.3"
+semver = "1.0.28"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+serde-saphyr = "2.2.0"
+sha2 = "0.11.1"
+smol = "2.0.2"
+sys-locale = "0.3.2"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+url = "2.5.9"
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+rustix = { version = "1.1.6", features = ["process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc = "0.15.0"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+memory-stats = "1.2.0"
+winreg = "0.56.0"
+
+[lints]
+workspace = true

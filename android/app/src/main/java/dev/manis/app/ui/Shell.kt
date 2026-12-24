@@ -49,9 +49,9 @@ val LocalSizeClass = compositionLocalOf { SizeClass.Compact }
 /** The five primary workspaces, in navigation order. */
 enum class PrimaryWorkspace(val labelZh: String, val labelEn: String, val iconRes: Int) {
     Nodes("节点", "Nodes", R.drawable.ic_globe),
-    RoutingRules("规则", "Rules", R.drawable.ic_map),
+    RoutingRules("分流", "Rules", R.drawable.ic_map),
     Activity("活动", "Activity", R.drawable.ic_pie_chart),
-    Logs("日志", "Logs", R.drawable.ic_terminal),
+    Diagnostics("诊断", "Diagnostics", R.drawable.ic_diagnostics),
     Configuration("设置", "Settings", R.drawable.ic_sliders),
     ;
 

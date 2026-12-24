@@ -6,13 +6,26 @@ import android.net.Network
 import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,12 +34,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import dev.manis.app.ManisVpnService
 import dev.manis.app.core.ControllerApi
 import dev.manis.app.core.CoreController
 import dev.manis.app.core.ExitIpInfo
+import dev.manis.app.core.ManisServiceClient
 import dev.manis.app.core.Snapshot
+import java.io.File
 import dev.manis.app.data.RemoteRuleCache
 import dev.manis.app.data.SubscriptionCache
 import dev.manis.app.data.TrafficStore
@@ -61,6 +79,10 @@ object RuntimeState {
     var warnings by mutableStateOf(listOf<String>())
     var downloadTotal by mutableStateOf(0L)
     var uploadTotal by mutableStateOf(0L)
+    var downloadRateBps by mutableStateOf(0L)
+    var uploadRateBps by mutableStateOf(0L)
+    /** Rolling throughput samples `(downloadBps, uploadBps)` for the Hero Cockpit sparkline. */
+    var throughputHistory by mutableStateOf<List<Pair<Long, Long>>>(emptyList())
     /** How many connections the core is carrying right now; the hero telemetry strip prints it. */
     var connectionCount by mutableStateOf(0)
     var unreachable by mutableStateOf(false)
@@ -130,6 +152,9 @@ fun ManisApp() {
                 RuntimeState.unreachable = false
                 RuntimeState.downloadTotal = 0
                 RuntimeState.uploadTotal = 0
+                RuntimeState.downloadRateBps = 0
+                RuntimeState.uploadRateBps = 0
+                RuntimeState.throughputHistory = emptyList()
                 RuntimeState.connectionCount = 0
                 RuntimeState.exitIp = null
                 RuntimeState.probingExitIp = false
@@ -138,40 +163,24 @@ fun ManisApp() {
             }
             if (RuntimeState.active && ticks % 2 == 0) {
                 runCatching { ControllerApi.connections() }.onSuccess { traffic ->
+                    val prevDown = RuntimeState.downloadTotal
+                    val prevUp = RuntimeState.uploadTotal
+                    val deltaDown = if (prevDown > 0L) (traffic.downloadTotal - prevDown).coerceAtLeast(0L) else 0L
+                    val deltaUp = if (prevUp > 0L) (traffic.uploadTotal - prevUp).coerceAtLeast(0L) else 0L
+                    val downRate = deltaDown / 3L
+                    val upRate = deltaUp / 3L
                     RuntimeState.downloadTotal = traffic.downloadTotal
                     RuntimeState.uploadTotal = traffic.uploadTotal
+                    RuntimeState.downloadRateBps = downRate
+                    RuntimeState.uploadRateBps = upRate
+                    RuntimeState.throughputHistory =
+                        (RuntimeState.throughputHistory + (downRate to upRate)).takeLast(28)
                     RuntimeState.connectionCount = traffic.connections.size
                     TrafficStore.record(traffic)
                 }
-            }
-            // Background auto-refresh scheduler for subscriptions and remote rule sources (~every 60s).
-            if (ticks % 40 == 1) {
-                scope.launch {
-                    val nowSecs = System.currentTimeMillis() / 1_000L
-                    val current = Workspace.config.value
-                    val dueSubs = current.subscriptions.any { sub ->
-                        val interval = refreshIntervalSeconds(sub.refreshInterval) ?: return@any false
-                        sub.enabled && (sub.updatedAtEpochSecs == null || nowSecs - sub.updatedAtEpochSecs >= interval)
-                    }
-                    val dueRemotes = current.remoteRuleSources.filter { src ->
-                        val interval = refreshIntervalSeconds(src.refreshInterval) ?: return@filter false
-                        src.enabled && (src.updatedAtEpochSecs == null || nowSecs - src.updatedAtEpochSecs >= interval)
-                    }
-                    if (dueSubs || dueRemotes.isNotEmpty()) {
-                        var updated = false
-                        withContext(Dispatchers.IO) {
-                            if (dueSubs) {
-                                val res = runCatching { SubscriptionCache.refresh(context, Workspace.config.value) }.getOrNull()
-                                if (res != null && res.downloaded > 0) updated = true
-                            }
-                            for (remote in dueRemotes) {
-                                if (RemoteRuleCache.refreshOne(context, remote).isSuccess) updated = true
-                            }
-                        }
-                        if (updated && RuntimeState.active) {
-                            applyWorkspace(context)
-                        }
-                    }
+                if (ticks % 4 == 0) {
+                    val coreLog = File(ManisServiceClient.mihomoDir(context), "core.log").absolutePath
+                    runCatching { ManisServiceClient.syncLiveRuntime(coreLog) }
                 }
             }
             if (epoch != RuntimeState.networkEpoch) {
@@ -245,10 +254,8 @@ fun ManisApp() {
     var workspace by rememberSaveable { mutableStateOf(PrimaryWorkspace.Nodes) }
     val systemDark = isSystemInDarkTheme()
     val dark = UiPrefs.dark.value ?: systemDark
-    val config = Workspace.config.value
-    // The saved choice is what the page shows. The core's own mode can lag it, and a control that
-    // disagrees with the file the next connect reads is how a mode chip ends up looking dead.
-    val mode = config.mode
+    val serviceSnapshot by ManisServiceClient.snapshot.collectAsState()
+    val mode = serviceSnapshot.status.routingMode.ifBlank { "rule" }
 
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -261,11 +268,8 @@ fun ManisApp() {
             stopVpn(context)
             return
         }
-        if (config.subscriptions.none { it.enabled } &&
-            config.nodes.none { it.enabled } &&
-            !config.tailscale.enabled
-        ) {
-            say("先在配置里添加订阅、节点或启用 Tailscale")
+        if (!ManisServiceClient.hasRunnableSources(serviceSnapshot)) {
+            say("先添加订阅、单节点或启用 Tailscale")
             workspace = PrimaryWorkspace.Configuration
             return
         }
@@ -275,25 +279,26 @@ fun ManisApp() {
 
     fun selectMode(next: String) {
         if (next == mode) return
-        // Saved first so the next connect starts in this mode; the core only takes it live while
-        // it is running.
-        Workspace.setMode(next)
-        if (!RuntimeState.active) return
         scope.launch {
-            runCatching { ControllerApi.setMode(next) }
-                .onSuccess {
-                    say("路由模式：${routeModeLabel(next)}")
-                    // A failed refresh must not undo a mode the core already accepted.
-                    runCatching { ControllerApi.snapshot() }
-                        .onSuccess { RuntimeState.snapshot = it }
-                }
-                .onFailure { error ->
-                    android.util.Log.w("Manis", "mode switch to $next failed", error)
-                    // The core kept its old mode, so the file goes back with it; otherwise the chip
-                    // would claim a routing the next connection would not use.
-                    Workspace.setMode(mode)
-                    say("切换路由模式失败")
-                }
+            val res = ManisServiceClient.setRoutingMode(next)
+            if (!res.ok) {
+                say(res.errorMessage ?: "切换路由模式失败")
+                return@launch
+            }
+            if (RuntimeState.active) {
+                runCatching { ControllerApi.setMode(next) }
+                    .onSuccess {
+                        say("路由模式：${routeModeLabel(next)}")
+                        runCatching { ControllerApi.snapshot() }
+                            .onSuccess { RuntimeState.snapshot = it }
+                    }
+                    .onFailure { error ->
+                        android.util.Log.w("Manis", "mode switch to $next failed", error)
+                        say("已保存路由模式，但内核切换失败")
+                    }
+            } else {
+                say("路由模式：${routeModeLabel(next)}")
+            }
         }
     }
 
@@ -304,28 +309,42 @@ fun ManisApp() {
         onToggleTheme = { UiPrefs.setDark(!dark) },
     ) {
         Box(Modifier.fillMaxSize()) {
-            when (workspace) {
-                PrimaryWorkspace.Nodes -> NodesWorkspace(
-                    connected = RuntimeState.active,
-                    mode = mode,
-                    darkTheme = dark,
-                    onToggleTheme = { UiPrefs.setDark(!dark) },
-                    onToggleConnection = ::toggleConnection,
-                    onModeSelect = ::selectMode,
-                    onMessage = ::say,
-                    onOpenConfiguration = { workspace = PrimaryWorkspace.Configuration },
-                )
-                PrimaryWorkspace.RoutingRules -> RulesWorkspace(onMessage = ::say)
-                PrimaryWorkspace.Activity -> ActivityWorkspace(onMessage = ::say)
-                PrimaryWorkspace.Logs -> LogsWorkspace(onMessage = ::say)
-                PrimaryWorkspace.Configuration -> ConfigurationWorkspace(
-                    connected = RuntimeState.active,
-                    mode = mode,
-                    onToggleConnection = ::toggleConnection,
-                    onModeSelect = ::selectMode,
-                    onMessage = ::say,
-                    onOpenLogs = { workspace = PrimaryWorkspace.Logs },
-                )
+            Column(Modifier.fillMaxSize()) {
+                if (workspace != PrimaryWorkspace.Nodes) {
+                    StickyMiniConnectionBar(
+                        connected = RuntimeState.active,
+                        mode = mode,
+                        downloadRateBps = RuntimeState.downloadRateBps,
+                        uploadRateBps = RuntimeState.uploadRateBps,
+                        onToggleConnection = ::toggleConnection,
+                        onOpenNodes = { workspace = PrimaryWorkspace.Nodes },
+                    )
+                }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (workspace) {
+                        PrimaryWorkspace.Nodes -> NodesWorkspace(
+                            connected = RuntimeState.active,
+                            mode = mode,
+                            darkTheme = dark,
+                            onToggleTheme = { UiPrefs.setDark(!dark) },
+                            onToggleConnection = ::toggleConnection,
+                            onModeSelect = ::selectMode,
+                            onMessage = ::say,
+                            onOpenConfiguration = { workspace = PrimaryWorkspace.Configuration },
+                        )
+                        PrimaryWorkspace.RoutingRules -> RulesWorkspace(onMessage = ::say)
+                        PrimaryWorkspace.Activity -> ActivityWorkspace(onMessage = ::say)
+                        PrimaryWorkspace.Diagnostics -> DiagnosticsWorkspace(onMessage = ::say)
+                        PrimaryWorkspace.Configuration -> ConfigurationWorkspace(
+                            connected = RuntimeState.active,
+                            mode = mode,
+                            onToggleConnection = ::toggleConnection,
+                            onModeSelect = ::selectMode,
+                            onMessage = ::say,
+                            onOpenLogs = { workspace = PrimaryWorkspace.Diagnostics },
+                        )
+                    }
+                }
             }
             toast?.let { message ->
                 // The phone bar is 64dp of chrome under the content, so the toast clears it. The
@@ -347,5 +366,80 @@ fun ManisApp() {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StickyMiniConnectionBar(
+    connected: Boolean,
+    mode: String,
+    downloadRateBps: Long,
+    uploadRateBps: Long,
+    onToggleConnection: () -> Unit,
+    onOpenNodes: () -> Unit,
+) {
+    val colors = LocalManisColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceChrome),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clickable(onClick = onOpenNodes)
+                .padding(horizontal = ManisDimens.spaceLg),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(if (connected) colors.statusSuccess else colors.textTertiary),
+            )
+            Text(
+                if (connected) tr("已连接", "Connected") else tr("未连接", "Offline"),
+                style = ManisType.label.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(ManisDimens.radiusBadge))
+                    .background(colors.actionSoft)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    routeModeLabel(mode),
+                    style = ManisType.metadata.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.actionPrimary,
+                )
+            }
+            Box(Modifier.weight(1f)) {
+                if (connected) {
+                    Text(
+                        "↓ ${formatTraffic(downloadRateBps)}/s  ↑ ${formatTraffic(uploadRateBps)}/s",
+                        style = ManisType.data,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(ManisDimens.radiusControl))
+                    .background(if (connected) colors.statusErrorSoft else colors.actionPrimary)
+                    .clickable(onClick = onToggleConnection)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    if (connected) tr("断开", "Stop") else tr("连接", "Connect"),
+                    style = ManisType.metadata.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (connected) colors.statusError else colors.actionOnPrimary,
+                )
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = colors.outlineSubtle)
     }
 }

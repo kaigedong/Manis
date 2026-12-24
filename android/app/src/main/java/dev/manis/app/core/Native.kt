@@ -11,6 +11,10 @@ internal object Native {
         System.loadLibrary("manis_android")
     }
 
+    external fun openService(storeDir: String): String
+
+    external fun dispatchService(commandJson: String): String
+
     external fun renderConfig(
         configJson: String,
         fileDescriptor: Int,

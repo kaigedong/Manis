@@ -55,6 +55,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Check snapshot fixture harness
         run: cargo check -p manis-ui --example snapshot --features snapshot-fixtures --locked
+      - name: Build macOS native SwiftUI app against manis-ffi
+        run: |
+          cargo build -p manis-ffi --locked
+          swift build --package-path apps/macos \
+            -Xlinker target/debug/libmanis_ffi.a \
+            -Xlinker -framework -Xlinker SystemConfiguration \
+            -Xlinker -framework -Xlinker Security
       - name: Save Cargo cache
         if: steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -84,8 +91,8 @@ jobs:
         if: runner.os == 'Linux'
         run: >-
           sudo apt-get update && sudo apt-get install --yes
-          dbus libasound2-dev libfontconfig1-dev libwayland-dev
-          libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev
+          dbus libadwaita-1-dev libasound2-dev libfontconfig1-dev libgtk-4-dev
+          libwayland-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev
           libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
       - name: Install Rust toolchain
         run: rustup show active-toolchain
@@ -104,6 +111,9 @@ jobs:
         run: cargo check --workspace --all-targets --locked
       - name: Link desktop executable
         run: cargo build -p manis-ui --bin manis-ui --locked
+      - name: Link Linux native GTK4 desktop executable
+        if: runner.os == 'Linux'
+        run: cargo build -p manis-gtk --bin manis-gtk --locked
       - name: Test restricted controller transports
         run: cargo test -p manis-mihomo --all-targets --locked --quiet
       - name: Lint Windows targets
@@ -116,15 +126,18 @@ jobs:
           set -euo pipefail
           cargo test -p manis-engine --locked --quiet
           cargo test -p manis-profile --locked --quiet
-          cargo test -p manis-ui --lib core_update --locked --quiet
-          cargo test -p manis-ui --lib single_instance --locked --quiet
-          cargo test -p manis-ui --lib diagnostics::tests --locked --quiet
+          cargo test -p manis-service --lib core_update --locked --quiet
+          cargo test -p manis-service --lib single_instance --locked --quiet
+          cargo test -p manis-service --lib diagnostics::tests --locked --quiet
       - name: Test Linux profile rendering
         if: runner.os == 'Linux'
         run: cargo test -p manis-profile --locked --quiet
       - name: Test Linux TUN DNS lifecycle
         if: runner.os == 'Linux'
-        run: cargo test -p manis-ui --lib linux_tun_dns --locked --quiet
+        run: cargo test -p manis-service --lib linux_tun_dns --locked --quiet
+      - name: Test Linux native GTK4 desktop shell
+        if: runner.os == 'Linux'
+        run: cargo test -p manis-gtk --locked --quiet
       - name: Test GTK-free Linux tray
         if: runner.os == 'Linux'
         run: cargo test -p manis-ui --lib linux_tray --locked --quiet
@@ -133,7 +146,7 @@ jobs:
         run: dbus-run-session -- cargo test -p manis-ui --lib linux_tray_dbus --locked --quiet -- --ignored
       - name: Test Linux structured diagnostics
         if: runner.os == 'Linux'
-        run: cargo test -p manis-ui --lib diagnostics::tests --locked --quiet
+        run: cargo test -p manis-service --lib diagnostics::tests --locked --quiet
       - name: Test Linux privileged helper boundary
         if: runner.os == 'Linux'
         run: cargo test -p manis-linux-helper --locked --quiet

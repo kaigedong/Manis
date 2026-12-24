@@ -39,6 +39,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.collectAsState
+import dev.manis.app.core.ManisServiceClient
 import dev.manis.app.data.AppLogBuffer
 import dev.manis.app.data.RuleEntry
 import dev.manis.app.data.Workspace
@@ -101,8 +103,8 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
     val colors = LocalManisColors.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val config = Workspace.config.value
-    val policies = remember(config.groups) { policyOptions(config) }
+    val serviceSnap by ManisServiceClient.snapshot.collectAsState()
+    val policies = remember(serviceSnap) { servicePolicyOptions(serviceSnap) }
 
     var rawKernel by remember { mutableStateOf(emptyList<String>()) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -121,7 +123,7 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
         if (paused) return@LaunchedEffect
         var stamp = Long.MIN_VALUE
         while (!paused) {
-            val file = File(context.filesDir, "mihomo/core.log")
+            val file = File(ManisServiceClient.mihomoDir(context), "core.log")
             val current = if (file.isFile) file.length() xor file.lastModified() else 0L
             if (current != stamp) {
                 stamp = current
@@ -174,18 +176,15 @@ fun LogsWorkspace(onMessage: (String) -> Unit) {
 
     val draft = ruleDraft
     if (draft != null) {
-        RuleEditorPane(
-            initial = draft.entry,
-            editingIndex = null,
-            existing = config.ruleEntries,
-            policies = policies,
-            groups = config.ruleGroups,
-            onCancel = { ruleDraft = null },
-            onDelete = { ruleDraft = null },
-            onConfirm = { entry ->
-                Workspace.update { it.copy(ruleEntries = listOf(entry) + it.ruleEntries) }
+        ManualRuleBuilderSheet(
+            policyOptions = policies,
+            initialKind = draft.entry.kind,
+            initialValue = draft.entry.value,
+            initialTarget = draft.entry.policy,
+            onDismiss = { ruleDraft = null },
+            onSaved = { msg ->
                 ruleDraft = null
-                onMessage(tr("已从日志创建规则，点「应用」生效", "Rule created from log; tap Apply"))
+                onMessage(msg)
             },
         )
     }
@@ -625,7 +624,7 @@ private fun formatTime(time: String): String {
 private val TAILSCALE_KEY_REGEX = Regex("""tskey-[^\s"',)\]]+""", RegexOption.IGNORE_CASE)
 
 private fun readKernelLog(context: android.content.Context): List<String> {
-    val file = File(context.filesDir, "mihomo/core.log")
+    val file = File(ManisServiceClient.mihomoDir(context), "core.log")
     if (!file.isFile) return emptyList()
     return runCatching {
         val maxBytes = 512 * 1024

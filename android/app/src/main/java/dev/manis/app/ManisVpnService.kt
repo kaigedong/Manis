@@ -4,13 +4,16 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.service.quicksettings.TileService
 import dev.manis.app.core.CoreController
-import dev.manis.app.data.SubscriptionDns
-import dev.manis.app.data.Workspace
+import dev.manis.app.core.ManisServiceClient
+import dev.manis.app.data.PerAppVpnPrefs
+import dev.manis.app.data.resolvePerAppVpnFilter
 
 class ManisVpnService : VpnService() {
     companion object {
@@ -46,12 +49,9 @@ class ManisVpnService : VpnService() {
         }
 
         startForegroundNow()
-        val workspace = Workspace.config.value
-        if (workspace.subscriptions.none { it.enabled } &&
-            workspace.nodes.none { it.enabled } &&
-            !workspace.tailscale.enabled
-        ) {
-            fail("先添加一个订阅、节点，或启用内置 Tailscale")
+        ManisServiceClient.ensureInitialized(this)
+        if (!ManisServiceClient.hasRunnableSources()) {
+            fail("先添加一个订阅、单节点，或启用内置 Tailscale")
             return START_NOT_STICKY
         }
 
@@ -63,7 +63,7 @@ class ManisVpnService : VpnService() {
             if (CoreController.start(this, descriptor)) {
                 active = true
                 lastError = null
-                learnSubscriptionDns()
+                requestTileRefresh()
             } else {
                 fail(CoreController.lastError ?: "内核启动失败")
             }
@@ -72,20 +72,6 @@ class ManisVpnService : VpnService() {
             fail(error.message ?: "VPN 启动失败")
             START_NOT_STICKY
         }
-    }
-
-    /**
-     * Reads the airport's own resolvers out of the subscription document and reloads once when they
-     * change. Runs off the main thread so the first start never waits on the network.
-     */
-    private fun learnSubscriptionDns() {
-        Thread({
-            val changed = runCatching { SubscriptionDns.refresh(this) }.getOrDefault(false)
-            val descriptor = tunnel?.fd
-            if (changed && active && descriptor != null) {
-                CoreController.reload(this, descriptor)
-            }
-        }, "manis-subscription-dns").start()
     }
 
     private fun reload() {
@@ -109,13 +95,13 @@ class ManisVpnService : VpnService() {
         super.onDestroy()
     }
 
-    /**
-     * Builds the interface Android routes through. Mihomo owns only the descriptor, so every
-     * address, route and the DNS server are declared here; 172.19.0.2 sits inside the same /30 and
-     * is answered by Mihomo's DNS hijack.
-     */
     private fun establish(): ParcelFileDescriptor {
-        return Builder()
+        PerAppVpnPrefs.attach(this)
+        val filter = resolvePerAppVpnFilter(
+            config = PerAppVpnPrefs.state.value,
+            selfPackage = packageName,
+        )
+        val builder = Builder()
             .setSession("Manis")
             .setMtu(1500)
             .addAddress("172.19.0.1", 30)
@@ -123,9 +109,27 @@ class ManisVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .addRoute("::", 0)
             .addDnsServer("172.19.0.2")
-            .addDisallowedApplication(packageName)
-            .establish()
+
+        if (filter.allowedPackages.isNotEmpty()) {
+            for (pkg in filter.allowedPackages) {
+                runCatching { builder.addAllowedApplication(pkg) }
+            }
+        } else {
+            for (pkg in filter.disallowedPackages) {
+                runCatching { builder.addDisallowedApplication(pkg) }
+            }
+        }
+        return builder.establish()
             ?: error("Android 未建立 VPN 接口")
+    }
+
+    private fun requestTileRefresh() {
+        runCatching {
+            TileService.requestListeningState(
+                this,
+                ComponentName(this, ManisTileService::class.java),
+            )
+        }
     }
 
     private fun fail(message: String) {
@@ -139,6 +143,7 @@ class ManisVpnService : VpnService() {
         runCatching { tunnel?.close() }
         tunnel = null
         active = false
+        requestTileRefresh()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

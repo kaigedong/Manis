@@ -26,7 +26,7 @@ LOCAL_INSTALLER_ID="dev.manis.app.helper.local-installer"
 CLIENT_REQUIREMENT="${MANIS_CLIENT_REQUIREMENT:-identifier \"$HELPERCTL_ID\"}"
 PARENT_REQUIREMENT="${MANIS_PARENT_REQUIREMENT:-identifier \"dev.manis.app\"}"
 MIHOMO_SOURCE="${MANIS_MIHOMO_BINARY:-}"
-BUNDLE_VERSION="${MANIS_BUNDLE_VERSION:-0.1.0}"
+BUNDLE_VERSION="${MANIS_BUNDLE_VERSION:-3.0.0}"
 BUNDLE_BUILD="${MANIS_BUNDLE_BUILD:-1}"
 CARGO_BUILD_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 
@@ -64,7 +64,17 @@ if [[ -n "${MANIS_CODESIGN_IDENTITY:-}" ]]; then
   esac
 fi
 
-MANIS_BUILD_VERSION="$BUNDLE_VERSION" CARGO_TARGET_DIR="$CARGO_BUILD_DIR" cargo build -p manis-ui --release --locked
+MANIS_BUILD_VERSION="$BUNDLE_VERSION" CARGO_TARGET_DIR="$CARGO_BUILD_DIR" cargo build -p manis-ffi --release --locked
+
+SWIFT_SCRATCH_DIR="$BUILD_ROOT/swift-build"
+swift build \
+  --package-path "$ROOT_DIR/apps/macos" \
+  --scratch-path "$SWIFT_SCRATCH_DIR" \
+  -c release \
+  -Xlinker "$CARGO_BUILD_DIR/release/libmanis_ffi.a" \
+  -Xlinker -framework -Xlinker SystemConfiguration \
+  -Xlinker -framework -Xlinker Security
+SWIFT_BIN_DIR="$(swift build --package-path "$ROOT_DIR/apps/macos" --scratch-path "$SWIFT_SCRATCH_DIR" -c release --show-bin-path)"
 
 mkdir -p "$MACOS_DIR" "$LAUNCH_DAEMONS_DIR" "$HELPER_TOOLS_DIR" "$MIHOMO_RESOURCES_DIR"
 
@@ -73,7 +83,7 @@ plutil -replace CFBundleShortVersionString -string "$BUNDLE_VERSION" "$CONTENTS_
 plutil -replace CFBundleVersion -string "$BUNDLE_BUILD" "$CONTENTS_DIR/Info.plist"
 plutil -insert ManisParentCodeSigningRequirement -string "$PARENT_REQUIREMENT" "$CONTENTS_DIR/Info.plist"
 plutil -insert ManisHelperInstallMode -string "$HELPER_INSTALL_MODE" "$CONTENTS_DIR/Info.plist"
-cp "$CARGO_BUILD_DIR/release/manis-ui" "$MACOS_DIR/Manis"
+cp "$SWIFT_BIN_DIR/Manis" "$MACOS_DIR/Manis"
 
 ICONSET_DIR="$BUILD_ROOT/Manis.iconset"
 mkdir -p "$ICONSET_DIR"

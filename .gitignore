@@ -37,3 +37,6 @@ relay-generated.*
 # Local secrets and stale packaging output
 /manis.toml
 /packaging/android/
+/packaging/archlinux/pkg/
+/packaging/archlinux/src/
+/apps/macos/.build/

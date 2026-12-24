@@ -12,7 +12,8 @@ use crate::{
         SelectPolicyData, SelectPolicyParams, SetRoutingModeData, SetRoutingModeParams, StatusData,
         TrafficParams, audit_routes, build_config_summary, build_dns_query_data, build_rules_data,
         build_traffic_data, explain_route, filter_connections, filter_logs, needs_dns_resolution,
-        parse_routing_mode, redact_url_host, strategy_wire_name, validate_config,
+        parse_routing_mode, redact_proxy_dns_hosts, redact_url_host, strategy_wire_name,
+        validate_config,
     },
     mihomo::{self, ControllerState},
 };
@@ -168,6 +169,7 @@ impl ManisApp {
         )
     }
 
+    #[allow(clippy::too_many_lines)]
     fn control_policies(&self) -> ControlResponse {
         let groups = if self.catalog.is_some() {
             self.policy_groups()
@@ -177,13 +179,13 @@ impl ManisApp {
                 })
                 .map(|group| {
                     let selected = self.selected_node_for_policy(group);
-                    let latency_ms = selected.and_then(|node| {
-                        self.resolved_policy_exit_latency(
-                            &node.name,
-                            node.latency_ms.map(u64::from),
-                        )
-                        .0
-                    });
+                    let (latency_ms, latency_measured_at_unix_secs) =
+                        selected.map_or((None, None), |node| {
+                            self.resolved_policy_exit_latency(
+                                &node.name,
+                                node.latency_ms.map(u64::from),
+                            )
+                        });
                     let strategy = match group.kind {
                         PolicyGroupKind::Selector => "manual",
                         PolicyGroupKind::UrlTest => "latency",
@@ -194,14 +196,23 @@ impl ManisApp {
                     let candidates = group
                         .nodes
                         .iter()
-                        .map(|node| PolicyCandidateData {
-                            name: node.name.clone(),
-                            kind: match node.kind {
-                                PolicyCandidateKind::PolicyGroup => "policy_group".to_owned(),
-                                PolicyCandidateKind::Node => "node".to_owned(),
-                            },
-                            latency_ms: node.latency_ms.map(u64::from),
-                            alive: node.alive,
+                        .map(|node| {
+                            let (cand_ms, cand_measured) = self.resolved_policy_exit_latency(
+                                &node.name,
+                                node.latency_ms.map(u64::from),
+                            );
+                            PolicyCandidateData {
+                                name: node.name.clone(),
+                                kind: match node.kind {
+                                    PolicyCandidateKind::PolicyGroup => "policy_group".to_owned(),
+                                    PolicyCandidateKind::Node => "node".to_owned(),
+                                },
+                                latency_ms: cand_ms,
+                                latency_measured_at_unix_secs: cand_measured,
+                                exit_ip: self.exit_ip_label(&node.name).map(str::to_owned),
+                                protocol: None,
+                                alive: node.alive,
+                            }
                         })
                         .collect();
                     PolicyGroupData {
@@ -215,6 +226,9 @@ impl ManisApp {
                             .policy_target(&group.name)
                             .map(str::to_owned),
                         latency_ms,
+                        latency_measured_at_unix_secs,
+                        exit_ip: selected
+                            .and_then(|node| self.exit_ip_label(&node.name).map(str::to_owned)),
                         candidates,
                     }
                 })
@@ -234,6 +248,9 @@ impl ManisApp {
                                 PolicyCandidateKind::Node => "node".to_owned(),
                             },
                             latency_ms: node.latency_ms.map(u64::from),
+                            latency_measured_at_unix_secs: None,
+                            exit_ip: None,
+                            protocol: None,
                             alive: node.alive,
                         })
                         .collect::<Vec<_>>();
@@ -253,6 +270,8 @@ impl ManisApp {
                         current,
                         saved_target,
                         latency_ms: None,
+                        latency_measured_at_unix_secs: None,
+                        exit_ip: None,
                         candidates,
                     }
                 })
@@ -556,6 +575,8 @@ impl ManisApp {
                 enabled: sub.enabled,
                 url_host: sub.source.expose_to(redact_url_host),
                 proxy_dns_count: sub.proxy_server_nameservers.len(),
+                custom_proxy_dns: false,
+                proxy_dns_hosts: redact_proxy_dns_hosts(&sub.proxy_server_nameservers),
             })
             .collect();
         ControlResponse::ok(
@@ -572,5 +593,89 @@ impl ManisApp {
                 remote_rule_source_count: self.rule_sources.sources.len(),
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use gpui::AppContext as _;
+
+    use crate::control_api::{
+        ControlRequest, ExplainParams, ResponseSource, SetRoutingModeParams, protocol,
+    };
+
+    fn temp_store(label: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "manis-ui-control-test-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp store");
+        dir
+    }
+
+    #[gpui::test]
+    fn live_manis_app_control_requests_round_trip(cx: &mut gpui::TestAppContext) {
+        let store = temp_store("live-app");
+        let app = cx.new(|_cx| {
+            crate::ManisApp::with_fixture_controller_and_subscription_store(
+                "http://127.0.0.1:9090",
+                store.clone(),
+            )
+        });
+
+        let status = cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.handle_control_request(ControlRequest::Status, cx)
+            })
+        });
+        assert!(status.ok, "{status:?}");
+        assert_eq!(status.source, ResponseSource::LiveDaemon);
+
+        let policies = cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.handle_control_request(ControlRequest::Policies, cx)
+            })
+        });
+        assert!(policies.ok, "{policies:?}");
+
+        let mode_switch = cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.handle_control_request(
+                    ControlRequest::SetRoutingMode(SetRoutingModeParams {
+                        mode: "global".to_owned(),
+                    }),
+                    cx,
+                )
+            })
+        });
+        assert!(mode_switch.ok, "{mode_switch:?}");
+
+        let explain = cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.handle_control_request(
+                    ControlRequest::Explain(ExplainParams {
+                        target: "api.openai.com".to_owned(),
+                        process: None,
+                        process_path: None,
+                        port: Some(443),
+                    }),
+                    cx,
+                )
+            })
+        });
+        assert!(explain.ok, "{explain:?}");
+        let explain_data: protocol::ExplainData =
+            serde_json::from_value(explain.data.expect("data")).expect("decode explain");
+        assert_eq!(explain_data.routing_mode, "global");
+
+        fs::remove_dir_all(&store).expect("cleanup");
     }
 }

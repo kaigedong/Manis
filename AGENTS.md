@@ -8,11 +8,16 @@ Concise architectural rules, invariants, and verification commands for AI coding
 |---|---|
 | `crates/manis-core` | Pure domain model (`PolicyCatalog`, `PolicyGroup`, `PolicyNode`, `RoutingMode`, `ProxyMode`, `PolicyWorkspaceState`). No UI or I/O. |
 | `crates/manis-profile` | Pure Mihomo YAML compiler, VLESS/subscription parsers, rule normalization, and private-file helpers (`write_private_atomic` for **loose runtime/cache files**, NOT `config.jsonc`). |
-| `crates/manis-mihomo` | Read/write HTTP & Unix-socket Mihomo controller client (`/version`, `/proxies`, `/configs`, `/connections`, delay probes). |
+| `crates/manis-mihomo` | Read/write HTTP & Unix-socket Mihomo controller client (`/version`, `/proxies`, `/configs`, `/connections`, `/dns/query`, delay probes). |
 | `crates/manis-engine` | Managed Mihomo process lifecycle, readiness polling, and safe shutdown. |
+| `crates/manis-service` | Pure-Rust headless control plane (`ManisService`, `config_jsonc` v2, `local_state`, routing Explain/DNS/Audit/Traffic, `core_update`, `single_instance`, `system_proxy`, and local Unix-socket `control_api`). Zero UI framework dependency. |
+| `crates/manis-cli` | Headless Agent CLI (13 subcommands) & stdio JSON-RPC 2.0 MCP server (`manis mcp`), shared across standalone `manis` and desktop binaries. |
+| `crates/manis-ffi` | Audited C-ABI bridge (`include/manis_ffi.h`, `ManisServiceHandle`, `ManisDesktopHandle`, `manis_try_run_cli`) for native macOS/iOS Swift frontends. |
 | `crates/manis-linux-helper` | Privileged Linux TUN/DNS helper binary (strict authorization boundaries). |
-| `crates/manis-android` | Android JNI / UniFFI bridge for the Kotlin app under `android/`. |
-| `crates/manis-ui` | GPUI desktop app (`ManisApp`), settings/topology views, `config_jsonc` persistence, `core_update` / `app_update`, local Control API (`control_api`), Agent CLI (`cli`), and built-in stdio MCP server (`mcp`). |
+| `crates/manis-android` | Android JNI bridge backed by `manis-service` for the native Jetpack Compose + Material 3 app under `android/`. |
+| `crates/manis-gtk` | Native Linux desktop UI built with Rust `GTK4` + `Libadwaita` + `ksni` StatusNotifierItem tray (GNOME & Wayland/Hyprland tiling-aware). |
+| `apps/macos/` | Native macOS `SwiftUI` app (`ManisMac` + reusable `ManisKit`, macOS 13.0+ compatible, `NavigationSplitView` + `MenuBarExtra(.window)`) linked against `libmanis_ffi.a`. |
+| `crates/manis-ui` | Windows GPUI desktop shell (`ManisApp`) & visual snapshot fixture harness (`--example snapshot --features snapshot-fixtures`). |
 
 Reference docs:
 - Product contract: `docs/PRODUCT.md`
@@ -24,8 +29,8 @@ Reference docs:
 
 1. **`unsafe_code = "forbid"`** workspace-wide, and **`clippy::pedantic` with `-D warnings`** in CI. Always run `cargo clippy --workspace --all-targets -- -D warnings`.
 2. **Persistence rule — portable `config.jsonc` vs per-device `local-state.json` & loose files**:
-   - All portable proxy & routing configuration (subscriptions without `lastSuccess`, single nodes, policy groups, ordered `rules` pipeline of manual/remote/local groups without `lastSuccess`, `final` fallback, custom `proxyDns`, `routing.mode`) MUST be read and written through `crate::config_jsonc` (`config.jsonc`, `manis-config-v2`). Copying `config.jsonc` alone to another machine must be sufficient to boot and auto-populate caches.
-   - All per-device state (UI `language`, `startup` preferences, `nodeSelections`, local `tailscale` identity/config, and per-device `subscriptionLastSuccess` / `ruleLastSuccess` sync timestamps) MUST be read and written through `crate::local_state` (`cache/local-state.json`, `0o600` private atomic file) so device-local identity never leaks into exported configs.
+   - All portable proxy & routing configuration (subscriptions without `lastSuccess`, single nodes, policy groups, ordered `rules` pipeline of manual/remote/local groups without `lastSuccess`, `final` fallback, custom `proxyDns`, `routing.mode`) MUST be read and written through `manis_service::config_jsonc` (`config.jsonc`, `manis-config-v2`). Copying `config.jsonc` alone to another machine must be sufficient to boot and auto-populate caches.
+   - All per-device state (UI `language`, `startup` preferences, `nodeSelections`, local `tailscale` identity/config, and per-device `subscriptionLastSuccess` / `ruleLastSuccess` sync timestamps) MUST be read and written through `manis_service::local_state` (`cache/local-state.json`, `0o600` private atomic file) so device-local identity never leaks into exported configs.
    - NEVER call `manis_profile::write_private_atomic` directly for configuration entries. Reserve `manis_profile::write_private_atomic` strictly for runtime/cache/device-state/generated YAML files (`mihomo/`, `qx-rule-cache/`, `cache/local-state.json`, `cache/ui-state.json`, `cache/`, backups).
 3. **Authoritative policy selection**:
    - `PolicyGroup.target` on `self.catalog` is the authoritative runtime/synced target for UI rendering (`selected_node_for_policy`). Always keep `self.workspace` in sync via `PolicyWorkspaceState::set_selection_for`, and re-apply `self.managed_policies.node_selections` during refreshed snapshots (`apply_refreshed_policy_snapshot`).
@@ -39,7 +44,7 @@ Reference docs:
 
 ## 3. Agent Surface (`manis` CLI & MCP)
 
-The `manis-ui` / `manis` binary launches the GPUI desktop app with no arguments and acts as a headless Agent CLI when passed a subcommand:
+The `manis` / `manis-gtk` / `Manis.app/Contents/MacOS/Manis` / `manis-ui` binaries launch the platform's native desktop app with no arguments and share the identical `manis-cli` headless Agent CLI when passed a subcommand:
 - `manis status --json` — runtime, version, proxy/routing mode, connection counts
 - `manis policies --json` — policy groups, strategies, current exits, candidates, latencies
 - `manis connections [--host ...] [--process ...] [--limit N] --json` — live connections

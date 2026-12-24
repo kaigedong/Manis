@@ -1,0 +1,93 @@
+use crate::localization::LocalizedText;
+
+pub const TITLE: LocalizedText = LocalizedText::new("Configuration editor", "配置编辑器");
+pub const EDIT: LocalizedText = LocalizedText::new("Open configuration", "打开配置");
+pub const EDITOR_TITLE: LocalizedText = LocalizedText::new("Edit configuration", "编辑配置");
+pub const LOADING_CURRENT: LocalizedText =
+    LocalizedText::new("Loading current configuration…", "正在读取当前配置…");
+pub const EDIT_FAILED: LocalizedText = LocalizedText::new(
+    "Could not read the current configuration. Check file access permissions and size limits.",
+    "无法读取当前配置，请检查文件访问权限及大小限制。",
+);
+pub const VALIDATE: LocalizedText = LocalizedText::new("Validate and preview", "校验并预览");
+pub const BACK_TO_EDIT: LocalizedText = LocalizedText::new("Back to editing", "返回修改");
+pub const COPY_ALL: LocalizedText = LocalizedText::new("Copy all", "复制全部");
+pub const PASTE_REPLACE: LocalizedText = LocalizedText::new("Paste and replace", "粘贴并替换");
+pub const COPIED: LocalizedText = LocalizedText::new("Configuration copied.", "配置已复制。");
+pub const PASTED: LocalizedText = LocalizedText::new(
+    "Clipboard content replaced the editor text. Validate it before applying.",
+    "已用剪贴板内容替换编辑器文本，请先校验再应用。",
+);
+pub const CLIPBOARD_EMPTY: LocalizedText =
+    LocalizedText::new("The clipboard does not contain text.", "剪贴板中没有文本。");
+pub const SENSITIVE: LocalizedText = LocalizedText::new(
+    "Includes subscription URLs and node passwords in plain text. Keep copied content private and only paste configurations you trust.",
+    "配置包含明文订阅链接和节点密码。请妥善保管复制的内容，并且只粘贴可信配置。",
+);
+pub const PREVIEW: LocalizedText = LocalizedText::new("Configuration preview", "配置预览");
+pub const REPLACE_NOTICE: LocalizedText = LocalizedText::new(
+    "This replaces the current configuration, including any empty sections. Manis will turn off the proxy, stop the core, back up the old configuration, apply the changes and restart.",
+    "将完整替换当前配置（包括空白的部分），不会合并。Manis 会关闭代理、停止内核，自动备份旧配置，再应用更改并重启。",
+);
+pub const REPLACE: LocalizedText = LocalizedText::new("Replace and restart", "替换并重启");
+pub const SUBSCRIPTIONS: LocalizedText = LocalizedText::new("Subscriptions", "订阅来源");
+pub const NODES: LocalizedText = LocalizedText::new("Saved nodes", "单独保存的节点");
+pub const GROUPS: LocalizedText = LocalizedText::new("Policy groups", "策略组");
+pub const RULE_SOURCES: LocalizedText = LocalizedText::new("Rule sources", "规则来源");
+pub const MANUAL_RULES: LocalizedText = LocalizedText::new("Manual rules", "手动规则");
+pub const EDIT_CANCELLED: LocalizedText =
+    LocalizedText::new("Configuration editing cancelled.", "已取消修改配置。");
+pub const READING: LocalizedText = LocalizedText::new("Validating configuration…", "正在校验配置…");
+pub const APPLYING: LocalizedText = LocalizedText::new(
+    "Backing up and applying. Please wait…",
+    "正在备份并应用，请稍候…",
+);
+pub const APPLIED: LocalizedText = LocalizedText::new(
+    "Configuration applied. Restarting Manis…",
+    "配置已应用，正在重启 Manis…",
+);
+pub const SHOW_BACKUP: LocalizedText = LocalizedText::new("Show automatic backup", "查看自动备份");
+pub const SHOW_BACKUPS: LocalizedText =
+    LocalizedText::new("Show automatic backups", "查看自动备份");
+pub const DONE: LocalizedText = LocalizedText::new("Done", "完成");
+pub const BUSY: LocalizedText = LocalizedText::new(
+    "Wait for the current configuration change to finish, then try again.",
+    "请等待正在进行的配置更改完成后重试。",
+);
+pub const NO_STORE: LocalizedText = LocalizedText::new(
+    "The local configuration directory is unavailable.",
+    "本地配置目录不可用。",
+);
+pub const INVALID: LocalizedText = LocalizedText::new(
+    "The configuration format is invalid or unsupported. No configuration was changed.",
+    "配置格式无效或版本不支持。当前配置未改动。",
+);
+pub const INVALID_VALUES: LocalizedText = LocalizedText::new(
+    "The configuration contains invalid values or references. No configuration was changed.",
+    "配置包含无效字段或引用。当前配置未改动。",
+);
+pub const TOO_LARGE: LocalizedText = LocalizedText::new(
+    "The configuration exceeds the size limit. No configuration was changed.",
+    "配置超过大小限制。当前配置未改动。",
+);
+pub const REMOTE_RULE_UNAVAILABLE: LocalizedText = LocalizedText::new(
+    "Could not download a remote rule source. Check its URL and network access, then retry. No configuration was changed.",
+    "无法下载远程规则来源。请检查 URL 和网络后重试。当前配置未改动。",
+);
+pub const VALIDATION_UNAVAILABLE: LocalizedText = LocalizedText::new(
+    "Could not validate the configuration because local storage is unavailable. No configuration was changed.",
+    "本地存储不可用，无法校验配置。当前配置未改动。",
+);
+pub const STOP_FAILED: LocalizedText = LocalizedText::new(
+    "Could not safely stop the proxy or core. Applying was cancelled; your configuration is unchanged.",
+    "无法安全关闭代理或停止内核，已取消应用；当前配置未改动。",
+);
+pub const RESTORE_FAILED: LocalizedText = LocalizedText::new(
+    "Applying the configuration failed. Check the automatic backup before restarting the core.",
+    "应用配置失败。请检查自动备份后再启动内核。",
+);
+pub const ROLLBACK_FAILED: LocalizedText = LocalizedText::new(
+    "Applying and automatic rollback both failed. Keep the core stopped and open the automatic backup to recover your previous configuration.",
+    "应用配置及自动回滚均失败。请保持内核停止，并打开自动备份恢复原配置。",
+);
+pub const LOCAL_RULE_GROUPS: LocalizedText = LocalizedText::new("Local rule groups", "本地规则组");

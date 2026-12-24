@@ -6,6 +6,9 @@ on:
     paths:
       - "android/**"
       - "crates/manis-android/**"
+      - "crates/manis-service/**"
+      - "crates/manis-mihomo/**"
+      - "crates/manis-engine/**"
       - "crates/manis-profile/**"
       - "crates/manis-core/**"
       - "Cargo.toml"
@@ -16,6 +19,9 @@ on:
     paths:
       - "android/**"
       - "crates/manis-android/**"
+      - "crates/manis-service/**"
+      - "crates/manis-mihomo/**"
+      - "crates/manis-engine/**"
       - "crates/manis-profile/**"
       - "crates/manis-core/**"
       - "Cargo.toml"

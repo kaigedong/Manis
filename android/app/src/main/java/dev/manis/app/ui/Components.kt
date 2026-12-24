@@ -20,6 +20,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -101,8 +109,8 @@ fun ManisCard(
         border = BorderStroke(1.dp, borderColor ?: colors.outlineSubtle),
     ) {
         Column(
-            Modifier.padding(ManisDimens.spaceLg),
-            verticalArrangement = Arrangement.spacedBy(ManisDimens.spaceMd),
+            Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             content = content,
         )
     }
@@ -203,13 +211,10 @@ fun ManisButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val shape = CircleShape
+    val shape = RoundedCornerShape(ManisDimens.radiusControl)
     val contentPadding = PaddingValues(
-        horizontal = if (LocalManisTightActions.current) {
-            ManisDimens.spaceMd
-        } else {
-            ManisDimens.spaceXl
-        },
+        horizontal = if (LocalManisTightActions.current) 10.dp else 14.dp,
+        vertical = 0.dp,
     )
     val colors = ButtonDefaults.buttonColors(
         containerColor = MaterialTheme.colorScheme.primary,
@@ -225,7 +230,7 @@ fun ManisButton(
             colors = colors,
             contentPadding = contentPadding,
         ) {
-            Text(label, style = ManisType.label, maxLines = 1)
+            Text(label, style = ManisType.label.copy(fontSize = 13.sp), maxLines = 1)
         }
     } else {
         FilledTonalButton(
@@ -236,9 +241,41 @@ fun ManisButton(
             colors = tonalColors,
             contentPadding = contentPadding,
         ) {
-            Text(label, style = ManisType.label, maxLines = 1)
+            Text(label, style = ManisType.label.copy(fontSize = 13.sp), maxLines = 1)
         }
     }
+}
+
+@Composable
+fun ManisPrimaryButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    ManisButton(
+        label = label,
+        modifier = modifier,
+        primary = true,
+        enabled = enabled,
+        onClick = onClick,
+    )
+}
+
+@Composable
+fun ManisSecondaryButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    ManisButton(
+        label = label,
+        modifier = modifier,
+        primary = false,
+        enabled = enabled,
+        onClick = onClick,
+    )
 }
 
 /** A list row: title, supporting text and an optional trailing value. */
@@ -1062,7 +1099,7 @@ fun ManisSegmented(
     val dark = colors.surfaceBase.luminance() < 0.5f
     Row(
         modifier = modifier
-            .height(40.dp)
+            .height(36.dp)
             .clip(RoundedCornerShape(ManisDimens.radiusControl))
             .background(colors.surfaceLow)
             .border(1.dp, colors.outlineSubtle, RoundedCornerShape(ManisDimens.radiusControl))
@@ -1075,7 +1112,7 @@ fun ManisSegmented(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(
                         if (selected) {
                             if (dark) colors.surfaceHigh else colors.surfaceElevated
@@ -1088,7 +1125,7 @@ fun ManisSegmented(
             ) {
                 Text(
                     option,
-                    style = ManisType.label,
+                    style = ManisType.label.copy(fontSize = 13.sp),
                     color = if (selected) colors.textPrimary else colors.textSecondary,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
@@ -1096,6 +1133,87 @@ fun ManisSegmented(
                 )
             }
         }
+    }
+}
+
+/** Shared modal bottom sheet for editing subscriptions, nodes, policy groups, and routing rules. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun EditorSheet(
+    title: String,
+    subtitle: String? = null,
+    onDismiss: () -> Unit,
+    footer: @Composable RowScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = LocalManisColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = ManisDimens.radiusSheet, topEnd = ManisDimens.radiusSheet),
+        containerColor = colors.surfaceOverlay,
+        contentColor = colors.textPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .padding(horizontal = ManisDimens.spaceLg),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = ManisType.dialogTitle.copy(fontSize = 18.sp), color = colors.textPrimary)
+                if (!subtitle.isNullOrBlank()) {
+                    ManisMeta(subtitle, maxLines = 2)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = content,
+            )
+            CompositionLocalProvider(LocalManisTightActions provides true) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = footer,
+                )
+            }
+        }
+    }
+}
+
+/** Compact inline chip button used by Tailscale and secondary detail cards. */
+@Composable
+internal fun SmallChipAction(
+    label: String,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = LocalManisColors.current
+    val bg = if (danger) colors.statusErrorSoft else colors.surfaceLow
+    val fg = if (danger) colors.statusError else colors.actionPrimary
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(ManisDimens.radiusBadge))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = ManisType.metadata.copy(fontWeight = FontWeight.SemiBold),
+            color = fg,
+            maxLines = 1,
+        )
     }
 }
 

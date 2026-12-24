@@ -1,0 +1,4 @@
+module CManisFFI {
+    header "manis_ffi.h"
+    export *
+}

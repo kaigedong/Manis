@@ -366,9 +366,7 @@ impl ManisApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let failure = match self.runtime.managed_health() {
-            #[cfg(any(test, feature = "snapshot-fixtures"))]
-            Ok(ManagedRuntimeHealth::NotManaged) => return false,
-            Ok(ManagedRuntimeHealth::Running) => return false,
+            Ok(ManagedRuntimeHealth::NotManaged | ManagedRuntimeHealth::Running) => return false,
             Ok(ManagedRuntimeHealth::Stopped) => self
                 .language()
                 .localized(copy::app::THE_MANIS_MANAGED_KERNEL_STOPPED_UNEXPECTEDLY)

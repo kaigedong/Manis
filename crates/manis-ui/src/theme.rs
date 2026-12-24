@@ -1,10 +1,10 @@
 #![allow(clippy::unreadable_literal)]
 
-//! Manis UI 2.0 tokens: "Obsidian & Alabaster — Swiss Precision Routing".
+//! Manis UI 3.0 tokens: "Arctic Slate & Deep Carbon".
 //!
-//! `design-system/manis/tokens.json` is the single source of truth for both the desktop GPUI
-//! application and the Android Compose application. Keep this file a literal projection of it;
-//! a colour that exists here but not there is a design regression, not a local tweak.
+//! `design-system/manis/tokens.json` is the single source of truth across macOS (`SwiftUI`),
+//! Linux (`GTK4` + `Libadwaita`), Android (`Jetpack Compose`), and Windows (`GPUI`). Keep this
+//! file a literal projection of it; a colour that exists here but not there is a design regression.
 
 use gpui::{FontWeight, Pixels, Rgba, px, rgb, rgba};
 use gpui_component::{Theme as ComponentTheme, ThemeMode};
@@ -63,85 +63,85 @@ pub(crate) struct Theme {
 impl Theme {
     pub(crate) fn light() -> Self {
         Self {
-            // Warm architectural plaster: canvas #F7F6F3, white cards, a 1px warm stone hairline.
-            window_backdrop: rgb(0xf7f6f3),
-            surface_base: rgb(0xf7f6f3),
-            surface_low: rgb(0xf1efea),
-            surface_high: rgb(0xe6e3dc),
+            // Arctic Slate: #F5F6F8 canvas, pure white elevated cards, crisp hairline borders.
+            window_backdrop: rgb(0xf5f6f8),
+            surface_base: rgb(0xf5f6f8),
+            surface_low: rgb(0xeef0f4),
+            surface_high: rgb(0xe2e5ec),
             surface_overlay: rgb(0xffffff),
-            surface_chrome: rgb(0xefece6),
+            surface_chrome: rgb(0xedeff3),
             surface_elevated: rgb(0xffffff),
-            text_primary: rgb(0x141413),
-            text_secondary: rgb(0x4e4d49),
-            text_tertiary: rgb(0x5e5c57),
-            outline_subtle: rgb(0xe5e2dc),
-            outline_strong: rgb(0x8b8881),
-            action_primary: rgb(0x2b4eff),
-            action_primary_hover: rgb(0x1f3ee0),
-            action_primary_active: rgb(0x1732bd),
+            text_primary: rgb(0x0f172a),
+            text_secondary: rgb(0x334155),
+            text_tertiary: rgb(0x475569),
+            outline_subtle: rgb(0xdce0e8),
+            outline_strong: rgb(0x707b8e),
+            action_primary: rgb(0x4338ca),
+            action_primary_hover: rgb(0x3730a3),
+            action_primary_active: rgb(0x312e81),
             action_on_primary: rgb(0xffffff),
             action_soft: rgb(0xeef2ff),
-            text_selection: rgba(0x2b4eff5c),
-            button_bg: rgb(0xf4f3ef),
-            button_hover: rgb(0xeae7e0),
-            button_active: rgb(0xdfdcd3),
-            focus_ring: rgb(0x2b4eff),
-            modal_scrim: rgba(0x14141359),
+            text_selection: rgba(0x4f46e566),
+            button_bg: rgb(0xf1f3f7),
+            button_hover: rgb(0xe6e9f0),
+            button_active: rgb(0xdbe0ea),
+            focus_ring: rgb(0x4338ca),
+            modal_scrim: rgba(0x0f172a59),
             route_trace: rgb(0x6d28d9),
-            route_soft: rgb(0xf3eeff),
-            status_success: rgb(0x0e7a4b),
-            status_success_soft: rgb(0xe8f7f0),
-            status_warning: rgb(0x9a5504),
+            route_soft: rgb(0xf3e8ff),
+            status_success: rgb(0x0f763e),
+            status_success_soft: rgb(0xe8f8ee),
+            status_warning: rgb(0x924e04),
             status_warning_soft: rgb(0xfef5e7),
-            status_error: rgb(0xc81e1e),
+            status_error: rgb(0xc01b1b),
             status_error_soft: rgb(0xfef2f2),
-            danger_fill: rgb(0xc81e1e),
-            danger_hover: rgb(0xa61717),
-            danger_active: rgb(0x861212),
+            danger_fill: rgb(0xc01b1b),
+            danger_hover: rgb(0x9e1515),
+            danger_active: rgb(0x7f1111),
             danger_on: rgb(0xffffff),
             log_info: rgb(0x1d4ed8),
             log_debug: rgb(0x6d28d9),
-            log_trace: rgb(0x0f766e),
+            log_trace: rgb(0x0d7068),
         }
     }
 
     pub(crate) fn dark() -> Self {
         Self {
-            // True neutral obsidian: no cold-blue mud, no green cast.
-            window_backdrop: rgb(0x0d0d0f),
-            surface_base: rgb(0x0d0d0f),
-            surface_low: rgb(0x17171b),
-            surface_high: rgb(0x25252c),
-            surface_overlay: rgb(0x212127),
-            surface_chrome: rgb(0x141417),
-            surface_elevated: rgb(0x1c1c21),
-            text_primary: rgb(0xf4f4f6),
-            text_secondary: rgb(0xb4b4be),
-            text_tertiary: rgb(0x9a9aa6),
-            outline_subtle: rgb(0x2b2b33),
-            outline_strong: rgb(0x787886),
-            action_primary: rgb(0x6b8aff),
-            action_primary_hover: rgb(0x859fff),
-            action_primary_active: rgb(0xa1b5ff),
-            action_on_primary: rgb(0x0a0d18),
-            action_soft: rgb(0x1b2342),
-            text_selection: rgba(0x6b8aff7a),
-            button_bg: rgb(0x24242c),
-            button_hover: rgb(0x2e2e38),
-            button_active: rgb(0x383844),
-            focus_ring: rgb(0x859fff),
+            // Deep Carbon: #0B0C0F OLED canvas with precision layered charcoal surfaces.
+            window_backdrop: rgb(0x0b0c0f),
+            surface_base: rgb(0x0b0c0f),
+            surface_low: rgb(0x161920),
+            surface_high: rgb(0x212630),
+            surface_overlay: rgb(0x1b1f27),
+            surface_chrome: rgb(0x111318),
+            surface_elevated: rgb(0x14171d),
+            text_primary: rgb(0xf3f5f9),
+            text_secondary: rgb(0xb4bcc8),
+            text_tertiary: rgb(0x94a3b8),
+            outline_subtle: rgb(0x262b36),
+            outline_strong: rgb(0x737e91),
+            action_primary: rgb(0x818cf8),
+            action_primary_hover: rgb(0x939dfa),
+            action_primary_active: rgb(0xa5b4fc),
+            action_on_primary: rgb(0x0b0c0f),
+            action_soft: rgb(0x191d38),
+            text_selection: rgba(0x6366f18c),
+            button_bg: rgb(0x1f242e),
+            button_hover: rgb(0x292f3b),
+            button_active: rgb(0x333a48),
+            focus_ring: rgb(0x818cf8),
             modal_scrim: rgba(0x00000080),
             route_trace: rgb(0xc4b5fd),
-            route_soft: rgb(0x271f3d),
+            route_soft: rgb(0x231c38),
             status_success: rgb(0x4ade80),
-            status_success_soft: rgb(0x122b20),
+            status_success_soft: rgb(0x11291e),
             status_warning: rgb(0xfbbf24),
-            status_warning_soft: rgb(0x2e2312),
+            status_warning_soft: rgb(0x2b2111),
             status_error: rgb(0xf87171),
-            status_error_soft: rgb(0x331719),
-            danger_fill: rgb(0xc81e1e),
-            danger_hover: rgb(0xa61717),
-            danger_active: rgb(0x861212),
+            status_error_soft: rgb(0x301619),
+            danger_fill: rgb(0xc01b1b),
+            danger_hover: rgb(0x9e1515),
+            danger_active: rgb(0x7f1111),
             danger_on: rgb(0xffffff),
             log_info: rgb(0x93c5fd),
             log_debug: rgb(0xd8b4fe),
@@ -426,10 +426,10 @@ fn project_component_chrome(component: &mut ComponentTheme, theme: Theme) {
     component.progress_bar = theme.action_primary.into();
     component.slider_bar = theme.action_primary.into();
     component.slider_thumb = theme.action_primary.into();
-    component.switch = if theme.surface_base == rgb(0xf7f6f3) {
-        rgb(0xd0cdc6)
+    component.switch = if theme.is_dark() {
+        rgb(0x333a48)
     } else {
-        rgb(0x3a3a45)
+        rgb(0xcbd5e1)
     }
     .into();
     component.switch_thumb = theme.surface_elevated.into();

@@ -1,11 +1,15 @@
 [workspace]
 members = [
     "crates/manis-android",
+    "crates/manis-cli",
     "crates/manis-core",
     "crates/manis-engine",
+    "crates/manis-ffi",
+    "crates/manis-gtk",
     "crates/manis-linux-helper",
     "crates/manis-mihomo",
     "crates/manis-profile",
+    "crates/manis-service",
     "crates/manis-ui",
 ]
 resolver = "2"

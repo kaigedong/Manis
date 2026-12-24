@@ -39,8 +39,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.collectAsState
 import dev.manis.app.core.ControllerApi
 import dev.manis.app.core.CoreController
+import dev.manis.app.core.ManisServiceClient
 import dev.manis.app.core.TailscaleLogPhase
 import dev.manis.app.core.TailscaleLogState
 import dev.manis.app.data.DEFAULT_TAILSCALE_HOSTNAME
@@ -48,7 +50,6 @@ import dev.manis.app.data.MAX_TAILSCALE_SUBNETS
 import dev.manis.app.data.TAILSCALE_IPV4_CIDR
 import dev.manis.app.data.TAILSCALE_IPV6_CIDR
 import dev.manis.app.data.TailscaleConfig
-import dev.manis.app.data.Workspace
 import dev.manis.app.data.isValidTailscaleAuthKey
 import dev.manis.app.data.isValidTailscaleExitNode
 import dev.manis.app.data.normalizeTailscaleCidr
@@ -79,7 +80,18 @@ internal fun TailscaleSubpage(
     val colors = LocalManisColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val saved = Workspace.config.value.tailscale
+    val serviceSnap by ManisServiceClient.snapshot.collectAsState()
+    val ts = serviceSnap.config.tailscale
+    val saved = remember(ts) {
+        TailscaleConfig(
+            enabled = ts.enabled,
+            authKey = if (ts.hasAuthKey) "<configured>" else null,
+            hostname = ts.hostname,
+            controlUrl = ts.controlUrl,
+            subnetCidrs = ts.subnetCidrs,
+            exitNode = ts.exitNode,
+        )
+    }
 
     var activeTab by rememberSaveable {
         mutableIntStateOf(if (saved.enabled || !saved.authKey.isNullOrBlank()) 0 else 1)
@@ -243,28 +255,34 @@ internal fun TailscaleSubpage(
             subnets
         }
 
-        val next = TailscaleConfig(
-            enabled = true,
-            authKey = resolvedKey,
-            hostname = resolvedHost,
-            controlUrl = resolvedControl,
-            subnetCidrs = finalSubnets,
-            exitNode = resolvedExit,
-        )
-        Workspace.update { it.copy(tailscale = next) }
-        applyWorkspace(context)
-        authKeyDraft = ""
-        subnetInput = ""
-        activeTab = 0
-        probeToken += 1
-        onMessage(tr("Tailscale 配置已保存并应用", "Tailscale settings saved and applied"))
+        val nextAuthKey = authKeyDraft.trim().takeIf { it.isNotEmpty() }
+        scope.launch {
+            val res = ManisServiceClient.setTailscale(
+                enabled = true,
+                authKey = nextAuthKey,
+                hostname = resolvedHost,
+                controlUrl = resolvedControl ?: "",
+                exitNode = resolvedExit ?: "",
+                subnetCidrs = finalSubnets,
+            )
+            if (res.ok) {
+                reloadVpnIfActive(context)
+                authKeyDraft = ""
+                subnetInput = ""
+                activeTab = 0
+                probeToken += 1
+                onMessage(tr("Tailscale 配置已保存并应用", "Tailscale settings saved and applied"))
+            } else {
+                formError = res.errorMessage ?: tr("保存 Tailscale 配置失败", "Failed to save Tailscale settings")
+            }
+        }
     }
 
     fun toggleEnabled(nextEnabled: Boolean) {
         formError = null
         if (nextEnabled) {
             val typedKey = authKeyDraft.trim().isNotEmpty()
-            if (saved.authKey.isNullOrBlank() && saved.isEmptyDefault && !typedKey) {
+            if (!ts.hasAuthKey && saved.isEmptyDefault && !typedKey) {
                 activeTab = 1
                 firstSetupNotice = true
                 return
@@ -275,16 +293,28 @@ internal fun TailscaleSubpage(
             }
         }
         firstSetupNotice = false
-        Workspace.update { it.copy(tailscale = it.tailscale.copy(enabled = nextEnabled)) }
-        applyWorkspace(context)
-        if (nextEnabled) {
-            activeTab = 0
-            probeToken += 1
-            onMessage(tr("已开启内置 Tailscale", "Built-in Tailscale enabled"))
-        } else {
-            assignedIp = null
-            logState = TailscaleLogState()
-            onMessage(tr("已关闭内置 Tailscale", "Built-in Tailscale disabled"))
+        scope.launch {
+            val res = ManisServiceClient.setTailscale(
+                enabled = nextEnabled,
+                hostname = saved.hostname,
+                controlUrl = saved.controlUrl,
+                exitNode = saved.exitNode,
+                subnetCidrs = saved.subnetCidrs,
+            )
+            if (res.ok) {
+                reloadVpnIfActive(context)
+                if (nextEnabled) {
+                    activeTab = 0
+                    probeToken += 1
+                    onMessage(tr("已开启内置 Tailscale", "Built-in Tailscale enabled"))
+                } else {
+                    assignedIp = null
+                    logState = TailscaleLogState()
+                    onMessage(tr("已关闭内置 Tailscale", "Built-in Tailscale disabled"))
+                }
+            } else {
+                onMessage(res.errorMessage ?: tr("切换 Tailscale 状态失败", "Failed to toggle Tailscale"))
+            }
         }
     }
 

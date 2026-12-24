@@ -3,40 +3,22 @@
 #![allow(clippy::trivially_copy_pass_by_ref)]
 
 mod app;
-mod app_update;
 mod assets;
-mod auto_connect;
-mod autostart;
-mod brand;
-mod cli;
 mod components;
-mod config_backup;
-mod config_jsonc;
-mod control_api;
-mod core_update;
-mod diagnostics;
-mod kernel;
-#[cfg(target_os = "linux")]
-mod linux_privileged;
-mod local_state;
-mod localization;
-#[cfg(target_os = "macos")]
-mod macos_privileged;
-mod manual_rule;
-mod mcp;
-mod memory;
-mod mihomo;
-mod private_io;
-mod rule_source;
-mod single_instance;
 mod smooth_scroll;
-mod subscription;
 mod subscription_input;
-mod system_proxy;
-mod telemetry;
 mod theme;
 mod tray;
-mod update_common;
+
+#[cfg(test)]
+pub(crate) use manis_service::config_jsonc;
+#[cfg(target_os = "macos")]
+pub(crate) use manis_service::macos_privileged;
+pub(crate) use manis_service::{
+    app_update, auto_connect, autostart, brand, config_backup, control_api, core_update,
+    diagnostics, kernel, localization, manual_rule, memory, mihomo, rule_source, subscription,
+    system_proxy, telemetry,
+};
 
 pub use app::ManisApp;
 #[cfg(feature = "snapshot-fixtures")]
@@ -44,17 +26,67 @@ pub use app::windows::{
     AuxiliaryKind as UtilityWindowFixture, fixture_root as utility_window_fixture_root,
 };
 pub use assets::Assets;
-pub use cli::try_run_from_env as try_run_cli;
 #[cfg(feature = "snapshot-fixtures")]
 pub use components::button_gallery_fixture;
-pub use single_instance::SingleInstance;
-pub use single_instance::claim as claim_single_instance;
+pub use manis_cli::try_run_from_env as try_run_cli;
 pub use tray::{install as install_tray, install_control_api, open_window, show_or_open_window};
+
+/// GPUI wrapper around `manis_service::single_instance::SingleInstance`.
+pub struct SingleInstance(manis_service::single_instance::SingleInstance);
+
+struct GpuiInstanceLock {
+    _file: std::fs::File,
+}
+
+impl gpui::Global for GpuiInstanceLock {}
+
+impl SingleInstance {
+    /// Whether this process should continue starting the application.
+    #[must_use]
+    pub const fn is_primary(&self) -> bool {
+        self.0.is_primary()
+    }
+
+    /// Moves the single-instance lock into the GPUI application and listens for activation
+    /// requests from secondary launches.
+    pub fn install(self, cx: &mut gpui::App) {
+        let Some((directory, lock)) = self.0.into_parts() else {
+            return;
+        };
+        cx.set_global(GpuiInstanceLock { _file: lock });
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |cx| {
+            loop {
+                executor
+                    .timer(manis_service::single_instance::POLL_INTERVAL)
+                    .await;
+                let directory_for_check = directory.clone();
+                let activated = executor
+                    .spawn(async move {
+                        manis_service::single_instance::take_activation_request(
+                            &directory_for_check,
+                        )
+                    })
+                    .await;
+                if activated {
+                    cx.update(tray::show_or_open_window);
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+/// Claims the application-wide single-instance lock.
+#[must_use]
+pub fn claim_single_instance() -> SingleInstance {
+    SingleInstance(manis_service::single_instance::claim())
+}
 
 /// Returns the version embedded by the packaging workflow.
 #[must_use]
 pub fn version() -> &'static str {
-    app_update::current_version()
+    manis_service::version()
 }
 
 struct ManisRootView {

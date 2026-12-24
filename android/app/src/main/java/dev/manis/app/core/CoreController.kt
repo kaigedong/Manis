@@ -3,22 +3,15 @@ package dev.manis.app.core
 import android.content.Context
 import android.net.ConnectivityManager
 import dev.manis.app.data.AppLogBuffer
-import dev.manis.app.data.PROXY_DNS_SYSTEM
-import dev.manis.app.data.ProxyDnsSourceKind
-import dev.manis.app.data.RemoteRuleCache
-import dev.manis.app.data.SubscriptionCache
-import dev.manis.app.data.Workspace
-import dev.manis.app.data.effectiveProxyDns
 import java.io.File
 import java.security.SecureRandom
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * Owns the bundled Mihomo process for the lifetime of the VPN service.
  *
- * The VpnService descriptor stays open in the service, so a workspace change only restarts the
- * core: the tunnel never goes down and Android keeps routing through the same interface.
+ * All runtime files (`config.yaml`, `proxy_providers/`, `single_nodes/`, `tailscale/`, `core.log`)
+ * live inside `ManisServiceClient.mihomoDir(context)` (`filesDir/manis/mihomo`) so `ManisService`
+ * reads cached provider nodes seamlessly even while the VPN is disconnected.
  */
 internal object CoreController {
     const val MIXED_PORT = 7890
@@ -49,6 +42,10 @@ internal object CoreController {
     var summary: String = ""
         private set
 
+    @Volatile
+    var activeMixedPort: Int = MIXED_PORT
+        private set
+
     fun start(context: Context, descriptor: Int): Boolean =
         renderAndRun(context, descriptor, restart = false)
 
@@ -57,18 +54,22 @@ internal object CoreController {
 
     fun stop() {
         Native.stopCore()
+        ManisServiceClient.detachLiveControllerSync()
         running = false
     }
 
-    /** Deletes persisted `tailscaled.state` under app-private `filesDir/mihomo/tailscale`. */
+    /** Deletes persisted `tailscaled.state` under app-private `filesDir/manis/mihomo/tailscale`. */
     fun clearTailscaleState(context: Context): Boolean {
-        val stateDir = File(File(context.filesDir, "mihomo"), "tailscale")
-        return if (!stateDir.exists()) true else stateDir.deleteRecursively()
+        val stateDir = File(ManisServiceClient.mihomoDir(context), "tailscale")
+        val legacyDir = File(File(context.filesDir, "mihomo"), "tailscale")
+        val ok1 = if (!stateDir.exists()) true else stateDir.deleteRecursively()
+        val ok2 = if (!legacyDir.exists()) true else legacyDir.deleteRecursively()
+        return ok1 && ok2
     }
 
     /** Reads the latest `[Tailscale]` log status from Mihomo's `core.log`. */
     fun readTailscaleLogState(context: Context): TailscaleLogState {
-        val logFile = File(File(context.filesDir, "mihomo"), "core.log")
+        val logFile = File(ManisServiceClient.mihomoDir(context), "core.log")
         if (!logFile.isFile) return TailscaleLogState()
         val tail = runCatching {
             val maxBytes = 128 * 1024L
@@ -117,62 +118,37 @@ internal object CoreController {
         lastError = null
         android.util.Log.d("Manis", "renderAndRun restart=$restart")
         return try {
-            val dataDirectory = File(context.filesDir, "mihomo").apply { mkdirs() }
+            ManisServiceClient.ensureInitialized(context)
+            val dataDirectory = ManisServiceClient.mihomoDir(context)
             val config = File(dataDirectory, "config.yaml")
-            // Drop provider caches that no longer belong to the enabled subscription at this index;
-            // Mihomo will fetch the correct URL instead of loading another airport's nodes.
-            val currentConfig = Workspace.config.value
-            SubscriptionCache.prune(context, currentConfig)
-            RemoteRuleCache.prune(context, currentConfig)
-            val document = JSONObject(currentConfig.toJson())
-            // Inject cached remote rule list contents so manis-android compiles them into Mihomo YAML.
-            document.optJSONArray("remote_rule_sources")?.let { sources ->
-                for (i in 0 until sources.length()) {
-                    val item = sources.optJSONObject(i) ?: continue
-                    val id = item.optString("id")
-                    if (id.isNotBlank()) {
-                        item.put("content", RemoteRuleCache.readContent(context, id))
-                    }
-                }
-            }
-            val effectiveDns = effectiveProxyDns(currentConfig)
-            val customOrDiscovered = when (effectiveDns.source) {
-                ProxyDnsSourceKind.Custom -> effectiveDns.enabledUrls
-                ProxyDnsSourceKind.Subscription -> effectiveDns.enabledUrls
-                ProxyDnsSourceKind.Default -> emptyList()
-            }
-            if (customOrDiscovered.isNotEmpty()) {
-                document.put("system_dns", JSONArray(customOrDiscovered))
-            } else if (currentConfig.proxyDns == PROXY_DNS_SYSTEM) {
-                val resolvers = systemDns(context)
-                if (resolvers.isNotEmpty()) {
-                    document.put("system_dns", JSONArray(resolvers))
-                }
-            }
-            val envelope = Native.renderConfig(document.toString(), TUN_DESCRIPTOR)
-            val rendered = JSONObject(envelope)
-            config.writeText(rendered.getString("yaml"))
-            warnings = rendered.optJSONArray("warnings")?.let { array ->
-                (0 until array.length()).map(array::getString)
-            } ?: emptyList()
+
+            val renderedRes = ManisServiceClient.renderAndroidConfigSync(
+                dataDir = dataDirectory,
+                tunFd = TUN_DESCRIPTOR,
+                systemDns = systemDns(context),
+            )
+            val rendered = renderedRes.data
+                ?: error(renderedRes.errorMessage ?: "无法编译 Mihomo 配置，请检查订阅或单节点设置")
+
+            config.writeText(rendered.yaml)
+            warnings = rendered.warnings
+            activeMixedPort = rendered.mixedPort
             summary = buildString {
-                append(rendered.optInt("providers"))
+                append(rendered.providers)
                 append(" 个订阅 · ")
-                append(rendered.optInt("nodes"))
+                append(rendered.nodes)
                 append(" 个节点 · ")
-                append(rendered.optInt("rules"))
+                append(rendered.rules)
                 append(" 条规则")
             }
 
             val binary = File(context.applicationInfo.nativeLibraryDir, CORE_BINARY)
             check(binary.isFile) { "打包的 Mihomo 内核缺失（$CORE_BINARY）" }
 
-            // Android can restart the foreground service (for example after an install); never
-            // leave the previous core running when a new one is started.
             if (running) {
                 Native.stopCore()
             }
-            android.util.Log.d("Manis", "render ok rules=${rendered.optInt("rules")}")
+            android.util.Log.d("Manis", "render ok summary=$summary")
             secret = randomSecret()
             val pid = Native.startCore(
                 binary.absolutePath,
@@ -187,6 +163,11 @@ internal object CoreController {
                 lastError = "Mihomo 未能启动"
                 AppLogBuffer.error("Mihomo 内核未能启动")
             } else {
+                ManisServiceClient.attachLiveControllerSync(
+                    endpoint = "http://${controllerEndpoint()}",
+                    secret = secret,
+                    proxyMode = "tun",
+                )
                 AppLogBuffer.info(
                     if (restart) "已重载内核配置（$summary）" else "Mihomo 内核已启动（PID $pid · $summary）",
                 )
@@ -201,14 +182,6 @@ internal object CoreController {
         }
     }
 
-    /**
-     * Resolvers of the active network, used only when the user asks the core to resolve proxy
-     * hostnames the way the phone does. A carrier or hotel resolver often answers an airport's
-     * node domain with a blocked address, which is why encrypted DNS stays the default.
-     *
-     * The tunnel's own stub is dropped: the core bypasses the tunnel, so it has no route to an
-     * address that only exists on the tunnel interface.
-     */
     private fun systemDns(context: Context): List<String> {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return emptyList()
         val network = manager.activeNetwork ?: return emptyList()

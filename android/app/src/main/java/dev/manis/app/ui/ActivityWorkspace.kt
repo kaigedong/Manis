@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import dev.manis.app.core.ConnectionInfo
 import dev.manis.app.core.ConnectionsSnapshot
 import dev.manis.app.core.ControllerApi
+import dev.manis.app.core.ManisServiceClient
+import dev.manis.app.core.ServiceRulesModel
 import dev.manis.app.data.MobileConfig
 import dev.manis.app.data.RuleEntry
 import dev.manis.app.data.TrafficAnalyticsView
@@ -83,9 +86,9 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
     var trafficRange by rememberSaveable { mutableStateOf(TrafficRange.Last15m) }
     var trafficGroupBy by rememberSaveable { mutableStateOf(TrafficGroupBy.Domain) }
     var showDirect by rememberSaveable { mutableStateOf(true) }
-    val config = Workspace.config.value
+    val serviceSnap by ManisServiceClient.snapshot.collectAsState()
     val runtimeSnapshot = RuntimeState.snapshot
-    val policies = remember(config.groups) { policyOptions(config) }
+    val policies = remember(serviceSnap) { servicePolicyOptions(serviceSnap) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -109,10 +112,10 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
     }
 
     val allConnections = snapshot?.connections ?: emptyList()
-    val visibleViews = remember(allConnections, query, config.ruleGroups, config.ruleEntries, runtimeSnapshot) {
+    val visibleViews = remember(allConnections, query, serviceSnap.rules, runtimeSnapshot) {
         val newestFirst = allConnections.sortedByDescending { it.start }
         newestFirst.mapNotNull { connection ->
-            val ruleGroup = matchingRuleGroup(connection, config)
+            val ruleGroup = matchingRuleGroup(connection, serviceSnap.rules)
             val route = observedRoute(
                 connection = connection,
                 ruleGroup = ruleGroup,
@@ -128,20 +131,15 @@ fun ActivityWorkspace(onMessage: (String) -> Unit) {
 
     val state = draft
     if (state != null) {
-        RuleEditorPane(
-            initial = state.entry,
-            editingIndex = null,
-            existing = config.ruleEntries,
-            policies = policies,
-            groups = config.ruleGroups,
-            onCancel = { draft = null },
-            onDelete = { draft = null },
-            onConfirm = { entry ->
-                // Prepend so rules created from live activity match before any FINAL fallback,
-                // mirroring desktop Activity behavior.
-                Workspace.update { it.copy(ruleEntries = listOf(entry) + it.ruleEntries) }
+        ManualRuleBuilderSheet(
+            policyOptions = policies,
+            initialKind = state.entry.kind,
+            initialValue = state.entry.value,
+            initialTarget = state.entry.policy,
+            onDismiss = { draft = null },
+            onSaved = { msg ->
                 draft = null
-                onMessage(tr("已添加规则，点「应用」后生效", "Rule added; tap Apply to activate"))
+                onMessage(msg)
             },
         )
     }
@@ -574,6 +572,30 @@ private fun ruleEntryMatchesConnection(
     val expected = entry.value.trim()
     if (expected.isEmpty() || connectionPayload.isEmpty()) return false
     return expected.equals(connectionPayload, ignoreCase = true)
+}
+
+internal fun matchingRuleGroup(connection: ConnectionInfo, rules: ServiceRulesModel): String? {
+    val rawKind = connection.rule.trim()
+    if (rawKind.isEmpty()) return null
+    if (isFinalRuleKind(rawKind)) return "默认兜底"
+    val payload = connection.rulePayload.trim()
+    if (payload.isEmpty()) return null
+    for (group in rules.localGroups) {
+        if (!group.enabled) continue
+        if (group.rules.any { it.enabled && it.expression.contains(payload, ignoreCase = true) }) {
+            return group.name.ifBlank { null }
+        }
+    }
+    for (remote in rules.remoteSources) {
+        if (!remote.enabled) continue
+        if (remote.previewRules.any { it.contains(payload, ignoreCase = true) }) {
+            return remote.name.ifBlank { null }
+        }
+    }
+    if (rules.manualRules.any { it.enabled && !it.isFinal && it.expression.contains(payload, ignoreCase = true) }) {
+        return "手动规则"
+    }
+    return null
 }
 
 /**

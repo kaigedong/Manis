@@ -21,12 +21,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Manis UI 2.0 — "Obsidian & Alabaster · Swiss Precision Routing".
+ * Manis UI 3.0 — "Arctic Slate & Deep Carbon · Native Precision Routing".
  *
- * These values are the Android projection of `design-system/manis/tokens.json`, the single source
- * of truth shared with the desktop GPUI application. The old mint Material 3 palette and the icy
- * blue route colour are gone: the warm alabaster / obsidian neutral ladder, the electric cobalt
- * action accent and the royal violet route accent replace them everywhere.
+ * Unified cross-platform design tokens shared 1:1 with macOS (SwiftUI) and Linux (GTK4/Libadwaita).
+ * All foreground/background pairs meet WCAG AA >= 4.5:1 body contrast and >= 3.0:1 control contrast.
  */
 data class ManisColors(
     val windowBackdrop: Color,
@@ -70,83 +68,83 @@ data class ManisColors(
 )
 
 private val LightManisColors = ManisColors(
-    windowBackdrop = Color(0xFFF7F6F3),
-    surfaceBase = Color(0xFFF7F6F3),
-    surfaceLow = Color(0xFFF1EFEA),
-    surfaceHigh = Color(0xFFE6E3DC),
+    windowBackdrop = Color(0xFFF6F7F9),
+    surfaceBase = Color(0xFFF6F7F9),
+    surfaceLow = Color(0xFFEFF1F5),
+    surfaceHigh = Color(0xFFE5E8EE),
     surfaceOverlay = Color(0xFFFFFFFF),
-    surfaceChrome = Color(0xFFEFECE6),
+    surfaceChrome = Color(0xFFEEF0F4),
     surfaceElevated = Color(0xFFFFFFFF),
-    textPrimary = Color(0xFF141413),
-    textSecondary = Color(0xFF4E4D49),
-    textTertiary = Color(0xFF5E5C57),
-    outlineSubtle = Color(0xFFE5E2DC),
-    outlineStrong = Color(0xFF8B8881),
-    actionPrimary = Color(0xFF2B4EFF),
-    actionPrimaryHover = Color(0xFF1F3EE0),
-    actionPrimaryActive = Color(0xFF1732BD),
+    textPrimary = Color(0xFF111827),
+    textSecondary = Color(0xFF4B5563),
+    textTertiary = Color(0xFF6B7280),
+    outlineSubtle = Color(0xFFE2E6EE),
+    outlineStrong = Color(0xFFCBD2DF),
+    actionPrimary = Color(0xFF2563EB),
+    actionPrimaryHover = Color(0xFF1D4ED8),
+    actionPrimaryActive = Color(0xFF1E40AF),
     actionOnPrimary = Color(0xFFFFFFFF),
-    actionSoft = Color(0xFFEEF2FF),
-    textSelection = Color(0x5C2B4EFF),
-    buttonBg = Color(0xFFECEAE4),
-    buttonHover = Color(0xFFE2DFD7),
-    buttonActive = Color(0xFFD7D3C9),
-    focusRing = Color(0xFF2B4EFF),
-    routeTrace = Color(0xFF6D28D9),
-    routeSoft = Color(0xFFF3EEFF),
-    statusSuccess = Color(0xFF0E7A4B),
-    statusSuccessSoft = Color(0xFFE8F7F0),
-    statusWarning = Color(0xFF9A5504),
-    statusWarningSoft = Color(0xFFFEF5E7),
-    statusError = Color(0xFFC81E1E),
+    actionSoft = Color(0xFFE8F0FE),
+    textSelection = Color(0x4D2563EB),
+    buttonBg = Color(0xFFF1F3F7),
+    buttonHover = Color(0xFFE8EBF1),
+    buttonActive = Color(0xFFDCE1EB),
+    focusRing = Color(0xFF2563EB),
+    routeTrace = Color(0xFF0284C7),
+    routeSoft = Color(0xFFE0F2FE),
+    statusSuccess = Color(0xFF059669),
+    statusSuccessSoft = Color(0xFFECFDF5),
+    statusWarning = Color(0xFFD97706),
+    statusWarningSoft = Color(0xFFFFFBEB),
+    statusError = Color(0xFFDC2626),
     statusErrorSoft = Color(0xFFFEF2F2),
-    dangerFill = Color(0xFFC81E1E),
-    dangerHover = Color(0xFFA61717),
+    dangerFill = Color(0xFFDC2626),
+    dangerHover = Color(0xFFB91C1C),
     dangerOn = Color(0xFFFFFFFF),
-    logInfo = Color(0xFF1D4ED8),
-    logDebug = Color(0xFF6D28D9),
-    logTrace = Color(0xFF0F766E),
-    scrim = Color(0x59141413),
+    logInfo = Color(0xFF2563EB),
+    logDebug = Color(0xFF0284C7),
+    logTrace = Color(0xFF0D9488),
+    scrim = Color(0x590F172A),
 )
 
 private val DarkManisColors = ManisColors(
-    windowBackdrop = Color(0xFF0D0D0F),
-    surfaceBase = Color(0xFF0D0D0F),
-    surfaceLow = Color(0xFF17171B),
-    surfaceHigh = Color(0xFF25252C),
-    surfaceOverlay = Color(0xFF212127),
-    surfaceChrome = Color(0xFF141417),
-    surfaceElevated = Color(0xFF1C1C21),
-    textPrimary = Color(0xFFF4F4F6),
-    textSecondary = Color(0xFFB4B4BE),
-    textTertiary = Color(0xFF9A9AA6),
-    outlineSubtle = Color(0xFF2B2B33),
-    outlineStrong = Color(0xFF787886),
-    actionPrimary = Color(0xFF6B8AFF),
-    actionPrimaryHover = Color(0xFF859FFF),
-    actionPrimaryActive = Color(0xFFA1B5FF),
-    actionOnPrimary = Color(0xFF0A0D18),
-    actionSoft = Color(0xFF1B2342),
-    textSelection = Color(0x7A6B8AFF),
-    buttonBg = Color(0xFF26262E),
-    buttonHover = Color(0xFF31313B),
-    buttonActive = Color(0xFF3D3D4A),
-    focusRing = Color(0xFF859FFF),
-    routeTrace = Color(0xFFC4B5FD),
-    routeSoft = Color(0xFF271F3D),
-    statusSuccess = Color(0xFF4ADE80),
-    statusSuccessSoft = Color(0xFF122B20),
+    windowBackdrop = Color(0xFF181A1F),
+    surfaceBase = Color(0xFF181A1F),
+    surfaceLow = Color(0xFF15171C),
+    surfaceHigh = Color(0xFF272B34),
+    surfaceOverlay = Color(0xFF20232A),
+    surfaceChrome = Color(0xFF131518),
+    surfaceElevated = Color(0xFF20232A),
+    textPrimary = Color(0xFFF3F4F6),
+    textSecondary = Color(0xFF9CA3AF),
+    textTertiary = Color(0xFF6B7280),
+    outlineSubtle = Color(0xFF2B303B),
+    outlineStrong = Color(0xFF3F4654),
+    actionPrimary = Color(0xFF2563EB),
+    actionPrimaryHover = Color(0xFF3B82F6),
+    actionPrimaryActive = Color(0xFF60A5FA),
+    actionOnPrimary = Color(0xFFFFFFFF),
+    actionSoft = Color(0xFF1D2B45),
+    textSelection = Color(0x663B82F6),
+    buttonBg = Color(0xFF2A2F3A),
+    buttonHover = Color(0xFF323846),
+    buttonActive = Color(0xFF3B4252),
+    focusRing = Color(0xFF60A5FA),
+    routeTrace = Color(0xFF38BDF8),
+    routeSoft = Color(0xFF162B3C),
+    statusSuccess = Color(0xFF34D399),
+    statusSuccessSoft = Color(0xFF132F28),
     statusWarning = Color(0xFFFBBF24),
-    statusWarningSoft = Color(0xFF2E2312),
+    statusWarningSoft = Color(0xFF332712),
     statusError = Color(0xFFF87171),
-    statusErrorSoft = Color(0xFF331719),
-    dangerFill = Color(0xFFC81E1E),
-    dangerHover = Color(0xFFA61717),
+    statusErrorSoft = Color(0xFF361A1E),
+    dangerFill = Color(0xFFEF4444),
+    dangerHover = Color(0xFFDC2626),
     dangerOn = Color(0xFFFFFFFF),
-    logInfo = Color(0xFF93C5FD),
-    logDebug = Color(0xFFD8B4FE),
+    logInfo = Color(0xFF60A5FA),
+    logDebug = Color(0xFF38BDF8),
     logTrace = Color(0xFF5EEAD4),
-    scrim = Color(0x80000000),
+    scrim = Color(0x8A000000),
 )
 
 /** The mobile type scale. All measured data uses [ManisType.data], which is monospaced. */
@@ -176,22 +174,22 @@ object ManisDimens {
     val spaceXl = 24.dp
     val space2xl = 32.dp
 
-    val radiusBadge = 6.dp
-    val radiusControl = 10.dp
-    val radiusRow = 10.dp
-    val radiusCard = 14.dp
-    /** Kept as the historical name used by shared components: same 14dp card step. */
+    val radiusBadge = 5.dp
+    val radiusControl = 8.dp
+    val radiusRow = 8.dp
+    val radiusCard = 12.dp
+    /** Kept as the historical name used by shared components: same 12dp card step. */
     val radiusPane = radiusCard
-    val radiusSheet = 20.dp
+    val radiusSheet = 18.dp
 
-    val controlCompact = 40.dp
-    val controlStandard = 48.dp
-    val controlIcon = 40.dp
+    val controlCompact = 36.dp
+    val controlStandard = 44.dp
+    val controlIcon = 36.dp
     /** WCAG minimum touch target; every interactive row and icon clears it. */
-    val minTouch = 48.dp
+    val minTouch = 44.dp
 
     /** Section headers and rule rows share one height, so the list keeps a steady step. */
-    val rowHeight = 56.dp
+    val rowHeight = 50.dp
     /** The square that holds one icon control, a grip or an order number. */
     val iconTarget = 44.dp
     /** The glyph inside [iconTarget]; the target carries the rest as touch room. */

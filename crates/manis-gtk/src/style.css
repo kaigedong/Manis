@@ -1,0 +1,1003 @@
+/* Manis 3.0 — Unified GTK4 / Libadwaita Structural Stylesheet.
+ * All palette colors (`@manis_*` and Libadwaita `@define-color` overrides) are injected dynamically
+ * by `theme.rs` so HeaderBar, Sidebar, Cards, Dialogs, and Controls share one cohesive desktop
+ * surface hierarchy with crisp compact proportions (28px controls, 22-24px micro controls, 36px rows).
+ */
+
+window {
+  background-color: @manis_canvas;
+  color: @manis_text_primary;
+}
+
+window.tiling-wm {
+  border-radius: 0;
+}
+
+/* Seamless flat headerbars matching their underlying surface */
+headerbar.manis-flat-header {
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  border: none;
+  min-height: 40px;
+}
+
+headerbar.manis-command-bar {
+  background-color: @manis_canvas;
+  background-image: none;
+  box-shadow: none;
+  border-bottom: 1px solid @manis_border;
+  min-height: 42px;
+}
+
+.manis-sidebar {
+  background-color: @manis_sidebar;
+  border-right: 1px solid @manis_border;
+}
+
+.manis-content-page {
+  background-color: @manis_canvas;
+}
+
+/* Surfaces & Cards */
+.manis-card {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 10px;
+  padding: 13px 15px;
+}
+
+.manis-hero-card {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 12px;
+  padding: 15px 17px;
+}
+
+.manis-hero-connected {
+  border-color: @manis_ok_border;
+}
+
+.manis-subtle-panel {
+  background-color: @manis_subtle;
+  border: 1px solid @manis_border;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.manis-kpi-tile {
+  background-color: @manis_subtle;
+  border: 1px solid @manis_border;
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+/* Policy Candidate & Topology Chips */
+.manis-policy-card {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 10px;
+  padding: 12px 14px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.manis-policy-card:hover {
+  background-color: @manis_hover;
+  border-color: @manis_border_strong;
+}
+
+.manis-policy-card.manis-policy-expanded {
+  border-color: @manis_accent_text;
+}
+
+button.manis-member-chip {
+  background-color: @manis_subtle;
+  background-image: none;
+  box-shadow: none;
+  color: @manis_text_primary;
+  border: 1px solid @manis_border;
+  border-radius: 7px;
+  min-height: 0;
+  min-width: 0;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 400;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+button.manis-member-chip:hover {
+  background-color: @manis_hover;
+  border-color: @manis_border_strong;
+}
+
+button.manis-member-chip.manis-member-selected {
+  background-color: @manis_accent_soft;
+  border-color: @manis_accent_text;
+  color: @manis_accent_text;
+  font-weight: 600;
+}
+
+/* Zero-padding clickable trigger inside expandable rows */
+button.manis-row-trigger {
+  background: transparent;
+  background-image: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  font-weight: 400;
+}
+
+button.manis-row-trigger:hover,
+button.manis-row-trigger:active,
+button.manis-row-trigger:focus {
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+
+/* Node Sources Card & All-Nodes Table */
+.manis-source-card {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 10px;
+  padding: 0;
+}
+
+.manis-source-header {
+  padding: 7px 14px;
+  min-height: 36px;
+  border-radius: 9px;
+  transition: background-color 110ms ease;
+}
+
+.manis-source-header:hover {
+  background-color: @manis_hover;
+}
+
+button.manis-node-row {
+  background: transparent;
+  background-image: none;
+  border: none;
+  border-top: 1px solid @manis_border;
+  border-radius: 0;
+  box-shadow: none;
+  min-height: 0;
+  min-width: 0;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: @manis_text_primary;
+  transition: background-color 100ms ease;
+}
+
+button.manis-node-row:hover {
+  background-color: @manis_hover;
+}
+
+button.manis-node-row.manis-node-selected {
+  background-color: @manis_accent_soft;
+}
+
+.manis-region-badge {
+  background-color: @manis_chip_bg;
+  color: @manis_text_secondary;
+  border: none;
+  border-radius: 4px;
+  min-width: 22px;
+  padding: 0 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+/* Unified Inset Grouped Surface (Policy Groups, Diagnostics & Settings Cards) */
+.manis-grouped-card {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 10px;
+  padding: 0;
+}
+
+.manis-policy-row,
+button.manis-policy-row {
+  background: transparent;
+  background-image: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 6px 14px;
+  min-height: 36px;
+  min-width: 0;
+  font-weight: 400;
+  transition: background-color 110ms ease;
+}
+
+.manis-policy-row-divider {
+  border-top: 1px solid @manis_border;
+}
+
+.manis-policy-row:hover,
+button.manis-policy-row:hover {
+  background-color: @manis_hover;
+}
+
+.manis-policy-drawer {
+  background-color: @manis_subtle;
+  border-top: 1px solid @manis_border;
+  padding: 0;
+}
+
+.manis-policy-drawer-empty {
+  padding: 10px 14px;
+}
+
+box.manis-policy-member-row {
+  background: transparent;
+  border-top: 1px solid @manis_border;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: @manis_text_primary;
+}
+
+box.manis-policy-member-row.manis-node-selected {
+  background-color: @manis_accent_soft;
+}
+
+.manis-row-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: @manis_text_primary;
+}
+
+.manis-status-dot {
+  border-radius: 999px;
+  min-width: 7px;
+  min-height: 7px;
+}
+
+.manis-dot-ok {
+  background-color: @manis_ok;
+}
+
+.manis-dot-muted {
+  background-color: @manis_text_tertiary;
+}
+
+.manis-dot-err {
+  background-color: @manis_err;
+}
+
+button.manis-quiet-icon-btn {
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  border-radius: 6px;
+  padding: 3px;
+  min-width: 24px;
+  min-height: 24px;
+  -gtk-icon-size: 14px;
+  color: @manis_text_secondary;
+  opacity: 0.68;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+button.manis-quiet-icon-btn:hover {
+  opacity: 1.0;
+  background-color: @manis_chip_bg;
+  color: @manis_text_primary;
+}
+
+/* Latency tabular text colors */
+.manis-latency-good {
+  color: @manis_ok;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manis-latency-warn {
+  color: @manis_warn;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manis-latency-bad {
+  color: @manis_err;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manis-latency-age {
+  color: @manis_text_tertiary;
+  font-size: 10.5px;
+  font-weight: 400;
+}
+
+/* Settings Collapsible Disclosure Cards */
+.manis-icon-badge {
+  background-color: @manis_chip_bg;
+  color: @manis_text_secondary;
+  border-radius: 6px;
+  min-width: 26px;
+  min-height: 26px;
+}
+
+.manis-disclosure-body {
+  border-top: 1px solid @manis_border;
+  padding: 11px 14px;
+}
+
+.manis-settings-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: @manis_text_secondary;
+  margin-left: 4px;
+}
+
+/* Draggable Rule Pipeline & Connection Row */
+.manis-rule-row {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 10px;
+  padding: 9px 13px;
+  transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+
+.manis-rule-row:hover {
+  background-color: @manis_hover;
+  border-color: @manis_border_strong;
+}
+
+.manis-rule-row.manis-rule-disabled,
+.manis-source-card.manis-rule-disabled {
+  opacity: 0.58;
+}
+
+.manis-rule-row.manis-dragging,
+.manis-source-card.manis-dragging,
+.manis-policy-group-item.manis-dragging,
+.manis-topo-card.manis-dragging {
+  opacity: 0.42;
+}
+
+.manis-rule-row.manis-drop-above,
+.manis-source-card.manis-drop-above,
+.manis-policy-group-item.manis-drop-above,
+.manis-topo-card.manis-drop-above {
+  border-top: 2px solid @manis_accent_text;
+  box-shadow: inset 0 2px 0 @manis_accent_text;
+}
+
+.manis-rule-row.manis-drop-below,
+.manis-source-card.manis-drop-below,
+.manis-policy-group-item.manis-drop-below,
+.manis-topo-card.manis-drop-below {
+  border-bottom: 2px solid @manis_accent_text;
+  box-shadow: inset 0 -2px 0 @manis_accent_text;
+}
+
+.manis-drag-handle {
+  color: @manis_text_tertiary;
+  padding: 2px 1px;
+  opacity: 0.6;
+  -gtk-icon-size: 14px;
+}
+
+.manis-rule-row:hover .manis-drag-handle,
+.manis-source-card:hover .manis-drag-handle,
+.manis-policy-group-item:hover .manis-drag-handle,
+.manis-topo-card:hover .manis-drag-handle {
+  color: @manis_text_primary;
+  opacity: 1.0;
+}
+
+.manis-rule-detail-row {
+  padding: 6px 14px;
+  border-top: 1px solid @manis_border;
+  font-size: 12px;
+}
+
+.manis-step-badge {
+  background-color: @manis_subtle;
+  color: @manis_text_secondary;
+  border: 1px solid @manis_border;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* Inset Capsule Segmented Control (macOS / Surge desktop scale) */
+.manis-segmented {
+  background-color: @manis_seg_track;
+  border: 1px solid @manis_border;
+  border-radius: 8px;
+  padding: 2px;
+}
+
+.manis-segmented > button {
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  border-radius: 6px;
+  padding: 2px 10px;
+  min-height: 20px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: @manis_text_secondary;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.manis-segmented > button:hover {
+  color: @manis_text_primary;
+}
+
+.manis-segmented > button:checked {
+  background-color: @manis_seg_active;
+  background-image: none;
+  color: @manis_text_primary;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+/* Compact variant MUST appear after `.manis-segmented` so cascade overrides base metrics */
+.manis-segmented-compact {
+  padding: 2px;
+  border-radius: 7px;
+}
+
+.manis-segmented-compact > button {
+  padding: 1px 8px;
+  min-height: 18px;
+  min-width: 0;
+  border-radius: 5px;
+  font-size: 11.5px;
+}
+
+/* Typography */
+.manis-mono {
+  font-family: "JetBrains Mono", "Adwaita Mono", "Fira Code", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.manis-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: @manis_text_primary;
+}
+
+.manis-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: @manis_text_primary;
+}
+
+.manis-kpi-value {
+  font-size: 14px;
+  font-weight: 700;
+  color: @manis_text_primary;
+}
+
+.manis-muted {
+  color: @manis_text_secondary;
+  font-size: 12px;
+}
+
+.manis-caption {
+  color: @manis_text_tertiary;
+  font-size: 11px;
+}
+
+.route-trace {
+  color: @manis_route;
+  font-weight: 600;
+}
+
+/* Crisp Semantic Badges (Linear / Surge squared-pill geometry) */
+.manis-pill {
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.manis-pill-accent {
+  background-color: @manis_accent_soft;
+  color: @manis_accent_text;
+}
+
+.manis-pill-route {
+  background-color: @manis_route_soft;
+  color: @manis_route;
+}
+
+.manis-pill-ok {
+  background-color: @manis_ok_soft;
+  color: @manis_ok;
+}
+
+.manis-pill-warn {
+  background-color: @manis_warn_soft;
+  color: @manis_warn;
+}
+
+.manis-pill-err {
+  background-color: @manis_err_soft;
+  color: @manis_err;
+}
+
+.manis-pill-muted {
+  background-color: @manis_chip_bg;
+  color: @manis_text_secondary;
+  border: none;
+}
+
+.manis-status-dot-ok {
+  background-color: @manis_ok;
+  border-radius: 999px;
+  min-width: 7px;
+  min-height: 7px;
+}
+
+.manis-status-dot-off {
+  background-color: @manis_text_tertiary;
+  border-radius: 999px;
+  min-width: 7px;
+  min-height: 7px;
+}
+
+/* Desktop-scale Action Buttons (28px standard height, explicitly clearing Adwaita defaults) */
+button.manis-primary-btn {
+  background-color: @manis_accent;
+  background-image: none;
+  color: @manis_accent_fg;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  min-height: 20px;
+  min-width: 0;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+button.manis-primary-btn:hover {
+  filter: brightness(1.08);
+}
+
+button.manis-secondary-btn {
+  background-color: @manis_btn_bg;
+  background-image: none;
+  color: @manis_text_primary;
+  border: 1px solid @manis_border;
+  border-radius: 7px;
+  min-height: 20px;
+  min-width: 0;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.08);
+}
+
+button.manis-secondary-btn:hover {
+  background-color: @manis_hover;
+  border-color: @manis_border_strong;
+}
+
+button.manis-danger-btn {
+  background-color: @manis_err_soft;
+  background-image: none;
+  color: @manis_err;
+  border: 1px solid @manis_err_border;
+  border-radius: 7px;
+  min-height: 20px;
+  min-width: 0;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+/* Extra-compact inline button for card headers, connection actions, and preset chips */
+button.manis-btn-xs {
+  min-height: 16px;
+  min-width: 0;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+/* Precision Desktop Inputs, SearchEntries, DropDowns & Switches */
+.manis-content-page entry,
+.manis-dialog-form entry {
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  background-color: @manis_subtle;
+  border: 1px solid @manis_border;
+  box-shadow: none;
+}
+
+.manis-content-page entry > image,
+.manis-dialog-form entry > image {
+  -gtk-icon-size: 13px;
+  color: @manis_text_tertiary;
+}
+
+.manis-content-page entry:focus-within,
+.manis-dialog-form entry:focus-within {
+  border-color: @manis_accent_text;
+  outline-style: none;
+}
+
+.manis-content-page dropdown > button,
+.manis-dialog-form dropdown > button {
+  min-height: 20px;
+  min-width: 0;
+  padding: 3px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  background-color: @manis_btn_bg;
+  background-image: none;
+  border: 1px solid @manis_border;
+  box-shadow: none;
+}
+
+.manis-content-page dropdown > button:hover,
+.manis-dialog-form dropdown > button:hover {
+  background-color: @manis_hover;
+  border-color: @manis_border_strong;
+}
+
+.manis-content-page dropdown > button arrow,
+.manis-content-page dropdown > button image,
+.manis-dialog-form dropdown > button arrow,
+.manis-dialog-form dropdown > button image {
+  -gtk-icon-size: 12px;
+}
+
+switch {
+  min-width: 32px;
+  min-height: 18px;
+  border-radius: 999px;
+  padding: 0;
+}
+
+switch > slider {
+  min-width: 14px;
+  min-height: 14px;
+  margin: 2px;
+  border-radius: 999px;
+}
+
+switch > image {
+  min-width: 0;
+  min-height: 0;
+  opacity: 0;
+}
+
+/* Sidebar Navigation */
+list.manis-nav-list {
+  background: transparent;
+  padding: 2px 0;
+}
+
+list.manis-nav-list row {
+  border-radius: 7px;
+  margin: 1px 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: @manis_text_secondary;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+list.manis-nav-list row image {
+  -gtk-icon-size: 15px;
+}
+
+list.manis-nav-list row:hover {
+  background-color: @manis_hover;
+  color: @manis_text_primary;
+}
+
+list.manis-nav-list row:selected {
+  background-color: @manis_nav_selected;
+  color: @manis_text_primary;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px @manis_border;
+}
+
+list.manis-nav-list row:selected image {
+  color: @manis_accent_text;
+}
+
+/* Libadwaita Boxed Lists aligned to exact card surface & hairline border */
+list.boxed-list {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+list.boxed-list > row {
+  background-color: transparent;
+}
+
+/* Traffic ranking progress bar */
+progressbar.manis-share-bar trough {
+  min-height: 5px;
+  border-radius: 999px;
+  background-color: @manis_subtle;
+}
+
+progressbar.manis-share-bar progress {
+  min-height: 5px;
+  border-radius: 999px;
+  background-color: @manis_accent_text;
+}
+
+/* Explicit Policy Group Member Picker */
+scrolledwindow.manis-picker-scroll {
+  background-color: @manis_subtle;
+  border: 1px solid @manis_border;
+  border-radius: 8px;
+}
+
+.manis-picker-heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: @manis_text_tertiary;
+  padding: 2px 4px;
+}
+
+.manis-picker-row {
+  padding: 4px 6px;
+  border-radius: 6px;
+  transition: background-color 100ms ease;
+}
+
+.manis-picker-row:hover {
+  background-color: @manis_hover;
+}
+
+.manis-selected-strip {
+  padding: 2px 0;
+}
+
+button.manis-selected-tag {
+  background-color: @manis_accent_soft;
+  background-image: none;
+  color: @manis_accent_text;
+  border: 1px solid @manis_border;
+  border-radius: 5px;
+  min-height: 16px;
+  min-width: 0;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+button.manis-selected-tag:hover {
+  background-color: @manis_err_soft;
+  color: @manis_err;
+  border-color: @manis_err_border;
+}
+
+/* Interactive Multi-Column Cubic Bézier Topology Workbench */
+.manis-topo-inspector {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 10px;
+  padding: 8px 13px;
+  min-height: 36px;
+}
+
+.manis-topo-inspector-active {
+  border-color: @manis_accent_text;
+}
+
+.manis-topo-inspector-route {
+  border-color: @manis_route;
+}
+
+.manis-topo-canvas {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.manis-topo-col-header {
+  border-bottom: 1px solid @manis_border;
+  padding-bottom: 8px;
+  margin-bottom: 4px;
+}
+
+.manis-topo-col-tag {
+  background-color: @manis_accent_soft;
+  color: @manis_accent_text;
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.manis-topo-col-tag-route {
+  background-color: @manis_route_soft;
+  color: @manis_route;
+}
+
+.manis-topo-col-tag-ok {
+  background-color: @manis_ok_soft;
+  color: @manis_ok;
+}
+
+.manis-topo-card {
+  background-color: @manis_subtle;
+  border: 1px solid @manis_border;
+  border-radius: 9px;
+  padding: 7px 10px;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.manis-topo-card:hover {
+  border-color: @manis_border_strong;
+}
+
+.manis-topo-card-focused {
+  background-color: @manis_accent_soft;
+  border-color: @manis_accent_text;
+}
+
+.manis-topo-card-active {
+  background-color: @manis_ok_soft;
+  border-color: @manis_ok;
+}
+
+.manis-topo-card-route {
+  background-color: @manis_route_soft;
+  border-color: @manis_route;
+}
+
+.manis-topo-card-builtin {
+  background-color: @manis_hover;
+  border-color: @manis_border_strong;
+}
+
+.manis-topo-card-armed-add {
+  background-color: @manis_ok_soft;
+  border-color: @manis_ok;
+}
+
+.manis-topo-card-armed-remove {
+  background-color: @manis_err_soft;
+  border-color: @manis_err;
+}
+
+.manis-topo-dimmed {
+  opacity: 0.28;
+}
+
+.manis-topo-disabled {
+  opacity: 0.56;
+}
+
+.manis-topo-exit-chip {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 6px;
+  padding: 3px 7px;
+}
+
+.manis-topo-manual-box {
+  background-color: @manis_subtle;
+  border: 1px solid @manis_border_strong;
+  border-left: 3px solid @manis_accent_text;
+  border-radius: 9px;
+  padding: 7px 9px;
+}
+
+.manis-topo-manual-children {
+  border-left: 2px solid @manis_accent_text;
+  padding-left: 8px;
+  margin-top: 6px;
+}
+
+.manis-topo-sample-chip {
+  background-color: @manis_card;
+  border: 1px solid @manis_border;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10px;
+  color: @manis_text_secondary;
+}
+
+.manis-topo-legend-swatch {
+  min-width: 14px;
+  min-height: 3px;
+  border-radius: 999px;
+}
+
+.manis-topo-legend-ok {
+  background-color: @manis_ok;
+}
+
+.manis-topo-legend-accent {
+  background-color: @manis_accent_text;
+}
+
+.manis-topo-legend-route {
+  background-color: @manis_route;
+}
+
+button.manis-topo-source-chip {
+  background-color: @manis_subtle;
+  background-image: none;
+  box-shadow: none;
+  color: @manis_text_secondary;
+  border: 1px solid @manis_border;
+  border-radius: 999px;
+  min-height: 20px;
+  min-width: 0;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+button.manis-topo-source-chip.manis-topo-source-chip-active {
+  background-color: @manis_accent_soft;
+  border-color: @manis_accent_text;
+  color: @manis_accent_text;
+  font-weight: 600;
+}
+
+button.manis-topo-member-add {
+  background-color: @manis_ok;
+  background-image: none;
+  box-shadow: none;
+  color: #FFFFFF;
+  border: none;
+  border-radius: 999px;
+  min-height: 18px;
+  min-width: 18px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+button.manis-topo-member-remove {
+  background-color: @manis_err;
+  background-image: none;
+  box-shadow: none;
+  color: #FFFFFF;
+  border: none;
+  border-radius: 999px;
+  min-height: 18px;
+  min-width: 18px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+button.manis-topo-member-cancel {
+  background-color: @manis_card;
+  background-image: none;
+  box-shadow: none;
+  color: @manis_text_secondary;
+  border: 1px solid @manis_border;
+  border-radius: 999px;
+  min-height: 18px;
+  min-width: 18px;
+  padding: 1px 5px;
+  font-size: 10px;
+}

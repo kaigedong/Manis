@@ -299,6 +299,7 @@ mod subscription_import_concurrency_tests {
                     refresh_interval: RemoteSourceRefreshInterval::Manual,
                     last_successful_update_unix_secs: 20,
                     proxy_server_nameservers: Vec::new(),
+                    custom_proxy_dns: false,
                 },
                 &[],
                 42,
@@ -419,6 +420,7 @@ mod subscription_import_concurrency_tests {
                 refresh_interval: RemoteSourceRefreshInterval::Hourly,
                 last_successful_update_unix_secs: 0,
                 proxy_server_nameservers: Vec::new(),
+                custom_proxy_dns: false,
             };
             assert!(app.finish_subscription_import(
                 50,

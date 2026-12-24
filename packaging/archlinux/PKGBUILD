@@ -2,15 +2,17 @@
 
 pkgname=manis
 pkgver="$($startdir/../package-version.sh)"
-pkgrel=1
-pkgdesc="GPUI desktop workbench for policy-based proxy routing"
+pkgrel=9
+pkgdesc="Native GTK4/Libadwaita desktop workbench for policy-based proxy routing"
 arch=('x86_64')
 url="https://github.com/kaigedong/Manis"
 license=('Apache-2.0' 'GPL-3.0-only')
 depends=(
   'alsa-lib'
   'fontconfig'
+  'gtk4'
   'hicolor-icon-theme'
+  'libadwaita'
   'libcap'
   'libx11'
   'libxcb'
@@ -37,10 +39,12 @@ build() {
 
   RUSTFLAGS="$rust_flags" \
     CARGO_TARGET_DIR="$target_dir" \
-    cargo build -p manis-ui --bin manis-ui --release --locked
+    MANIS_BUILD_VERSION="${MANIS_BUILD_VERSION:-$pkgver}" \
+    cargo build -p manis-gtk --bin manis-gtk --release --locked
 
   RUSTFLAGS="$rust_flags" \
     CARGO_TARGET_DIR="$target_dir" \
+    MANIS_BUILD_VERSION="${MANIS_BUILD_VERSION:-$pkgver}" \
     cargo build -p manis-linux-helper --release --locked
 
   if [[ -n "${MANIS_MIHOMO_BINARY:-}" ]]; then
@@ -60,7 +64,7 @@ check() {
 }
 
 package() {
-  install -Dm755 "$startdir/../../target/archlinux/release/manis-ui" \
+  install -Dm755 "$startdir/../../target/archlinux/release/manis-gtk" \
     "$pkgdir/usr/bin/manis"
   install -Dm755 "$startdir/../../target/archlinux/release/mihomo" \
     "$pkgdir/usr/lib/manis/mihomo"

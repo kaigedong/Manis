@@ -1,40 +1,26 @@
-# 移动端功能对照与重设计
+# 多端功能对齐清单（Manis 3.0）
 
-桌面版是功能基线，Android 只做「能带走的那部分」。这份文档记录两边的差距，以及移动端为什么这样组织。
+Manis 3.0 通过统一的纯 Rust 无头控制面（`crates/manis-service`）与各平台真原生前端（Android Jetpack Compose、macOS SwiftUI、Linux GTK4 + Libadwaita）实现 **手机端、macOS 端、Linux 端 100% 功能与视觉对齐**。
 
-## 桌面端功能清单
+## 跨端核心能力对齐矩阵
 
-| 领域 | 桌面能力 | 移动端现状 | 结论 |
-| --- | --- | --- | --- |
-| 订阅 | 多订阅源、启停、用量/到期展示、QX 规则列表来源、订阅预览 | 多订阅源、启停、刷新 | 保留；预览暂不做 |
-| 节点 | 订阅节点 + 手动 VLESS 节点、延迟测试、按组选最快 | 已对齐 | 完成 |
-| 策略组 | 手动 / 延迟优选 / 故障转移 / 负载均衡、名称匹配、Proxy 动态出口、毫秒余量 | 手动 / 自动测速、订阅与节点成员 | 缺故障转移、负载均衡、名称匹配 |
-| 规则 | 手动规则 + 多个 QX 规则来源（URL 订阅、缓存、刷新） | 手动规则 + 本地规则组（组内统一目标） | 缺远程规则来源 |
-| 路由 | 直连 / 全局 / 规则 | 已对齐 | 完成 |
-| 出口 IP | 逐节点探测出口 IP | 无 | 缺 |
-| 网络活动 | 实时连接、路由证据、一键建规则 | 仅内核日志 | 缺 |
-| 系统集成 | 系统代理、TUN、登录自启、单实例 | VpnService 接管全机 | 平台差异，无需对齐 |
-| 配置 | 可读配置编辑（JSONC）、完整备份导出/导入、自动备份 | 剪贴板备份/恢复、内核日志 | 缺文件导入导出 |
-| 节点 DNS | 每订阅 `proxy-dns`、订阅文档自动发现 | 自定义 DoH + 自动发现 | 完成 |
+| 领域 | Android (Compose M3) | macOS (SwiftUI) | Linux (GTK4 + Libadwaita) | 共享真源 |
+| --- | --- | --- | --- | --- |
+| **视觉系统** | Arctic Slate & Deep Carbon（零 Emoji） | Arctic Slate & Deep Carbon（零 Emoji） | Arctic Slate & Deep Carbon（零 Emoji） | `design-system/manis/tokens.json` |
+| **便携配置** | `config.jsonc` (`manis-config-v2`) 预演校验 + SAF 文件导入导出 + 旧 `workspace.json` 自动迁移 | `config.jsonc` 预演校验 + `NSOpenPanel`/`NSSavePanel` 导入导出 | `config.jsonc` 预演校验 + 对话框编辑与导入导出 | `manis_service::config_jsonc` |
+| **本机状态隔离** | `cache/local-state.json`（语言、节点选择、Tailscale、同步时间戳） | `cache/local-state.json` | `cache/local-state.json` | `manis_service::local_state` |
+| **节点与策略 (`Nodes`)** | Hero 驾驶舱 + 吞吐量 Sparkline + 吸顶迷你条 + Bento 策略卡 + `ModalBottomSheet` 选择器 | Hero 驾驶舱 + `Canvas` Sparkline + 2 列 Bento 策略卡 + 搜索 Sheet + `MenuBarExtra` 浮窗 | Hero 驾驶舱 + Cairo Sparkline + 响应式 Bento 策略卡 + `AdwDialog` 选择器 + `ksni` 托盘 | `ManisService` |
+| **路由规则 (`Rules`)** | Pipeline / Flow Lens 切换、复合 `AND` 规则构建器、本地规则组、远程 QX 规则源刷新、`FINAL` 兜底 | Pipeline / Flow Lens 切换、复合 `AND` 规则构建器、管线重排、远程规则源刷新、`FINAL` 兜底 | Pipeline / Flow Lens 切换、复合 `AND` 规则构建器、管线重排、远程规则源刷新、`FINAL` 兜底 | `ManisService` |
+| **实时活动 (`Activity`)** | 实时连接流 + 3 段路由真值链路 + 分时段流量统计 | 实时连接流 + 3 段路由真值链路 + `Canvas` 流量柱状图与 Top-N 排行 | 实时连接流 + 3 段路由真值链路 + Cairo 流量柱状图与 Top-N 排行 | `ControlRequest::Connections` & `Traffic` |
+| **诊断中心 (`Diagnostics`)** | 4 标签页：路由解释 `Explain`、实时 `DNS` (Fake-IP 检测)、路由审计 `Audit` (分流冲突预警)、结构化 `Logs` | 4 标签页：`Explain`、`DNS` (Fake-IP)、`Audit`、`Logs` (`⌘K` 直达) | 4 标签页：`Explain`、`DNS` (Fake-IP)、`Audit`、`Logs` | `ControlRequest::Explain` / `DnsQuery` / `AuditRoutes` / `Logs` |
+| **系统接管与集成** | `ManisVpnService` + **Per-App VPN 分应用代理**（防自环）+ **Quick Settings 快捷磁贴** | System Proxy / Privileged Helper TUN + `MenuBarExtra(.window)` + 单实例唤醒 | System Proxy / Polkit `manis-linux-helper` TUN + `ksni` 托盘 + Wayland/Hyprland 平铺适配 | 平台原生集成 |
+| **Agent CLI / MCP** | 本地同构 `ManisService` 指令协议 | `Manis.app/Contents/MacOS/Manis` 内置 `manis_try_run_cli()` | `manis` (`manis-gtk`) 内置 `manis_cli::try_run_from_env()` | `crates/manis-cli` |
 
-## 移动端信息结构
+## 统一 5 工作区导航结构
 
-底部五个页签，按「用的时候在想什么」划分，而不是按数据类型：
-
-| 页签 | 回答的问题 | 主要内容 |
-| --- | --- | --- |
-| 连接 | 现在通不通、走哪里 | 订阅与手动节点、策略组依次列出，只承担选择；底部固定连接栏：状态、当前出口、会话流量、直连 / 规则 / 全局三段选择、整宽开启/断开按钮；整组不可达时写在状态行 |
-| 节点 | 有哪些出口、哪个快 | 策略组 → 节点，延迟、当前标记、选最快 |
-| 订阅 | 出口从哪来 | 订阅源、手动节点、策略组定义、刷新 |
-| 规则 | 流量怎么分 | QX 风格规则、策略指向校验 |
-| 设置 | 排障与迁移 | 连接信息、配置摘要、节点域名解析、备份与恢复、诊断 |
-
-设计原则与桌面一致：**先给事实，再给操作**。每页顶部是一条状态摘要，下面是操作；不做隐藏手势，不叠弹窗。
-
-## 下一步（按价值排序）
-
-1. 规则来源：把 QX 规则列表做成可增删的来源，与桌面同一套解析；规则组已经有了，缺的是从 URL 拉取并缓存规则的来源。
-2. 出口 IP：复用桌面隐藏探针组 + 回环 listener。
-3. 策略组补故障转移 / 负载均衡 / 名称匹配。
-4. 文件级备份：`ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT` 取代剪贴板。
-5. 网络活动：从 controller `/connections` 拉取并展示路由证据。
+三端统一为完全一致的 5 个顶级工作区：
+1. **节点与策略 (`Nodes`)**：连接状态、代理/路由模式、实时吞吐量曲线与策略组出口切换。
+2. **路由规则 (`Rules`)**：Pipeline 顺序与 Flow Lens 流向双视角、复合 `AND` 规则、远程 QX 规则源与 `FINAL` 兜底。
+3. **实时活动 (`Activity`)**：活跃连接的 3 段路由真值链路与分维度流量统计。
+4. **诊断中心 (`Diagnostics`)**：`Explain`、`DNS` (Fake-IP)、`Audit` 与 `Logs` 四合一排障中心。
+5. **设置 (`Settings`)**：订阅/单节点源（脱敏展示）、便携 `config.jsonc` 预演与导入导出、自定义 `DoH`、Tailscale、外观与语言。

@@ -1,5 +1,7 @@
 package dev.manis.app.ui
 
+import androidx.annotation.DrawableRes
+import dev.manis.app.R
 import java.util.Locale
 
 /**
@@ -31,13 +33,18 @@ fun refreshIntervalLabel(key: String): String = when (key.trim().lowercase()) {
     else -> tr("仅手动", "Manual only")
 }
 
-fun policyIconBadge(icon: String): String = when (icon.trim().lowercase()) {
-    "bolt" -> "⚡"
-    "globe" -> "🌐"
-    "shield" -> "🛡"
-    "compass" -> "🧭"
-    else -> ""
+/** Returns the crisp 1.75dp vector drawable for a policy group icon key (zero emojis). */
+@DrawableRes
+fun policyIconDrawable(icon: String): Int? = when (icon.trim().lowercase()) {
+    "bolt" -> R.drawable.ic_bolt
+    "globe" -> R.drawable.ic_globe
+    "shield" -> R.drawable.ic_shield
+    "compass" -> R.drawable.ic_compass
+    else -> null
 }
+
+/** Kept as an emoji-free text fallback for compact chips; prefer [policyIconDrawable]. */
+fun policyIconBadge(icon: String): String = ""
 
 fun policyIconLabel(icon: String): String = when (icon.trim().lowercase()) {
     "bolt" -> tr("闪电", "Bolt")

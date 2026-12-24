@@ -2,7 +2,15 @@ package dev.manis.app.ui
 
 import android.content.ClipData
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
+import androidx.compose.runtime.rememberCoroutineScope
+import dev.manis.app.core.ManisServiceClient
+import dev.manis.app.core.ValidateConfigResultModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -64,15 +72,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.manis.app.R
-import dev.manis.app.data.MobileConfig
-import dev.manis.app.data.PROXY_DNS_DOH
-import dev.manis.app.data.PROXY_DNS_SYSTEM
-import dev.manis.app.data.ProxyDnsSourceKind
+import dev.manis.app.data.PerAppVpnPrefs
 import dev.manis.app.data.UpdateChecker
 import dev.manis.app.data.UpdateManager
 import dev.manis.app.data.UpdateState
 import dev.manis.app.data.Workspace
-import dev.manis.app.data.effectiveProxyDns
 
 /** Drill-down destinations reachable from the Settings root list. */
 private enum class SettingsPage {
@@ -80,7 +84,6 @@ private enum class SettingsPage {
     ProxySources,
     RemoteRules,
     Runtime,
-    ProxyDns,
     Tailscale,
     ConfigEditor,
     Updates,
@@ -92,7 +95,6 @@ private enum class SettingsPage {
             ProxySources -> tr("订阅与节点", "Subscriptions & Nodes")
             RemoteRules -> tr("远程规则集", "Remote Rule Sources")
             Runtime -> tr("路由与内核", "Routing & Core")
-            ProxyDns -> tr("节点域名解析 (DoH)", "Proxy DNS (DoH)")
             Tailscale -> tr("Tailscale 内网", "Tailscale")
             ConfigEditor -> tr("配置备份与编辑", "Config Backup & Editor")
             Updates -> tr("应用更新", "App Updates")
@@ -103,6 +105,7 @@ private enum class SettingsPage {
 private enum class SettingsModal {
     Appearance,
     Language,
+    PerApp,
     About,
 }
 
@@ -130,11 +133,11 @@ fun ConfigurationWorkspace(
             when (requested) {
                 "proxy" -> page = SettingsPage.ProxySources
                 "remote_rules" -> page = SettingsPage.RemoteRules
-                "proxy_dns" -> page = SettingsPage.ProxyDns
                 "tailscale" -> page = SettingsPage.Tailscale
                 "config_editor" -> page = SettingsPage.ConfigEditor
                 "runtime" -> page = SettingsPage.Runtime
                 "updates" -> page = SettingsPage.Updates
+                "per_app" -> modal = SettingsModal.PerApp
                 "about" -> modal = SettingsModal.About
                 else -> page = SettingsPage.Root
             }
@@ -187,10 +190,6 @@ fun ConfigurationWorkspace(
                 onBack = { page = SettingsPage.Root },
                 onMessage = onMessage,
             )
-            SettingsPage.ProxyDns -> ProxyDnsSubpage(
-                onBack = { page = SettingsPage.Root },
-                onMessage = onMessage,
-            )
             SettingsPage.Tailscale -> TailscaleSubpage(
                 connected = connected,
                 onBack = { page = SettingsPage.Root },
@@ -211,6 +210,10 @@ fun ConfigurationWorkspace(
     when (modal) {
         SettingsModal.Appearance -> AppearanceSheet(onDismiss = { modal = null })
         SettingsModal.Language -> LanguageSheet(onDismiss = { modal = null })
+        SettingsModal.PerApp -> PerAppProxySheet(
+            onDismiss = { modal = null },
+            onApplied = onMessage,
+        )
         SettingsModal.About -> AboutSheet(
             onDismiss = { modal = null },
             onMessage = onMessage,
@@ -231,30 +234,88 @@ private fun SettingsRootScreen(
 ) {
     val colors = LocalManisColors.current
     val context = LocalContext.current
-    val config = Workspace.config.value
-    val pending = Workspace.pending.value
+    val scope = rememberCoroutineScope()
+    val snap by ManisServiceClient.snapshot.collectAsState()
     val updateState by UpdateManager.state.collectAsState()
+    val perAppConfig by PerAppVpnPrefs.state.collectAsState()
     val currentVersion = remember { UpdateChecker.installedVersion(context).ifBlank { "未知" } }
-    val enabledSubs = config.subscriptions.count { it.enabled }
-    val enabledNodes = config.nodes.count { it.enabled }
-    val tailscaleEnabled = config.tailscale.enabled
-    val hasSources = enabledSubs > 0 || enabledNodes > 0 || tailscaleEnabled
+    val enabledSubs = snap.config.subscriptions.count { it.enabled }
+    val enabledNodes = snap.config.singleNodes.count { it.enabled }
+    val tailscaleEnabled = snap.config.tailscale.enabled
+    val hasSources = ManisServiceClient.hasRunnableSources(snap)
 
-    val activeExit = remember(RuntimeState.snapshot) {
+    var pendingImportContent by remember { mutableStateOf<String?>(null) }
+    var pendingImportValidation by remember { mutableStateOf<ValidateConfigResultModel?>(null) }
+    var importing by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val exported = ManisServiceClient.exportPortableConfig()
+            if (!exported.ok || exported.data.isNullOrBlank()) {
+                onMessage(exported.errorMessage ?: tr("导出配置失败", "Export failed"))
+                return@launch
+            }
+            val written = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(exported.data.toByteArray(Charsets.UTF_8))
+                    } ?: error("无法打开目标文件")
+                }
+            }
+            onMessage(
+                if (written.isSuccess) tr("已导出便携配置 config.jsonc", "Exported config.jsonc")
+                else tr("写入文件失败：${written.exceptionOrNull()?.message}", "Write failed"),
+            )
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("无法读取配置文件")
+                }
+            }
+            val content = readResult.getOrNull()
+            if (content == null) {
+                onMessage(tr("读取文件失败：${readResult.exceptionOrNull()?.message}", "Read failed"))
+                return@launch
+            }
+            val validated = ManisServiceClient.validatePortableConfig(content)
+            val result = validated.data
+            if (result != null && result.valid) {
+                pendingImportContent = content
+                pendingImportValidation = result
+            } else {
+                onMessage(result?.errors?.firstOrNull() ?: validated.errorMessage ?: tr("配置文件校验失败", "Config validation failed"))
+            }
+        }
+    }
+
+    val activeExit = remember(RuntimeState.snapshot, snap.globalTarget) {
         displayProxyName(
             RuntimeState.snapshot?.groups
-                ?.firstOrNull { it.name == "__MANIS_GLOBAL__" }
-                ?.now,
+                ?.firstOrNull { it.name == MANIS_GLOBAL_GROUP_NAME }
+                ?.now ?: snap.globalTarget,
         )
     }
 
     val sourcesSummary = when {
-        pending -> "有未应用更改"
-        config.subscriptions.isEmpty() && config.nodes.isEmpty() -> "未添加"
-        else -> "${config.subscriptions.size} 订阅 · ${config.nodes.size} 节点"
+        snap.config.subscriptions.isEmpty() && snap.config.singleNodes.isEmpty() -> tr("未添加", "None")
+        else -> tr(
+            "${snap.config.subscriptions.size} 订阅 · ${snap.config.singleNodes.size} 节点",
+            "${snap.config.subscriptions.size} subs · ${snap.config.singleNodes.size} nodes",
+        )
     }
 
-    val kernelVersion = RuntimeState.snapshot?.version?.ifBlank { null }
+    val kernelVersion = RuntimeState.snapshot?.version?.ifBlank { null } ?: snap.status.coreVersion
     val runtimeSummary = if (kernelVersion != null) {
         "${modeLabel(mode)} · $kernelVersion"
     } else {
@@ -276,56 +337,81 @@ private fun SettingsRootScreen(
                     top = ManisDimens.spaceSm,
                     bottom = ManisDimens.space2xl,
                 ),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 item(key = "hero") {
-                    Column(verticalArrangement = Arrangement.spacedBy(ManisDimens.spaceMd)) {
-                        SettingsStatusHero(
-                            connected = connected,
-                            hasSources = hasSources,
-                            mode = mode,
-                            activeExit = activeExit,
-                            enabledSubs = enabledSubs,
-                            enabledNodes = enabledNodes,
-                            tailscaleEnabled = tailscaleEnabled,
-                            onAction = {
-                                if (!hasSources && !connected) {
-                                    onOpenPage(SettingsPage.ProxySources)
-                                } else {
-                                    onToggleConnection()
-                                }
-                            },
-                        )
-                        if (pending) {
-                            PendingApplyBanner(
-                                onApply = {
-                                    applyWorkspace(context)
-                                    onMessage("已应用配置更改")
-                                },
+                    SettingsStatusHero(
+                        connected = connected,
+                        hasSources = hasSources,
+                        mode = mode,
+                        activeExit = activeExit,
+                        enabledSubs = enabledSubs,
+                        enabledNodes = enabledNodes,
+                        tailscaleEnabled = tailscaleEnabled,
+                        onAction = {
+                            if (!hasSources && !connected) {
+                                onOpenPage(SettingsPage.ProxySources)
+                            } else {
+                                onToggleConnection()
+                            }
+                        },
+                    )
+                }
+
+                item(key = "portable-config") {
+                    SettingsGroup(
+                        header = tr("配置导入与导出 (config.jsonc)", "Portable Config (config.jsonc)"),
+                        footer = tr(
+                            "与 Linux / macOS 100% 互通；导入前自动干跑校验并保留本地设备状态。",
+                            "100% compatible with Linux & macOS; dry-run validated before applying.",
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = ManisDimens.spaceLg, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ManisButton(
+                                tr("导入配置", "Import File"),
+                                primary = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = { importLauncher.launch(arrayOf("*/*")) },
+                            )
+                            ManisButton(
+                                tr("导出配置", "Export File"),
+                                modifier = Modifier.weight(1f),
+                                onClick = { exportLauncher.launch("config.jsonc") },
                             )
                         }
+                        SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
+                        SettingsEntryRow(
+                            iconRes = R.drawable.ic_backup,
+                            title = tr("JSONC 编辑器与剪贴板导入", "JSONC Editor & Paste Import"),
+                            value = "manis-config-v2",
+                            onClick = { onOpenPage(SettingsPage.ConfigEditor) },
+                        )
                     }
                 }
 
                 item(key = "network") {
-                    val remoteSummary = if (config.remoteRuleSources.isEmpty()) {
+                    val remoteSummary = if (snap.rules.remoteSources.isEmpty()) {
                         tr("未添加", "None")
                     } else {
-                        val enabledCount = config.remoteRuleSources.count { it.enabled }
-                        tr("$enabledCount / ${config.remoteRuleSources.size} 启用", "$enabledCount / ${config.remoteRuleSources.size} active")
+                        val enabledCount = snap.rules.remoteSources.count { it.enabled }
+                        tr("$enabledCount / ${snap.rules.remoteSources.size} 启用", "$enabledCount / ${snap.rules.remoteSources.size} active")
                     }
                     SettingsGroup(
                         header = tr("代理与网络", "Proxy & Network"),
                         footer = tr(
-                            "支持订阅节点、远程规则集与节点 DoH 解析；规则匹配顺序可在「规则」页调整。",
-                            "Manage subscriptions, remote rule sets, and proxy DoH resolvers; adjust rule priority in Rules.",
+                            "节点域名 DoH 已整合到各订阅设置内；分流规则优先级请在「分流」页拖拽调整。",
+                            "Node DoH is configured per subscription; drag rule priority in the Rules tab.",
                         ),
                     ) {
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_layers,
                             title = tr("订阅与节点", "Subscriptions & Nodes"),
                             value = sourcesSummary,
-                            valueColor = if (pending) colors.actionPrimary else colors.textTertiary,
                             onClick = { onOpenPage(SettingsPage.ProxySources) },
                         )
                         SettingsInsetDivider()
@@ -344,25 +430,30 @@ private fun SettingsRootScreen(
                         )
                         SettingsInsetDivider()
                         SettingsEntryRow(
-                            iconRes = R.drawable.ic_globe,
-                            title = tr("节点域名解析 (DoH)", "Proxy DNS (DoH)"),
-                            value = proxyDnsShortLabel(config),
-                            onClick = { onOpenPage(SettingsPage.ProxyDns) },
+                            iconRes = R.drawable.ic_apps,
+                            title = tr("分应用代理", "Per-App Proxy"),
+                            value = perAppSummaryLabel(perAppConfig.mode, perAppConfig.activeCount),
+                            valueColor = if (perAppConfig.mode != dev.manis.app.data.PerAppVpnMode.All) {
+                                colors.actionPrimary
+                            } else {
+                                colors.textTertiary
+                            },
+                            onClick = { onOpenModal(SettingsModal.PerApp) },
                         )
                         SettingsInsetDivider()
                         val tailscaleSummary = when {
-                            !config.tailscale.enabled -> tr("未启用", "Off")
-                            config.tailscale.subnetCidrs.isEmpty() -> tr("已启用", "On")
+                            !snap.config.tailscale.enabled -> tr("未启用", "Off")
+                            snap.config.tailscale.subnetCidrs.isEmpty() -> tr("已启用", "On")
                             else -> tr(
-                                "已启用 · ${config.tailscale.subnetCidrs.size} 个子网",
-                                "On · ${config.tailscale.subnetCidrs.size} subnets",
+                                "已启用 · ${snap.config.tailscale.subnetCidrs.size} 个子网",
+                                "On · ${snap.config.tailscale.subnetCidrs.size} subnets",
                             )
                         }
                         SettingsEntryRow(
                             iconRes = R.drawable.ic_layers,
                             title = tr("Tailscale 内网", "Tailscale"),
                             value = tailscaleSummary,
-                            valueColor = if (config.tailscale.enabled) colors.statusSuccess else colors.textTertiary,
+                            valueColor = if (snap.config.tailscale.enabled) colors.statusSuccess else colors.textTertiary,
                             onClick = { onOpenPage(SettingsPage.Tailscale) },
                         )
                     }
@@ -387,17 +478,10 @@ private fun SettingsRootScreen(
                 }
 
                 item(key = "data") {
-                    SettingsGroup(header = tr("数据与诊断", "Data & Diagnostics")) {
+                    SettingsGroup(header = tr("诊断与日志", "Diagnostics & Logs")) {
                         SettingsEntryRow(
-                            iconRes = R.drawable.ic_backup,
-                            title = tr("备份与恢复", "Backup & Restore"),
-                            value = "JSONC",
-                            onClick = { onOpenPage(SettingsPage.ConfigEditor) },
-                        )
-                        SettingsInsetDivider()
-                        SettingsEntryRow(
-                            iconRes = R.drawable.ic_terminal,
-                            title = tr("内核日志", "Logs"),
+                            iconRes = R.drawable.ic_diagnostics,
+                            title = tr("诊断中心与日志", "Diagnostics & Logs"),
                             onClick = onOpenLogs,
                         )
                     }
@@ -422,6 +506,57 @@ private fun SettingsRootScreen(
                     }
                 }
             }
+        }
+    }
+
+    val previewValidation = pendingImportValidation
+    val previewContent = pendingImportContent
+    if (previewValidation != null && previewContent != null) {
+        ManisDialog(
+            title = tr("确认导入便携配置", "Confirm Portable Config Import"),
+            subtitle = tr("manis-config-v2 校验通过，导入前将自动备份当前配置", "manis-config-v2 validated; current config will be backed up automatically"),
+            onDismiss = {
+                if (!importing) {
+                    pendingImportValidation = null
+                    pendingImportContent = null
+                }
+            },
+            actions = {
+                Spacer(Modifier.weight(1f))
+                ManisButton(tr("取消", "Cancel"), enabled = !importing) {
+                    pendingImportValidation = null
+                    pendingImportContent = null
+                }
+                ManisButton(
+                    if (importing) tr("导入中…", "Importing…") else tr("确认导入", "Import"),
+                    primary = true,
+                    enabled = !importing,
+                ) {
+                    importing = true
+                    scope.launch {
+                        val res = ManisServiceClient.importPortableConfig(previewContent)
+                        if (res.ok) {
+                            ManisServiceClient.refreshAllEnabledSubscriptions()
+                            ManisServiceClient.refreshRemoteRuleSources()
+                            reloadVpnIfActive(context)
+                            onMessage(tr("config.jsonc 导入成功并已生效", "config.jsonc imported and applied"))
+                        } else {
+                            onMessage(res.errorMessage ?: tr("导入失败", "Import failed"))
+                        }
+                        importing = false
+                        pendingImportValidation = null
+                        pendingImportContent = null
+                    }
+                }
+            },
+        ) {
+            ManisMeta(previewValidation.summary)
+            ManisMeta(
+                tr(
+                    "导入仅替换便携配置（订阅、单节点、策略组与分流规则），不会覆盖本机 Tailscale 密钥与分应用代理偏好。",
+                    "Replaces portable proxy & routing config while preserving per-device Tailscale and Per-App VPN settings.",
+                ),
+            )
         }
     }
 }
@@ -528,53 +663,14 @@ private fun SettingsStatusHero(
 }
 
 @Composable
-private fun PendingApplyBanner(onApply: () -> Unit) {
-    val colors = LocalManisColors.current
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.actionSoft,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = ManisDimens.spaceLg, end = ManisDimens.spaceMd, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
-        ) {
-            Text(
-                "配置有未应用的更改",
-                style = ManisType.label,
-                color = colors.actionPrimary,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            ManisButton("应用", primary = true, onClick = onApply)
-        }
-    }
-}
-
-@Composable
 private fun ProxySourcesSubpage(
     onBack: () -> Unit,
     onMessage: (String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val pending = Workspace.pending.value
-
     Column(Modifier.fillMaxSize()) {
         SettingsTopBar(
             title = SettingsPage.ProxySources.title,
             onBack = onBack,
-            trailing = {
-                if (pending) {
-                    ManisButton("应用", primary = true, onClick = {
-                        applyWorkspace(context)
-                        onMessage("已应用工作区")
-                    })
-                }
-            },
         )
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
@@ -606,7 +702,7 @@ private fun RuntimeSubpage(
 ) {
     val colors = LocalManisColors.current
     val context = LocalContext.current
-    val config = Workspace.config.value
+    val snap by ManisServiceClient.snapshot.collectAsState()
     val abi = remember { android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown" }
 
     Column(Modifier.fillMaxSize()) {
@@ -671,12 +767,12 @@ private fun RuntimeSubpage(
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsValueRow(
                             title = "工作区",
-                            value = "${config.subscriptions.size} 订阅 · ${config.nodes.size} 节点",
+                            value = "${snap.config.subscriptions.size} 订阅 · ${snap.config.singleNodes.size} 节点",
                         )
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsValueRow(
                             title = "策略组",
-                            value = "${config.groups.size} 组",
+                            value = "${snap.managedPolicies.size} 组",
                         )
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsValueRow(
@@ -686,7 +782,7 @@ private fun RuntimeSubpage(
                         SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                         SettingsValueRow(
                             title = "数据目录",
-                            value = "files/mihomo",
+                            value = "files/manis",
                         )
                     }
                 }
@@ -788,6 +884,12 @@ private fun AppearanceSheet(onDismiss: () -> Unit) {
 @Composable
 private fun LanguageSheet(onDismiss: () -> Unit) {
     val current = UiPrefs.language.value
+    val scope = rememberCoroutineScope()
+    fun pick(lang: String) {
+        UiPrefs.setLanguage(lang)
+        scope.launch { ManisServiceClient.setLanguage(lang) }
+        onDismiss()
+    }
     SettingsBottomSheet(
         title = tr("语言", "Language"),
         subtitle = tr("即时生效，重启后保持", "Applies immediately and persists across restarts"),
@@ -798,28 +900,19 @@ private fun LanguageSheet(onDismiss: () -> Unit) {
                 title = tr("跟随系统", "System"),
                 subtitle = tr("自动跟随 Android 系统语言", "Follow Android system language"),
                 selected = current == "system",
-                onClick = {
-                    UiPrefs.setLanguage("system")
-                    onDismiss()
-                },
+                onClick = { pick("system") },
             )
             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
             SettingsChoiceRow(
                 title = "简体中文",
                 selected = current == "zh",
-                onClick = {
-                    UiPrefs.setLanguage("zh")
-                    onDismiss()
-                },
+                onClick = { pick("zh") },
             )
             SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
             SettingsChoiceRow(
                 title = "English",
                 selected = current == "en",
-                onClick = {
-                    UiPrefs.setLanguage("en")
-                    onDismiss()
-                },
+                onClick = { pick("en") },
             )
         }
     }
@@ -1216,18 +1309,6 @@ private fun modeLabel(mode: String): String = when (mode) {
     "global" -> tr("全局", "Global")
     "direct" -> tr("直连", "Direct")
     else -> tr("规则", "Rule")
-}
-
-private fun proxyDnsShortLabel(config: MobileConfig): String {
-    val effective = effectiveProxyDns(config)
-    return when {
-        effective.source == ProxyDnsSourceKind.Custom ->
-            tr("${effective.enabledCount} 条生效 · 自定义", "${effective.enabledCount} active · Custom")
-        effective.source == ProxyDnsSourceKind.Subscription ->
-            tr("${effective.enabledCount} 条生效", "${effective.enabledCount} active")
-        config.proxyDns == PROXY_DNS_SYSTEM -> tr("本机 DNS", "System DNS")
-        else -> tr("${effective.enabledCount} 条生效", "${effective.enabledCount} active")
-    }
 }
 
 private fun updateSummary(state: UpdateState, colors: ManisColors): Pair<String, Color> = when (state) {

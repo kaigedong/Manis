@@ -18,9 +18,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use manis_service::service::ManisService;
 
 mod model;
 
@@ -40,6 +42,7 @@ const TUN_DESCRIPTOR: i32 = 3;
 const CONTROLLER_ADDRESS: &str = "127.0.0.1:9090";
 
 static CORE: Mutex<Option<Child>> = Mutex::new(None);
+static SERVICE: Mutex<Option<ManisService>> = Mutex::new(None);
 
 /// Failure the bridge reports to the Kotlin host.
 ///
@@ -109,6 +112,10 @@ fn string_arg(env: &Env<'_>, value: &JString<'_>) -> Result<String, BridgeError>
 
 fn lock_core() -> MutexGuard<'static, Option<Child>> {
     CORE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn lock_service() -> MutexGuard<'static, Option<ManisService>> {
+    SERVICE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn stop_running_core() {
@@ -301,6 +308,53 @@ pub extern "system" fn Java_dev_manis_app_core_Native_stopCore<'frame>(
     _this: JObject<'frame>,
 ) {
     stop_running_core();
+}
+
+/// Opens the unified headless [`ManisService`] rooted at `store_dir` and returns the initial
+/// JSON-encoded `ControlResponse` for `ServiceCommand::GetSnapshot`.
+#[allow(unsafe_code)]
+// SAFETY: JNI resolves this exact unmangled symbol for `dev.manis.app.core.Native.openService`;
+// the name is unique in this `cdylib` and follows the JNI C ABI.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_manis_app_core_Native_openService<'frame>(
+    mut unowned_env: EnvUnowned<'frame>,
+    _this: JObject<'frame>,
+    store_dir: JString<'frame>,
+) -> jstring {
+    unowned_env
+        .with_env(|env| -> Result<jstring, BridgeError> {
+            let dir = string_arg(env, &store_dir)?;
+            let mut service = ManisService::open(PathBuf::from(dir))
+                .map_err(|error| BridgeError::Message(error.to_string()))?;
+            let snapshot_json = service.dispatch_json(r#"{"command":"get_snapshot"}"#);
+            *lock_service() = Some(service);
+            Ok(env.new_string(snapshot_json)?.into_raw())
+        })
+        .resolve::<ThrowIllegalStateAndDefault>()
+}
+
+/// Dispatches one JSON-encoded `ServiceCommand` against the open [`ManisService`] and returns
+/// the JSON-encoded `ControlResponse`.
+#[allow(unsafe_code)]
+// SAFETY: JNI resolves this exact unmangled symbol for `dev.manis.app.core.Native.dispatchService`;
+// the name is unique in this `cdylib` and follows the JNI C ABI.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_manis_app_core_Native_dispatchService<'frame>(
+    mut unowned_env: EnvUnowned<'frame>,
+    _this: JObject<'frame>,
+    command_json: JString<'frame>,
+) -> jstring {
+    unowned_env
+        .with_env(|env| -> Result<jstring, BridgeError> {
+            let command = string_arg(env, &command_json)?;
+            let mut guard = lock_service();
+            let response = match guard.as_mut() {
+                Some(service) => service.dispatch_json(&command),
+                None => r#"{"protocol_version":1,"ok":false,"source":"live_daemon","error":{"code":"service_not_opened","message":"ManisService has not been opened yet"}}"#.to_owned(),
+            };
+            Ok(env.new_string(response)?.into_raw())
+        })
+        .resolve::<ThrowIllegalStateAndDefault>()
 }
 
 #[cfg(test)]

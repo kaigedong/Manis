@@ -83,11 +83,51 @@ fn manis_app(cx: &mut App) -> Entity<ManisApp> {
     app
 }
 
+struct ControlApiGuard {
+    _handle: crate::control_api::ControlServerHandle,
+    _dispatch_task: gpui::Task<()>,
+}
+
+impl Global for ControlApiGuard {}
+
 /// Installs the local same-user Control API server backed by the global `ManisApp`.
 pub fn install_control_api(cx: &mut App) {
     if let Some(directory) = crate::control_api::default_store_dir() {
         let app = manis_app(cx);
-        crate::control_api::install_in(&directory, app, cx);
+        let (req_tx, req_rx) = async_channel::bounded::<(
+            crate::control_api::ControlRequest,
+            async_channel::Sender<crate::control_api::ControlResponse>,
+        )>(64);
+        let Some(handle) = crate::control_api::start_server(&directory, move |request| {
+            let (reply_tx, reply_rx) = async_channel::bounded(1);
+            if req_tx.send_blocking((request, reply_tx)).is_err() {
+                return crate::control_api::ControlResponse::err(
+                    crate::control_api::ResponseSource::LiveDaemon,
+                    "daemon_shutting_down",
+                    "Manis daemon is shutting down",
+                );
+            }
+            reply_rx.recv_blocking().unwrap_or_else(|_| {
+                crate::control_api::ControlResponse::err(
+                    crate::control_api::ResponseSource::LiveDaemon,
+                    "daemon_shutting_down",
+                    "Manis daemon stopped before answering request",
+                )
+            })
+        }) else {
+            return;
+        };
+        let dispatch_task = cx.spawn(async move |cx| {
+            while let Ok((request, reply_tx)) = req_rx.recv().await {
+                let response = cx
+                    .update(|cx| app.update(cx, |app, cx| app.handle_control_request(request, cx)));
+                let _ = reply_tx.send(response).await;
+            }
+        });
+        cx.set_global(ControlApiGuard {
+            _handle: handle,
+            _dispatch_task: dispatch_task,
+        });
     }
 }
 

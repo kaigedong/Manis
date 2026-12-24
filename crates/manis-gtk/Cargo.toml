@@ -1,0 +1,32 @@
+[package]
+name = "manis-gtk"
+description = "Native Linux GTK4 + Libadwaita desktop workbench for Manis policy-based proxy routing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+publish.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+manis-cli = { path = "../manis-cli" }
+manis-core = { path = "../manis-core", features = ["serde"] }
+manis-mihomo = { path = "../manis-mihomo" }
+manis-profile = { path = "../manis-profile" }
+manis-service = { path = "../manis-service" }
+async-channel = "2.5.0"
+resvg = { version = "0.46.0", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+smol = "2.0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-signal = "0.2.14"
+gtk4 = { version = "0.11.5", features = ["v4_14"] }
+libadwaita = { version = "0.9.2", features = ["v1_5"] }
+ksni = { version = "=0.3.7", default-features = false, features = ["async-io", "blocking"] }
+
+[lints]
+workspace = true

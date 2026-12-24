@@ -1,146 +1,75 @@
-# Manis UI 2.0 — Master Design System
+# Manis UI 3.0 — Master Design System
 
-> **Creative North Star: "Obsidian & Alabaster — Swiss Precision Routing"（墨石与霜白 · 瑞士精密路由仪表）**
+> **Creative North Star: "Arctic Slate & Deep Carbon"（极地石板与深碳 · 真原生多端精密路由工作台）**
 >
-> 全新设计的统一跨端 UX 设计系统，彻底告别旧版“Signal Patch Bay（冷青绿 + 铜色 + 灰蓝石板）”与移动端“薄荷绿 Material 3”的割裂语言。桌面端（Rust GPUI）与移动端（Android Jetpack Compose）共享同一套色彩体系、排版秩序、路由语义文法与组件解剖学，同时严格尊重各自平台的交互人体工学。
+> Manis 3.0 采用 **统一纯 Rust 无头控制面（`crates/manis-service`）+ 各平台真原生界面（macOS `SwiftUI` / Linux `GTK4 + Libadwaita` / Android `Jetpack Compose Material 3` / Windows `GPUI`）** 架构。所有平台共享 100% 一致的视觉 token、5 大核心工作区、路由真值语义与零 Emoji 矢量图标纪律，同时彻底遵循每个操作系统的原生窗口材质、系统托盘/菜单栏、导航骨架与交互人体工学。
 
 ---
 
-## 1. 为什么彻底重构（旧版核心痛点诊断）
+## 1. 架构与平台原生落位
 
-| 维度 | 旧版问题 | 新版 2.0 解决方案 |
-| --- | --- | --- |
-| **双端割裂** | 桌面为冷蓝灰 + 深青绿 + 铜色；Android 为薄荷绿 Material 3 + 冰蓝路由色，两套圆角、字阶、结构不统一 | 双端 100% 同源 Token：`tokens.json` 单一真源直译到 `theme.rs` 与 `Theme.kt` |
-| **核心价值隐身** | `规则 → 策略组 → 出口节点` 淹没在普通灰表与单行纯文本中，缺乏视觉识别度 | 引入专属 **Route Truth Chain（路由真值链路）** 视觉组件与皇家紫专属语义色 |
-| **控制重心散乱** | 桌面右上角代理开关与路由模式等权并列、无状态焦点；移动端底部 140dp 固定连接栏叠加 72dp 导航栏吃掉 210dp+ 视野 | 桌面升级为 **顶部指挥栏 + 左侧状态遥测轨**；移动端升级为 **顶部 Bento 连接驾驶舱 + 滚动吸顶迷你条 + 64dp 极简底栏** |
-| **数据密度失衡** | 节点表格像旧后台列表，流量/到期信息被塞进假节点行；设置目录留白失衡 | 策略组升级为 **Bento 交互卡片网格**，订阅配额进度条内嵌源头卡片，延迟/流量/IP 全部采用 **等宽表格数字（Tabular Mono）** |
+| 平台 | 原生技术栈 | 桥接层 | 平台原生特性 |
+| --- | --- | --- | --- |
+| **macOS (13.0+)** | Swift + **SwiftUI** (`apps/macos/`) | `crates/manis-ffi` (`libmanis_ffi.a`) | `NavigationSplitView` 毛玻璃侧栏、`MenuBarExtra(.window)` 菜单栏浮窗、原生 `Settings`、`⌘1-3` / `⌘K` / `⌘,` 快捷键、原生 `ManisPrivilegedHelper` |
+| **Linux** | Rust + **GTK4 + Libadwaita** (`crates/manis-gtk`) | 直连 `manis-service` | `AdwNavigationSplitView` 响应式断点（`740sp`）、`AdwPreferencesPage`、`ksni` StatusNotifierItem 托盘、Hyprland/Sway 平铺窗口自适应、Polkit `manis-linux-helper` |
+| **Android** | Kotlin + **Jetpack Compose + Material 3** (`android/`) | `crates/manis-android` (JNI -> `manis-service`) | 滚动吸顶迷你条、`ModalBottomSheet` 策略节点选择器、Per-App VPN 分应用代理、Quick Settings 磁贴、便携 `config.jsonc` 文件导入导出 |
+| **Windows** | Rust + **GPUI** (`crates/manis-ui`) | 直连 `manis-service` | 保留 Windows 桌面构建与离屏视觉回归测试框架 |
+| **Headless / AI** | Rust `manis-cli` (`crates/manis-cli`) | 本地 Control API + `manis-service` | 13 个结构化 `--json` CLI 子命令与内置 stdio `manis mcp` 服务器 |
 
 ---
 
-## 2. 视觉语言与色彩系统（WCAG AA/AAA 全校验）
+## 2. 视觉语言与色彩系统（WCAG AA/AAA 数学校验）
 
-### 2.1 设计基调
-- **浅色模式 — 暖霜纸感（Alabaster Paper）**：采用微暖建筑石膏白底（`#F7F6F3`）承托纯白卡片（`#FFFFFF`），以 1px 暖石细边（`#E5E2DC`）与明度差建立纯粹层次，消除冷灰医疗感。
-- **深色模式 — 曜石暗房（Obsidian Studio）**：采用纯中性曜石黑（`#0D0D0F`）与精密分层炭灰（`#141417` / `#1C1C21` / `#25252C`），无蓝泥感、无绿偏色，在 OLED 移动端与桌面暗屏上同样通透锐利。
-- **不透明工作区原则（Opaque Workspace Rule）**：所有主内容、卡片、弹窗与编辑器均为 100% 不透明实体表面，不依赖壁纸模糊，完全兼容 GPUI `WindowBackgroundAppearance::Opaque`。
+单一真源为 [tokens.json](tokens.json)，直译到：
+- macOS：`apps/macos/Sources/ManisKit/ManisTheme.swift`
+- Linux：`crates/manis-gtk/src/style.css`
+- Android：`android/app/src/main/java/dev/manis/app/ui/theme/Theme.kt`
+- Windows：`crates/manis-ui/src/theme.rs`（含 10 项自动 WCAG 对比度单元测试）
 
-### 2.2 语义色板对照表
+### 2.1 语义色板对照表
 
-| 语义角色 | Light Hex | Dark Hex | 对比度保障 | 唯一用途 |
+| 语义角色 | Light (Arctic Slate) | Dark (Deep Carbon) | 对比度保障 | 唯一用途 |
 | --- | --- | --- | --- | --- |
-| `surface.canvas` | `#F7F6F3` | `#0D0D0F` | — | 页面主底色 |
-| `surface.chrome` | `#EFECE6` | `#141417` | — | 导航轨、顶部指挥栏、移动端底栏 |
-| `surface.low` | `#F1EFEA` | `#17171B` | — | 分段控件槽位、输入框底、浅层信息条 |
-| `surface.elevated` | `#FFFFFF` | `#1C1C21` | — | 策略组卡、来源卡、规则组容器、设置卡 |
-| `surface.high` | `#E6E3DC` | `#25252C` | — | 列表悬停、按下反馈、次级表面抬升 |
-| `text.primary` | `#141413` | `#F4F4F6` | ≥ 15.8:1 | 标题、节点名、规则主体、主数值 |
-| `text.secondary` | `#4E4D49` | `#B4B4BE` | ≥ 7.4:1 | 说明文案、策略标签、协议类型 |
-| `text.tertiary` | `#5E5C57` | `#9A9AA6` | ≥ 5.5:1 | 元数据、时间戳、空态提示（全表面 ≥ 4.5:1） |
-| `accent.primary` | `#2B4EFF` | `#6B8AFF` | ≥ 5.6:1 (配 `onPrimary`) | **电钴靛蓝**：主要 CTA、选中高亮、插入线、键盘焦点 |
-| `accent.soft` | `#EEF2FF` | `#1B2342` | — | 选中行底色、激活胶囊底色 |
-| `accent.selection` | `#2B4EFF5C` | `#6B8AFF7A` | ≥ 6.5:1 (配 `text.primary`) / ≥ 1.7:1 (对底色) | 所有输入框、代码编辑器与可选文本的选中高亮底色 |
-| `route.trace` | `#6D28D9` | `#C4B5FD` | ≥ 7.2:1 (配 `route.soft`) | **皇家紫（路由专属色）**：仅用于 `规则 → 策略组 → 节点` 链路与目标胶囊 |
-| `status.success` | `#0E7A4B` | `#4ADE80` | ≥ 5.2:1 | **通路翠绿**：代理已连通、低延迟 `<120ms` |
-| `status.warning` | `#9A5504` | `#FBBF24` | ≥ 5.5:1 | **暖珀琥珀**：中延迟 `120–350ms`、待应用变更、警告 |
-| `status.error` | `#C81E1E` | `#F87171` | ≥ 5.6:1 | **朱砂红**：高延迟 `>350ms`、超时、错误、危险操作 |
+| `surface.canvas` | `#F5F6F8` | `#0B0C0F` | — | 主画布底色 |
+| `surface.chrome` | `#EDEFF3` | `#111318` | — | 侧边导航栏、顶栏、底栏 |
+| `surface.low` | `#EEF0F4` | `#161920` | — | 分段控件槽位、输入框底、图表底板 |
+| `surface.elevated` | `#FFFFFF` | `#14171D` | — | Bento 策略组卡、规则块、设置卡片 |
+| `surface.high` | `#E2E5EC` | `#212630` | — | 悬停、按压、次级抬升 |
+| `surface.overlay` | `#FFFFFF` | `#1B1F27` | — | 弹窗、Sheet、菜单栏浮窗、编辑器 |
+| `text.primary` | `#0F172A` | `#F3F5F9` | `>= 16:1` | 标题、节点名、规则主体、主指标 |
+| `text.secondary` | `#334155` | `#B4BCC8` | `>= 8.4:1` | 说明文案、策略标签、协议类型 |
+| `text.tertiary` | `#475569` | `#94A3B8` | `>= 5.6:1` | 元数据、时间戳、空态提示（全表面 `>= 4.5:1`） |
+| `accent.primary` | `#4338CA` | `#818CF8` | `>= 6.8:1` (配 `onPrimary`) | **电光靛蓝**：主 CTA、当前选中项、焦点环 |
+| `accent.soft` | `#EEF2FF` | `#191D38` | `>= 4.5:1` (配 `primary`) | 选中行底色、激活胶囊 |
+| `route.trace` | `#6D28D9` | `#C4B5FD` | `>= 7.2:1` (配 `route.soft`) | **皇家紫（路由专属色）**：仅用于 `规则 -> 策略组 -> 出口` 真值链路 |
+| `status.success` | `#0F763E` | `#4ADE80` | `>= 4.5:1` | 已连通、低延迟 `< 120ms` |
+| `status.warning` | `#924E04` | `#FBBF24` | `>= 4.5:1` | 中延迟 `120–350ms`、Fake-IP / 分流冲突警告 |
+| `status.error` | `#C01B1B` | `#F87171` | `>= 4.5:1` | 高延迟 `> 350ms`、错误、破坏性操作 |
 
-> **严格色彩纪律**：
-> 1. **路由专属规则**：皇家紫（`route.trace`）只表达路由链路与命中结果，绝不用于普通按钮或装饰。
-> 2. **非纯色依赖规则**：所有状态（连通/暂停、延迟分级、日志级别）必须同时具备 **图标/圆点 + 文字标签**，确保色觉障碍用户无损识别。
-> 3. **危险按钮独立对**：破坏性操作始终使用 `#C81E1E` 填充 + `#FFFFFF` 文字，不从深色主按钮反色派生。
-
----
-
-## 3. 排版与精密数据体系（Typography & Tabular Data）
-
-- **界面字体（Sans）**：`Inter`（系统回退：`SF Pro Text` / `PingFang SC` / `Noto Sans SC` / `Roboto`）。标题收紧字距（`-0.02em`），正文保持舒适行高（`1.5`）。
-- **技术数据字体（Mono + Tabular Nums）**：`JetBrains Mono`（系统回退：`SF Mono` / `Roboto Mono`），**强制开启等宽数字（`tabular-nums`）**，覆盖所有延迟（`38 ms`）、速率/流量（`↓ 14.2 MB`）、出口 IP、规则序号（`01`）、时间戳与日志等级，杜绝实时刷新时数字抖动。
-
-| 角色 | 桌面端 (GPUI) | 移动端 (Compose) | 字重 | 用途 |
-| --- | --- | --- | --- | --- |
-| `Display Metric` | 24px / 30px | 26px / 32px | 600 | 连接状态主数值、核心统计 |
-| `Page Title` | 22px / 30px | 24px / 32px | 600 | 工作区页面标题 |
-| `Section Title` | 15px / 22px | 16px / 22px | 600 | 分区标题（策略组、订阅来源、设置分组） |
-| `Body` | 13.5px / 20px | 14.5px / 21px | 400 | 列表主体、说明文本、表单输入 |
-| `Label` | 13px / 18px | 14px / 20px | 500 | 导航项、按钮、徽标、卡片主行 |
-| `Mono Data` | 12px / 18px | 13px / 18px | 500 | 延迟、流量、IP、域名、规则表达式 |
-| `Meta` | 11.5px / 16px | 12px / 16px | 400 | 次级元数据、时间、提示语 |
+> **严格色彩与图标纪律**：
+> 1. **零 Emoji 原则（Zero Emoji）**：全端界面严禁出现任何 Emoji（含国旗与状态 Emoji），统一使用平台矢量图标（SF Symbols / GTK Symbolic / Android VectorDrawable）与官方矢量品牌轮廓 `assets/brand/manis-mark.svg`。
+> 2. **路由专属色**：`route.trace`（皇家紫 / 薰衣草紫）仅用于路由命中链路与目标策略胶囊。
+> 3. **等宽表格数字（Tabular Mono）**：所有速率、延迟（`ms`）、连接数、流量、IP 与规则序号强制使用等宽数字字体，杜绝实时刷新抖动。
 
 ---
 
-## 4. 空间网格、圆角与动效节奏
+## 3. 跨端对齐的 5 大工作区
 
-- **4px 基础网格**：`4 / 8 / 12 / 16 / 24 / 32px` 严格阶梯，杜绝任意像素值。
-- **统一圆角阶梯**：
-  - 徽标 / 协议标签 / 区域码：`6px`
-  - 按钮 / 输入框 / 列表选中行：`10px`
-  - 卡片 / 面板 / 规则组容器：`14px`
-  - 弹窗 / 移动端底部抽屉：`20px`
-  - 状态胶囊 / 开关 / 分段滑块：`9999px`（Full Pill）
-- **图标规范（Zero Emoji）**：
-  - 全应用**严禁使用 Emoji**（包括国旗 Emoji 与状态 Emoji）。
-  - 全部使用统一的 **1.75px 线宽矢量 SVG 图标**（Lucide 几何风格）；节点地区统一采用 crisp 2 字母 ISO 等宽胶囊（`HK`、`SG`、`JP`、`US`、`TW`）。
-  - 品牌标识沿用官方 `assets/brand/manis-mark.svg`，置于 `28px`（桌面）/`32px`（移动）精致圆角方框中，不加多余白底。
-- **克制动效（尊重 `prefers-reduced-motion`）**：
-  - 微交互（悬停/按下/开关）：`140ms ease-out`
-  - 状态切换（分段滑块、卡片展开、工作区淡入）：`220ms cubic-bezier(0.16, 1, 0.3, 1)`
-  - 抽屉/弹窗进场 `280ms`，退场 `180ms`（退场快于进场）。
+手机端（Android）、macOS 端、Linux 端拥有完全一致的信息架构与功能闭环：
+
+| 顺序 | 工作区 | 图标语义 | 核心功能（三端 100% 对齐） |
+| --- | --- | --- | --- |
+| 1 | **节点与策略 (`Nodes`)** | Network / Globe | Hero 连接驾驶舱（Off / System / TUN 或 VPN）、Rule / Global / Direct 分段切换、实时吞吐量折线图（Sparkline）、Bento 策略组卡片与可搜索节点选择器（Android 额外提供 Per-App VPN 入口与滚动吸顶迷你条） |
+| 2 | **路由规则 (`Rules`)** | Branch / Layers | **管线顺序（Pipeline）vs 流向视图（Flow Lens）** 双视角切换、多条件复合 `AND` 规则构建器（最多 4 条件）、手动/本地/远程规则块排序与启停、远程 QX 规则源一键刷新、`FINAL` 兜底策略选择 |
+| 3 | **实时活动 (`Activity`)** | Waveform / Pulse | 实时连接流与 **3 段路由真值链路**（`[规则] -> [策略组] -> [出口]`）、主机/进程筛选、分时段流量柱状图（`24h` / `7d` / `30d`）及按节点/应用/规则/域名维度的 Top-N 占比条 |
+| 4 | **诊断中心 (`Diagnostics`)** | Stethoscope | 4 标签页诊断台：① **路由解释 (`Explain`)** 4 步决策链 + 实测连接比对；② **实时 DNS** 与 `198.18.0.0/15` Fake-IP 高亮检测；③ **路由审计 (`Audit`)** 进程分流冲突与 `DIRECT` 泄漏预警；④ **结构化日志 (`Logs`)** 级别/域名过滤 |
+| 5 | **设置 (`Settings`)** | Sliders | 订阅源与 VLESS 单节点管理（默认脱敏 URL 主机）、便携 `config.jsonc` (`manis-config-v2`) 预演校验与文件导入/导出、自定义代理 `DoH`、本机隔离的 Tailscale 配置（`cache/local-state.json`）、外观与多语言切换 |
 
 ---
 
-## 5. 统一信息架构（5 个核心工作区）
+## 4. 签名组件（Signature Components）
 
-双端使用完全一致的工作区心智模型与中文文案：
-
-| 顺序 | 工作区 | 图标 | 核心职责 | 桌面承载 | 移动承载 |
-| --- | --- | --- | --- | --- | --- |
-| 1 | **节点** | Globe / Nodes | 代理开关与模式、策略组切换、订阅节点与测速 | 主内容区（策略组 Bento 网格 + 订阅源卡片） | 顶部 Hero 连接驾驶舱 + 策略组 + 订阅源 |
-| 2 | **分流规则** | Layers / Split | 优先级管道（规则组 → 手动规则 → 兜底）、拖拽排序 | 优先级管道列表 + 原生拖动/键盘排序 + 独立编辑窗 | 优先级管道 + 即时拖动把手 + 底部表单抽屉 |
-| 3 | **网络活动** | Activity | 实时连接与 **路由真值链路**、搜索、一键建规则 | 实时表格 + 3 段路由链路胶囊 + 右键/点击建规则 | 精简连接卡 + 3 段路由链路 + 点击弹出建规则抽屉 |
-| 4 | **日志** | Terminal | 内核与界面日志、等级过滤胶囊、搜索、一键复制 | 等宽日志流 + 级别筛选胶囊 + 顶部搜索 | 等宽日志流 + 级别筛选胶囊 + 搜索与复制 |
-| 5 | **设置** | Sliders | 通用、运行内核、代理来源、规则来源、高级与备份、关于 | 侧栏入口 / `Cmd+,` 独立原生设置窗口（6 章节目录） | 第 5 底部页签（统一 6 章节分组卡片 + 顶部快速目录） |
-
----
-
-## 6. 核心签名组件（Signature Components）
-
-### 6.1 Route Truth Chain（路由真值链路组件）
-Manis 的标志性视觉语法，清晰区分 **内核实测链路（Observed）** 与 **本地预测（Predicted）**：
-```
-[ ● 命中: DOMAIN-SUFFIX openai.com ] ──▶ [ 策略组: AI 自动选择 ] ──▶ [ 出口: SG-02 · 54 ms ]
-```
-- 规则段：皇家紫轻底（`route.soft`）+ 皇家紫文字（`route.trace`）
-- 策略组段：中性抬升表面 + 细边框
-- 出口节点段：通路翠绿圆点 + 等宽延迟数值；直连显示中性 `DIRECT`，拒绝显示警示红 `REJECT`
-
-### 6.2 Segmented Control（精密分段切换器）
-- 用于 **路由模式（`直连` / `规则` / `全局`）** 与桌面端 **代理模式（`已暂停` / `系统代理` / `TUN 代理`）**。
-- 槽位底色 `surface.low` + `1px border.subtle`；选中项使用 `surface.elevated` 实体滑块 + 极轻投影（浅色）或 `surface.high`（深色）+ 加粗文字与状态色点，一眼可辨当前激活项。
-
-### 6.3 Latency & Region Pill（延迟与地区胶囊）
-- 地区：`HK` / `SG` / `JP` / `US` 等宽 2 字符方标（`surface.low` + `text.secondary`）
-- 延迟：等宽数字 + 3 级信号柱（`<120ms` 翠绿 / `120–350ms` 琥珀 / `>350ms` 朱砂红 / 超时 `—` 中性）
-
-### 6.4 Rule Priority Pipeline（规则优先级管道）
-- 每组左侧配有 **2 位等宽优先级序号（`01`, `02`, `03`）** 与 **六点拖动手柄（Grip）**。
-- 垂直引导细线将规则组与末尾 **默认兜底（Fallback）** 节点串联，让新手 1 秒看懂“从上到下依次匹配”。
-- 拖拽时显示电钴蓝 2px 插入线 + 浮动标题胶囊；键盘聚焦把手显示 2px 电钴蓝焦点框，支持 `Alt + ↑/↓`。
-
----
-
-## 7. 双端工程落地映射（1:1 Implementation Map）
-
-- **桌面端 Rust GPUI** (`crates/manis-ui/src/`):
-  - `theme.rs`：将 `Theme::light()` / `Theme::dark()` 直接替换为 `tokens.json` 色值，更新 `Radius` (`10/14px`)、`TextRole`（引入 `MonoData`）、同步 `project_component_palette`，保持并升级 `all_normal_text_roles_meet_aa_on_every_content_surface` 自动单测！
-  - `components.rs`：新增 `route_chain_badge()`、`segmented_control()`、`latency_pill()`、`region_code_badge()`、`usage_meter()`。
-  - `app/policy_workspace/chrome.rs`：升级为 **左轨导航 + 底部实时遥测卡 + 顶部整合指挥栏**。
-  - `app/nodes/view.rs`：策略组升级为自适应 2 列 Bento 卡片，订阅源卡片头部集成配额进度条。
-  - `app/activity.rs` & `app/configuration/manual_rules/`：落地 Route Truth Chain 与规则优先级管道视觉。
-- **移动端 Android Jetpack Compose** (`android/app/src/main/java/dev/manis/app/ui/`):
-  - `Theme.kt`：彻底移除薄荷绿 M3 调色板，替换为 `tokens.json` 的 Alabaster & Obsidian 精确色值与 `ManisDimens`（触控最小 `48.dp`）。
-  - `Shell.kt`：升级为 `64.dp` 极简底部导航栏（严格 safe-area 适配）+ 桌面同源图标集。
-  - `NodesWorkspace.kt`：移除 `140.dp` 底部固定条，改为顶部 **Hero 连接驾驶舱 Bento 卡** + 滚动吸顶迷你状态条，释放 80dp+ 列表可视空间。
-  - `RulesWorkspace.kt` / `ActivityWorkspace.kt` / `LogsWorkspace.kt` / `ConfigurationWorkspace.kt`：全面对齐路由真值链路、优先级序号管道、日志级别过滤胶囊与 Bottom Sheet 编辑器。
-
-> 详细双端页面规范见：[desktop.md](pages/desktop.md) · [mobile.md](pages/mobile.md)
-> 可交互视觉原型见：[preview.html](preview.html)
+1. **Hero Cockpit + Live Throughput Sparkline**：将连接控制、代理/路由模式切换、活跃连接数与 30 点双轨实时吞吐量曲线（下载主色渐变面积 + 上行路由紫细线）凝聚在首屏驾驶舱。
+2. **Route Truth Chain（3 段路由真值链路）**：`[命中规则] -> [策略组] -> [最终出口]`，明确区分静态预测与实时内核观测。
+3. **Pipeline vs Flow Lens**：支持从“自上而下匹配顺序”一键切换至“按目标策略汇总的流量归口视图”，快速检查哪些规则流向同一策略组。
+4. **4-Tab Diagnostics Center**：把原本仅存在于 CLI 的 `explain` / `dns` / `audit` / `logs` 全部一等可视化呈现到三端原生界面。

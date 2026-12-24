@@ -1,6 +1,6 @@
 package dev.manis.app.ui
 
-import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,11 +18,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,207 +38,215 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.manis.app.R
-import dev.manis.app.core.ControllerApi
-import dev.manis.app.core.CoreController
-import dev.manis.app.data.GroupEntry
-import dev.manis.app.data.MobileConfig
-import dev.manis.app.data.NodeEntry
+import dev.manis.app.core.ManisServiceClient
+import dev.manis.app.core.ServiceManagedPolicy
+import dev.manis.app.core.ServicePolicyMember
+import dev.manis.app.core.ServiceRedactedSingleNode
+import dev.manis.app.core.ServiceRedactedSubscription
+import dev.manis.app.core.ServiceSnapshotModel
+import dev.manis.app.core.ServiceSubscriptionDnsInfo
 import dev.manis.app.data.POLICY_GROUP_ICONS
-import dev.manis.app.data.REFRESH_INTERVALS
-import dev.manis.app.data.SubscriptionCache
-import dev.manis.app.data.SubscriptionEntry
-import dev.manis.app.data.Workspace
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-internal enum class SourceEditor { Subscription, Node, Group }
-
-private data class ActiveSourceEdit(
-    val kind: SourceEditor,
-    val index: Int? = null,
+private val DOMESTIC_DOH_PRESETS = listOf(
+    "阿里 DoH 223.5.5.5" to "https://223.5.5.5/dns-query",
+    "腾讯 DoH 1.12.12.12" to "https://1.12.12.12/dns-query",
 )
 
-/** The proxy-sources subpage content: subscriptions, manual nodes and policy groups (full add + edit). */
+/**
+ * Shared Proxy Sources management content (`Subscriptions` with per-subscription Node DoH,
+ * `Single Nodes`, and `Policy Groups`), backed 100% by Rust `ManisService` (`config.jsonc` v2).
+ */
 @Composable
 fun ProxySourcesContent(
     onMessage: (String) -> Unit,
-    showPendingBanner: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") showPendingBanner: Boolean = false,
 ) {
-    val colors = LocalManisColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val config = Workspace.config.value
-    var editor by remember { mutableStateOf<ActiveSourceEdit?>(null) }
+    val snap by ManisServiceClient.snapshot.collectAsState()
+    val dnsBySubId = remember(snap.subscriptionDns) { snap.subscriptionDns.associateBy { it.id } }
+
+    var showSubSheet by remember { mutableStateOf(false) }
+    var editingSub by remember { mutableStateOf<ServiceRedactedSubscription?>(null) }
+    var showNodeSheet by remember { mutableStateOf(false) }
+    var editingNode by remember { mutableStateOf<ServiceRedactedSingleNode?>(null) }
+    var showGroupSheet by remember { mutableStateOf(false) }
+    var editingGroup by remember { mutableStateOf<ServiceManagedPolicy?>(null) }
     var refreshing by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (showPendingBanner && Workspace.pending.value) {
-            SettingsInsetCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceMd),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        tr("有未应用的更改", "Unapplied changes"),
-                        style = ManisType.label,
-                        color = colors.textPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    ManisButton(tr("应用", "Apply"), primary = true, onClick = {
-                        applyWorkspace(context)
-                        onMessage(tr("已应用工作区", "Workspace applied"))
-                    })
-                }
-            }
-        }
         SettingsGroup(
-            header = tr("订阅", "Subscriptions"),
+            header = tr("订阅来源（含节点 DoH）", "Subscriptions (with Node DoH)"),
+            footer = tr(
+                "节点域名解析 DoH 归属各订阅：默认跟随订阅自动提取，也可在编辑订阅时手动指定国内直连 DoH。",
+                "Node hostname DoH belongs to each subscription: automatic by default, or override with domestic DoH.",
+            ),
             headerAction = {
-                ManisSectionAction(
-                    if (refreshing) tr("刷新中…", "Refreshing…") else tr("刷新", "Refresh"),
-                    onClick = {
-                        if (refreshing || config.subscriptions.none { it.enabled }) return@ManisSectionAction
-                        refreshing = true
-                        scope.launch {
-                            onMessage(refreshSubscriptions(context, Workspace.config.value))
-                            refreshing = false
-                        }
-                    },
-                )
-                ManisSectionAction(tr("添加", "Add"), onClick = {
-                    editor = ActiveSourceEdit(SourceEditor.Subscription)
-                })
-            },
-        ) {
-            if (config.subscriptions.isEmpty()) {
-                Box(Modifier.padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceLg)) {
-                    ManisMeta(tr("粘贴 Clash 订阅地址，添加后立即下载。", "Paste a Clash subscription URL to download immediately."))
-                }
-            } else {
-                config.subscriptions.forEachIndexed { index, entry ->
-                    if (index > 0) SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
-                    Column(Modifier.fillMaxWidth()) {
-                        SourceRow(
-                            title = entry.name.ifBlank { tr("订阅 ${index + 1}", "Subscription ${index + 1}") },
-                            subtitle = buildString {
-                                append(maskUrl(entry.url))
-                                if (entry.refreshInterval != "manual") {
-                                    append(" · ")
-                                    append(refreshIntervalLabel(entry.refreshInterval))
-                                }
-                            },
-                            checked = entry.enabled,
-                            onEdit = { editor = ActiveSourceEdit(SourceEditor.Subscription, index) },
-                            onToggle = { enabled ->
-                                Workspace.update { current ->
-                                    current.copy(
-                                        subscriptions = current.subscriptions.mapIndexed { at, item ->
-                                            if (at == index) item.copy(enabled = enabled) else item
-                                        },
-                                    )
-                                }
-                            },
-                            onDelete = { Workspace.removeSubscription(index) },
-                        )
-                        SubscriptionQuotaStrip(
-                            entry = entry,
-                            modifier = Modifier.padding(
-                                start = ManisDimens.spaceLg,
-                                end = ManisDimens.spaceLg,
-                                bottom = 10.dp,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-        SettingsGroup(
-            header = tr("手动节点", "Manual Nodes"),
-            headerAction = {
-                ManisSectionAction(tr("添加", "Add"), onClick = {
-                    editor = ActiveSourceEdit(SourceEditor.Node)
-                })
-            },
-        ) {
-            if (config.nodes.isEmpty()) {
-                Box(Modifier.padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceLg)) {
-                    ManisMeta(tr("粘贴 vless:// 分享链接。", "Paste a vless:// share link."))
-                }
-            } else {
-                config.nodes.forEachIndexed { index, entry ->
-                    if (index > 0) SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
-                    SourceRow(
-                        title = entry.displayName,
-                        subtitle = "VLESS",
-                        checked = entry.enabled,
-                        onEdit = { editor = ActiveSourceEdit(SourceEditor.Node, index) },
-                        onToggle = { enabled ->
-                            Workspace.update { current ->
-                                current.copy(
-                                    nodes = current.nodes.mapIndexed { at, item ->
-                                        if (at == index) item.copy(enabled = enabled) else item
+                if (snap.config.subscriptions.any { it.enabled }) {
+                    ManisSectionAction(
+                        if (refreshing) tr("刷新中…", "Refreshing…") else tr("刷新", "Refresh"),
+                        enabled = !refreshing,
+                        onClick = {
+                            refreshing = true
+                            scope.launch {
+                                val (okCount, errs) = ManisServiceClient.refreshAllEnabledSubscriptions()
+                                refreshing = false
+                                if (okCount > 0) reloadVpnIfActive(context)
+                                onMessage(
+                                    when {
+                                        errs.isEmpty() -> tr("已刷新 $okCount 个订阅", "Refreshed $okCount subscriptions")
+                                        okCount > 0 -> tr("已刷新 $okCount 个，失败 ${errs.size} 个", "Refreshed $okCount, ${errs.size} failed")
+                                        else -> errs.first()
                                     },
                                 )
                             }
                         },
-                        onDelete = { Workspace.removeNode(index) },
+                    )
+                }
+                ManisSectionAction(tr("+ 添加", "+ Add"), onClick = {
+                    editingSub = null
+                    showSubSheet = true
+                })
+            },
+        ) {
+            if (snap.config.subscriptions.isEmpty()) {
+                Box(Modifier.padding(horizontal = ManisDimens.spaceLg, vertical = 14.dp)) {
+                    ManisMeta(tr("粘贴 Clash / Mihomo 订阅链接，保存后自动写入 config.jsonc。", "Paste a Clash / Mihomo subscription URL to save into config.jsonc."))
+                }
+            } else {
+                snap.config.subscriptions.forEachIndexed { index, sub ->
+                    if (index > 0) SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
+                    val dnsLabel = when {
+                        sub.customProxyDns -> tr("DoH 自定义 (${sub.proxyDnsCount})", "Custom DoH (${sub.proxyDnsCount})")
+                        sub.proxyDnsCount > 0 -> tr("DoH 订阅 (${sub.proxyDnsCount})", "Sub DoH (${sub.proxyDnsCount})")
+                        else -> tr("DoH 自动", "Auto DoH")
+                    }
+                    SourceRow(
+                        title = sub.name.ifBlank { tr("订阅 ${index + 1}", "Subscription ${index + 1}") },
+                        subtitle = "${sub.urlHost ?: "https"} · $dnsLabel",
+                        checked = sub.enabled,
+                        onEdit = {
+                            editingSub = sub
+                            showSubSheet = true
+                        },
+                        onToggle = { enabled ->
+                            scope.launch {
+                                val res = ManisServiceClient.toggleSubscription(sub.id, enabled)
+                                if (res.ok) {
+                                    reloadVpnIfActive(context)
+                                } else {
+                                    onMessage(res.errorMessage ?: tr("更新失败", "Update failed"))
+                                }
+                            }
+                        },
+                        onDelete = {
+                            scope.launch {
+                                val res = ManisServiceClient.removeSubscription(sub.id)
+                                if (res.ok) {
+                                    reloadVpnIfActive(context)
+                                    onMessage(tr("已删除订阅", "Subscription removed"))
+                                } else {
+                                    onMessage(res.errorMessage ?: tr("删除失败", "Delete failed"))
+                                }
+                            }
+                        },
                     )
                 }
             }
         }
+
         SettingsGroup(
-            header = tr("策略组", "Policy Groups"),
-            footer = tr(
-                "点击任意条目可编辑；点「应用」后内核重载配置，VPN 不会断开。",
-                "Tap any item to edit; tap Apply to reload the core without dropping the VPN.",
-            ),
+            header = tr("单节点", "Single Nodes"),
             headerAction = {
-                ManisSectionAction(tr("添加", "Add"), onClick = {
-                    editor = ActiveSourceEdit(SourceEditor.Group)
+                ManisSectionAction(tr("+ 添加", "+ Add"), onClick = {
+                    editingNode = null
+                    showNodeSheet = true
                 })
             },
         ) {
-            if (config.groups.isEmpty()) {
-                Box(Modifier.padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceLg)) {
-                    ManisMeta(tr("没有策略组时，直接使用来源里选中的节点。", "Without policy groups, traffic uses your selected node directly."))
+            if (snap.config.singleNodes.isEmpty()) {
+                Box(Modifier.padding(horizontal = ManisDimens.spaceLg, vertical = 14.dp)) {
+                    ManisMeta(tr("粘贴 vless:// 分享链接。", "Paste a vless:// share link."))
                 }
             } else {
-                config.groups.forEachIndexed { index, group ->
+                snap.config.singleNodes.forEachIndexed { index, node ->
+                    if (index > 0) SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
+                    SourceRow(
+                        title = node.name.ifBlank { node.id },
+                        subtitle = "VLESS",
+                        checked = node.enabled,
+                        onEdit = {
+                            editingNode = node
+                            showNodeSheet = true
+                        },
+                        onToggle = { enabled ->
+                            scope.launch {
+                                val res = ManisServiceClient.toggleSingleNode(node.id, enabled)
+                                if (res.ok) reloadVpnIfActive(context)
+                            }
+                        },
+                        onDelete = {
+                            scope.launch {
+                                val res = ManisServiceClient.removeSingleNode(node.id)
+                                if (res.ok) {
+                                    reloadVpnIfActive(context)
+                                    onMessage(tr("已删除节点", "Node removed"))
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        SettingsGroup(
+            header = tr("策略组", "Policy Groups"),
+            footer = tr(
+                "所有更改实时写入 config.jsonc，VPN 运行中会自动平滑热重载。",
+                "Changes save immediately to config.jsonc and hot-reload the running VPN seamlessly.",
+            ),
+            headerAction = {
+                ManisSectionAction(tr("+ 添加", "+ Add"), onClick = {
+                    editingGroup = null
+                    showGroupSheet = true
+                })
+            },
+        ) {
+            if (snap.managedPolicies.isEmpty()) {
+                Box(Modifier.padding(horizontal = ManisDimens.spaceLg, vertical = 14.dp)) {
+                    ManisMeta(tr("没有自定义策略组时，直接使用来源里选中的节点。", "Without custom policy groups, traffic uses your selected exit directly."))
+                }
+            } else {
+                snap.managedPolicies.forEachIndexed { index, group ->
                     if (index > 0) SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
                     val badge = policyIconBadge(group.icon)
                     val displayName = if (badge.isNotEmpty()) "$badge ${group.name}" else group.name
-                    val strategySummary = if (group.strategy == "urltest") {
-                        tr("自动测速 (${group.tolerance}ms / ${group.intervalSecs}s)", "Auto (${group.tolerance}ms / ${group.intervalSecs}s)")
-                    } else {
-                        tr("手动选择", "Manual")
-                    }
-                    val memberSummary = buildString {
-                        append(strategySummary)
-                        append(" · ")
-                        append(group.scopeSummary())
-                        if (group.directPolicies.isNotEmpty()) {
-                            append(" + ")
-                            append(tr("${group.directPolicies.size} 子策略", "${group.directPolicies.size} policies"))
-                        }
+                    val strategyLabel = if (group.strategy == "latency") tr("自动测速", "Auto Latency") else tr("手动选择", "Manual")
+                    val scopeLabel = when (group.matcherKind) {
+                        "name_contains" -> tr("关键字：${group.nameFilter.orEmpty()}", "Keyword: ${group.nameFilter.orEmpty()}")
+                        "explicit" -> tr("自选 ${group.members.size} 项", "${group.members.size} picked")
+                        else -> tr("全部节点", "All nodes")
                     }
                     SourceRow(
                         title = displayName,
-                        subtitle = memberSummary,
+                        subtitle = "$strategyLabel · $scopeLabel",
                         checked = null,
-                        onEdit = { editor = ActiveSourceEdit(SourceEditor.Group, index) },
+                        onEdit = {
+                            editingGroup = group
+                            showGroupSheet = true
+                        },
                         onToggle = null,
                         onDelete = {
-                            Workspace.update { current ->
-                                current.copy(groups = current.groups.filterIndexed { at, _ -> at != index })
+                            scope.launch {
+                                val res = ManisServiceClient.removePolicyGroup(group.id)
+                                if (res.ok) {
+                                    reloadVpnIfActive(context)
+                                    onMessage(tr("已删除策略组", "Policy group removed"))
+                                }
                             }
                         },
                     )
@@ -245,167 +255,541 @@ fun ProxySourcesContent(
         }
     }
 
-    val open = editor
-    if (open != null) {
-        val editingIndex = open.index
-        val initialSub = if (open.kind == SourceEditor.Subscription && editingIndex != null) {
-            config.subscriptions.getOrNull(editingIndex)
-        } else {
-            null
-        }
-        val initialNode = if (open.kind == SourceEditor.Node && editingIndex != null) {
-            config.nodes.getOrNull(editingIndex)
-        } else {
-            null
-        }
-        val initialGroup = if (open.kind == SourceEditor.Group && editingIndex != null) {
-            config.groups.getOrNull(editingIndex)
-        } else {
-            null
-        }
-        SourceEditorPane(
-            editor = open.kind,
-            config = config,
-            initialSubscription = initialSub,
-            initialNode = initialNode,
-            initialGroup = initialGroup,
-            onCancel = { editor = null },
-            onSaveSubscription = { name, url, refreshInterval ->
-                val urlChanged = initialSub == null || initialSub.url != url.trim()
-                Workspace.update { current ->
-                    val updated = if (editingIndex != null && editingIndex in current.subscriptions.indices) {
-                        current.subscriptions.mapIndexed { at, item ->
-                            if (at == editingIndex) {
-                                item.copy(
-                                    name = name.trim(),
-                                    url = url.trim(),
-                                    refreshInterval = refreshInterval,
-                                )
-                            } else {
-                                item
-                            }
-                        }
-                    } else {
-                        current.subscriptions + SubscriptionEntry(
-                            name = name.trim(),
-                            url = url.trim(),
-                            refreshInterval = refreshInterval,
-                        )
-                    }
-                    current.copy(subscriptions = updated)
-                }
-                editor = null
-                if (urlChanged) {
-                    onMessage(tr("订阅已保存，正在下载…", "Subscription saved, downloading…"))
-                    scope.launch {
-                        refreshing = true
-                        onMessage(refreshSubscriptions(context, Workspace.config.value))
-                        refreshing = false
-                    }
-                } else {
-                    onMessage(tr("订阅已更新", "Subscription updated"))
-                }
+    if (showSubSheet) {
+        val currentSub = editingSub
+        SubscriptionEditorSheet(
+            existing = currentSub,
+            dnsInfo = currentSub?.let { dnsBySubId[it.id] },
+            onDismiss = {
+                showSubSheet = false
+                editingSub = null
             },
-            onSaveNode = { link ->
-                Workspace.update { current ->
-                    val updated = if (editingIndex != null && editingIndex in current.nodes.indices) {
-                        current.nodes.mapIndexed { at, item ->
-                            if (at == editingIndex) item.copy(link = link.trim()) else item
-                        }
-                    } else {
-                        current.nodes + NodeEntry(link.trim())
-                    }
-                    current.copy(nodes = updated)
-                }
-                editor = null
-                onMessage(tr("节点已保存，点「应用」生效", "Node saved"))
+            onSaved = { msg ->
+                showSubSheet = false
+                editingSub = null
+                onMessage(msg)
             },
-            onSaveGroup = { group ->
-                Workspace.update { current ->
-                    val updated = if (editingIndex != null && editingIndex in current.groups.indices) {
-                        current.groups.mapIndexed { at, item ->
-                            if (at == editingIndex) group else item
-                        }
-                    } else {
-                        current.groups + group
-                    }
-                    current.copy(groups = updated)
-                }
-                editor = null
-                onMessage(tr("策略组已保存，点「应用」生效", "Policy group saved"))
+        )
+    }
+
+    if (showNodeSheet) {
+        SingleNodeEditorSheet(
+            existing = editingNode,
+            onDismiss = {
+                showNodeSheet = false
+                editingNode = null
+            },
+            onSaved = { msg ->
+                showNodeSheet = false
+                editingNode = null
+                onMessage(msg)
+            },
+        )
+    }
+
+    if (showGroupSheet) {
+        ManagedPolicyGroupSheet(
+            snapshot = snap,
+            existing = editingGroup,
+            onDismiss = {
+                showGroupSheet = false
+                editingGroup = null
+            },
+            onSaved = { msg ->
+                showGroupSheet = false
+                editingGroup = null
+                onMessage(msg)
             },
         )
     }
 }
 
-/** Displays subscription traffic quota bar and expiration date when provided by `Subscription-Userinfo`. */
+/**
+ * Shared subscription add/edit sheet with integrated per-subscription node-hostname DoH
+ * (`跟随订阅（自动）` vs `手动指定` with domestic-direct Ali/Tencent presets).
+ */
 @Composable
-internal fun SubscriptionQuotaStrip(
-    entry: SubscriptionEntry,
-    modifier: Modifier = Modifier,
+internal fun SubscriptionEditorSheet(
+    existing: ServiceRedactedSubscription?,
+    dnsInfo: ServiceSubscriptionDnsInfo?,
+    onDismiss: () -> Unit,
+    onSaved: (String) -> Unit,
 ) {
-    val used = entry.usedBytes
-    val total = entry.totalBytes?.takeIf { it > 0L }
-    val expire = entry.expireEpochSecs?.takeIf { it > 0L }
-    if (used == null && total == null && expire == null) return
-
     val colors = LocalManisColors.current
-    val ratio = if (used != null && total != null) {
-        (used.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-    } else {
-        null
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isEdit = existing != null
+
+    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
+    var url by remember(existing) { mutableStateOf("") }
+    var dnsModeIdx by remember(existing, dnsInfo) {
+        mutableIntStateOf(if (dnsInfo?.custom == true || existing?.customProxyDns == true) 1 else 0)
     }
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (used != null && total != null) {
-                Text(
-                    "${formatTraffic(used)} / ${formatTraffic(total)}",
-                    style = ManisType.data.copy(fontSize = 11.sp),
-                    color = colors.textSecondary,
-                )
-            } else if (used != null) {
-                Text(
-                    tr("已用 ${formatTraffic(used)}", "Used ${formatTraffic(used)}"),
-                    style = ManisType.data.copy(fontSize = 11.sp),
-                    color = colors.textSecondary,
-                )
+    var dnsText by remember(existing, dnsInfo) {
+        mutableStateOf(
+            if (dnsInfo?.custom == true) {
+                dnsInfo.urls.joinToString("\n")
             } else {
-                Spacer(Modifier.width(1.dp))
-            }
-            if (expire != null) {
-                val date = remember(expire) {
-                    SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(expire * 1_000L))
-                }
-                val expired = expire * 1_000L < System.currentTimeMillis()
-                Text(
-                    if (expired) tr("已到期 $date", "Expired $date") else tr("到期 $date", "Expires $date"),
-                    style = ManisType.data.copy(fontSize = 11.sp),
-                    color = if (expired) colors.statusError else colors.textTertiary,
-                )
-            }
+                ""
+            },
+        )
+    }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun appendPreset(presetUrl: String) {
+        val current = dnsText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        if (presetUrl !in current) {
+            current += presetUrl
+            dnsText = current.joinToString("\n")
         }
-        if (ratio != null) {
-            val barColor = when {
-                ratio >= 0.9f -> colors.statusError
-                ratio >= 0.75f -> colors.statusWarning
-                else -> colors.actionPrimary
+        error = null
+    }
+
+    fun submit() {
+        val trimmedName = name.trim()
+        val trimmedUrl = url.trim()
+        if (trimmedName.isEmpty()) {
+            error = tr("请输入订阅名称", "Subscription name is required")
+            return
+        }
+        if (!isEdit && trimmedUrl.isEmpty()) {
+            error = tr("请输入订阅链接（https://...）", "Enter a subscription URL")
+            return
+        }
+        val dnsMode = if (dnsModeIdx == 1) "custom" else "auto"
+        val dnsUrls = if (dnsModeIdx == 1) {
+            dnsText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+        } else {
+            emptyList()
+        }
+        if (dnsModeIdx == 1 && dnsUrls.isEmpty()) {
+            error = tr("手动指定模式下请至少填写一个 https:// DoH 地址", "Enter at least one https:// DoH URL")
+            return
+        }
+        saving = true
+        error = null
+        scope.launch {
+            val res = ManisServiceClient.upsertSubscription(
+                id = existing?.id,
+                name = trimmedName,
+                url = trimmedUrl,
+                enabled = existing?.enabled ?: true,
+                proxyDnsMode = dnsMode,
+                proxyDnsUrls = dnsUrls,
+            )
+            if (!res.ok) {
+                saving = false
+                error = res.errorMessage ?: tr("保存订阅失败", "Failed to save subscription")
+                return@launch
             }
-            LinearProgressIndicator(
-                progress = { ratio },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(999.dp)),
-                color = barColor,
-                trackColor = colors.surfaceLow,
+            val savedId = existing?.id ?: res.data?.config?.subscriptions?.lastOrNull()?.id
+            if ((!isEdit || trimmedUrl.isNotEmpty()) && !savedId.isNullOrBlank()) {
+                ManisServiceClient.refreshSubscription(savedId)
+            }
+            reloadVpnIfActive(context)
+            saving = false
+            onSaved(
+                if (isEdit) tr("已更新订阅与节点 DoH", "Subscription & Node DoH updated")
+                else tr("已添加订阅来源", "Subscription source added"),
             )
         }
+    }
+
+    EditorSheet(
+        title = if (isEdit) tr("编辑订阅与节点 DoH", "Edit Subscription & Node DoH") else tr("添加订阅来源", "Add Subscription Source"),
+        subtitle = tr("节点域名 DoH 归属该订阅，默认跟随订阅自动提取", "Node DoH belongs to this subscription; automatic by default"),
+        onDismiss = onDismiss,
+        footer = {
+            Spacer(Modifier.weight(1f))
+            ManisButton(tr("取消", "Cancel"), enabled = !saving, onClick = onDismiss)
+            ManisButton(
+                if (saving) tr("保存中…", "Saving…") else tr("保存", "Save"),
+                primary = true,
+                enabled = !saving,
+                onClick = ::submit,
+            )
+        },
+    ) {
+        ManisTextField(
+            value = name,
+            onValueChange = { name = it; error = null },
+            placeholder = tr("订阅名称，例如 主力机场", "Name, e.g. Primary"),
+        )
+        ManisTextField(
+            value = url,
+            onValueChange = { url = it; error = null },
+            placeholder = if (isEdit) {
+                val host = existing?.urlHost ?: "https"
+                tr("已配置 ($host)，留空保持原链接不变", "Configured ($host) — leave blank to keep URL")
+            } else {
+                "https://example.com/subscribe?token=..."
+            },
+        )
+        ManisDivider()
+        Text(
+            tr("节点域名解析 (DoH)", "Node Hostname DoH"),
+            style = ManisType.label,
+            color = colors.textPrimary,
+        )
+        ManisSegmented(
+            options = listOf(tr("跟随订阅（自动）", "Follow Sub (Auto)"), tr("手动指定", "Manual Override")),
+            selectedIndex = dnsModeIdx,
+            onSelect = { dnsModeIdx = it; error = null },
+        )
+        if (dnsModeIdx == 0) {
+            val autoHosts = existing?.proxyDnsHosts.orEmpty()
+            ManisMeta(
+                if (autoHosts.isNotEmpty()) {
+                    tr(
+                        "当前已自动提取订阅内置 DoH：${autoHosts.joinToString("、")}",
+                        "Auto-extracted from subscription: ${autoHosts.joinToString(", ")}",
+                    )
+                } else {
+                    tr(
+                        "自动提取订阅内置的 proxy-server-nameserver；未提供时回退阿里 223.5.5.5 / 腾讯 1.12.12.12 国内直连 DoH。",
+                        "Auto-extracts subscription proxy-server-nameserver; falls back to domestic Ali/Tencent DoH.",
+                    )
+                },
+            )
+        } else {
+            ManisMeta(
+                tr(
+                    "仅填写国内直连可达的 HTTPS DoH（切勿填 Cloudflare / Google 等海外 DoH，避免国内直连解析超时）。",
+                    "Use domestic-direct reachable HTTPS DoH only (avoid overseas DoH that times out over DIRECT).",
+                ),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for ((label, presetUrl) in DOMESTIC_DOH_PRESETS) {
+                    ManisChip(
+                        label = "+ $label",
+                        selected = dnsText.contains(presetUrl),
+                        onClick = { appendPreset(presetUrl) },
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = dnsText,
+                onValueChange = { dnsText = it; error = null },
+                placeholder = {
+                    Text(
+                        "https://223.5.5.5/dns-query\nhttps://1.12.12.12/dns-query",
+                        style = ManisType.data.copy(fontSize = 12.sp),
+                        color = colors.textTertiary,
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 84.dp, max = 140.dp),
+                textStyle = ManisType.data.copy(fontSize = 12.sp),
+                shape = RoundedCornerShape(ManisDimens.radiusControl),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = colors.surfaceBase,
+                    unfocusedContainerColor = colors.surfaceBase,
+                    focusedBorderColor = colors.actionPrimary,
+                    unfocusedBorderColor = colors.outlineSubtle,
+                    focusedTextColor = colors.textPrimary,
+                    unfocusedTextColor = colors.textPrimary,
+                ),
+            )
+        }
+        error?.let { Text(it, style = ManisType.metadata, color = colors.statusError) }
+    }
+}
+
+/** Shared single VLESS node add/edit sheet backed by `ManisServiceClient`. */
+@Composable
+internal fun SingleNodeEditorSheet(
+    existing: ServiceRedactedSingleNode?,
+    onDismiss: () -> Unit,
+    onSaved: (String) -> Unit,
+) {
+    val colors = LocalManisColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isEdit = existing != null
+    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
+    var link by remember(existing) { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun submit() {
+        val trimmedLink = link.trim()
+        if (!trimmedLink.startsWith("vless://", ignoreCase = true)) {
+            error = tr("请输入有效的 vless:// 分享链接", "Enter a valid vless:// share link")
+            return
+        }
+        val derivedName = name.trim().ifBlank {
+            trimmedLink.substringAfterLast('#', "").ifBlank { "VLESS Node" }
+        }
+        saving = true
+        scope.launch {
+            val res = ManisServiceClient.upsertSingleNode(
+                id = existing?.id,
+                name = derivedName,
+                link = trimmedLink,
+                enabled = existing?.enabled ?: true,
+            )
+            saving = false
+            if (res.ok) {
+                reloadVpnIfActive(context)
+                onSaved(if (isEdit) tr("单节点已更新", "Node updated") else tr("已添加单节点", "Single node added"))
+            } else {
+                error = res.errorMessage ?: tr("保存单节点失败", "Failed to save node")
+            }
+        }
+    }
+
+    EditorSheet(
+        title = if (isEdit) tr("编辑 VLESS 单节点", "Edit VLESS Node") else tr("添加 VLESS 单节点", "Add VLESS Node"),
+        subtitle = tr("支持 TLS / WebSocket / Reality 分享链接", "Supports TLS / WebSocket / Reality share links"),
+        onDismiss = onDismiss,
+        footer = {
+            Spacer(Modifier.weight(1f))
+            ManisButton(tr("取消", "Cancel"), enabled = !saving, onClick = onDismiss)
+            ManisButton(
+                if (saving) tr("保存中…", "Saving…") else tr("保存", "Save"),
+                primary = true,
+                enabled = !saving,
+                onClick = ::submit,
+            )
+        },
+    ) {
+        ManisTextField(
+            value = name,
+            onValueChange = { name = it; error = null },
+            placeholder = tr("节点名称（留空自动从链接提取）", "Display name (optional)"),
+        )
+        ManisTextField(
+            value = link,
+            onValueChange = { link = it; error = null },
+            placeholder = "vless://uuid@host:443?...",
+        )
+        error?.let { Text(it, style = ManisType.metadata, color = colors.statusError) }
+    }
+}
+
+/** Shared managed policy group add/edit sheet backed by `ManisServiceClient`. */
+@Composable
+internal fun ManagedPolicyGroupSheet(
+    snapshot: ServiceSnapshotModel,
+    existing: ServiceManagedPolicy?,
+    onDismiss: () -> Unit,
+    onSaved: (String) -> Unit,
+) {
+    val colors = LocalManisColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isEdit = existing != null
+
+    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
+    var icon by remember(existing) { mutableStateOf(existing?.icon ?: "none") }
+    var strategy by remember(existing) { mutableStateOf(existing?.strategy ?: "manual") }
+    var matcherKind by remember(existing) { mutableStateOf(existing?.matcherKind ?: "all") }
+    var nameFilter by remember(existing) { mutableStateOf(existing?.nameFilter.orEmpty()) }
+    var pickedMembers by remember(existing) {
+        mutableStateOf(
+            existing?.members
+                ?.map { ServicePolicyMember(normalizePolicyMemberSourceId(it.sourceId), it.nodeName) }
+                ?.toSet()
+                .orEmpty(),
+        )
+    }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    val availableNodeMembers = remember(snapshot.nodeSources) {
+        snapshot.nodeSources
+            .filterNot { it.id.startsWith("mihomo:") }
+            .flatMap { src ->
+                val canonicalSourceId = normalizePolicyMemberSourceId(src.id)
+                src.nodes.map { node ->
+                    ServicePolicyMember(sourceId = canonicalSourceId, nodeName = node.name)
+                }
+            }
+            .distinct()
+    }
+    val subPolicyMembers = remember(snapshot.managedPolicies, existing) {
+        buildList {
+            add(ServicePolicyMember("builtin", "DIRECT"))
+            add(ServicePolicyMember("builtin", "REJECT"))
+            add(ServicePolicyMember("builtin", "PROXY"))
+            snapshot.managedPolicies
+                .filter { it.id != existing?.id }
+                .forEach { add(ServicePolicyMember("policy:${it.id}", it.name)) }
+        }
+    }
+
+    fun submit() {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            error = tr("请填写策略组名称", "Group name is required")
+            return
+        }
+        if (matcherKind == "name_contains" && nameFilter.isBlank()) {
+            error = tr("请填写节点名称关键字", "Enter a node name keyword")
+            return
+        }
+        if (matcherKind == "explicit" && pickedMembers.isEmpty()) {
+            error = tr("请至少选择一个节点或子策略", "Pick at least one node or sub-policy")
+            return
+        }
+        saving = true
+        scope.launch {
+            val res = ManisServiceClient.upsertPolicyGroup(
+                id = existing?.id,
+                name = trimmed,
+                strategy = strategy,
+                icon = icon,
+                matcherKind = matcherKind,
+                nameFilter = if (matcherKind == "name_contains") nameFilter.trim() else null,
+                members = if (matcherKind == "explicit") pickedMembers.toList() else emptyList(),
+            )
+            saving = false
+            if (res.ok) {
+                reloadVpnIfActive(context)
+                onSaved(
+                    if (isEdit) tr("策略组「$trimmed」已更新", "Policy group $trimmed updated")
+                    else tr("已创建策略组「$trimmed」", "Policy group $trimmed created"),
+                )
+            } else {
+                error = res.errorMessage ?: tr("保存策略组失败", "Failed to save policy group")
+            }
+        }
+    }
+
+    EditorSheet(
+        title = if (isEdit) tr("编辑策略组", "Edit Policy Group") else tr("新建策略组", "New Policy Group"),
+        subtitle = tr("配置选路策略、图标与候选节点范围，自动写入 config.jsonc", "Configure strategy, icon, and candidate pool in config.jsonc"),
+        onDismiss = onDismiss,
+        footer = {
+            if (existing != null) {
+                ManisTextAction(
+                    tr("删除", "Delete"),
+                    tone = colors.statusError,
+                    onClick = {
+                        scope.launch {
+                            val res = ManisServiceClient.removePolicyGroup(existing.id)
+                            if (res.ok) {
+                                reloadVpnIfActive(context)
+                                onSaved(tr("已删除策略组「${existing.name}」", "Removed ${existing.name}"))
+                            } else {
+                                error = res.errorMessage ?: tr("删除失败", "Delete failed")
+                            }
+                        }
+                    },
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            ManisButton(tr("取消", "Cancel"), enabled = !saving, onClick = onDismiss)
+            ManisButton(
+                if (saving) tr("保存中…", "Saving…") else tr("保存", "Save"),
+                primary = true,
+                enabled = !saving,
+                onClick = ::submit,
+            )
+        },
+    ) {
+        ManisTextField(
+            value = name,
+            onValueChange = { name = it; error = null },
+            placeholder = tr("组名，例如 AI 平台 / 日本专线", "Group name, e.g. AI Platforms"),
+        )
+        ManisSelect(
+            label = tr("图标", "Icon"),
+            options = POLICY_GROUP_ICONS,
+            selected = icon,
+            display = { key ->
+                val badge = policyIconBadge(key)
+                val label = policyIconLabel(key)
+                if (badge.isNotEmpty()) "$badge $label" else label
+            },
+            onSelect = { icon = it },
+        )
+        ManisSegmented(
+            options = listOf(tr("手动选择", "Manual"), tr("自动最低延迟", "Auto Latency")),
+            selectedIndex = if (strategy == "latency") 1 else 0,
+            onSelect = { idx -> strategy = if (idx == 1) "latency" else "manual" },
+        )
+        val matcherKeys = listOf("all", "name_contains", "explicit")
+        ManisSegmented(
+            options = listOf(tr("全部节点", "All"), tr("按关键字", "Keyword"), tr("自选成员", "Explicit")),
+            selectedIndex = matcherKeys.indexOf(matcherKind).coerceAtLeast(0),
+            onSelect = { idx -> matcherKind = matcherKeys[idx]; error = null },
+        )
+        when (matcherKind) {
+            "name_contains" -> {
+                ManisTextField(
+                    value = nameFilter,
+                    onValueChange = { nameFilter = it; error = null },
+                    placeholder = tr("节点名关键字（例如 香港、HK、日本）", "Keyword (e.g. HK, JP, US)"),
+                )
+                val count = if (nameFilter.isBlank()) 0 else availableNodeMembers.count {
+                    it.nodeName.contains(nameFilter.trim(), ignoreCase = true)
+                }
+                ManisMeta(
+                    if (nameFilter.isBlank()) tr("匹配所有名称包含该关键字的节点。", "Matches nodes containing this keyword.")
+                    else tr("当前匹配 $count 个节点", "Matches $count nodes"),
+                )
+            }
+            "explicit" -> {
+                ManisMeta(tr("已选 ${pickedMembers.size} 项（可含节点与内置/子策略）", "${pickedMembers.size} members selected"))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    for (member in subPolicyMembers + availableNodeMembers) {
+                        val checked = member in pickedMembers
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(ManisDimens.radiusRow))
+                                .clickable {
+                                    pickedMembers = if (checked) pickedMembers - member else pickedMembers + member
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = null)
+                            Spacer(Modifier.width(ManisDimens.spaceSm))
+                            val displayName = if (member.sourceId == "builtin" && member.nodeName == "PROXY") {
+                                tr("PROXY (全局所选节点)", "PROXY (Global Node)")
+                            } else {
+                                member.nodeName
+                            }
+                            Text(
+                                displayName,
+                                style = ManisType.body,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (member.sourceId == "builtin" || member.sourceId.startsWith("policy:")) {
+                                ManisPill(tr("策略", "Policy"), ManisTone.Neutral)
+                            }
+                        }
+                    }
+                }
+            }
+            else -> ManisMeta(tr("自动包含全部已启用订阅与单节点。", "Includes all enabled subscriptions and single nodes."))
+        }
+        error?.let { Text(it, style = ManisType.metadata, color = colors.statusError) }
+    }
+}
+
+private fun normalizePolicyMemberSourceId(raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.isEmpty() || trimmed == "builtin" || trimmed == "saved" -> trimmed
+        trimmed.startsWith("policy:") || trimmed.startsWith("subscription:") -> trimmed
+        trimmed.startsWith("saved-") -> "saved"
+        else -> "subscription:$trimmed"
     }
 }
 
@@ -423,13 +807,13 @@ private fun SourceRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 58.dp)
+            .heightIn(min = 52.dp)
             .clickable(onClick = onEdit)
             .padding(
                 start = ManisDimens.spaceLg,
                 end = ManisDimens.spaceSm,
-                top = 8.dp,
-                bottom = 8.dp,
+                top = 6.dp,
+                bottom = 6.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
@@ -455,7 +839,7 @@ private fun SourceRow(
         }
         Box(
             Modifier
-                .size(ManisDimens.minTouch)
+                .size(40.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onDelete),
             contentAlignment = Alignment.Center,
@@ -463,424 +847,9 @@ private fun SourceRow(
             Icon(
                 painter = painterResource(R.drawable.ic_delete),
                 contentDescription = tr("删除 $title", "Delete $title"),
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
                 tint = colors.textTertiary,
             )
         }
     }
-}
-
-/** The group editor, shared with NodesWorkspace for both creating and editing policy groups. */
-@Composable
-fun GroupEditorDialog(
-    config: MobileConfig,
-    initial: GroupEntry? = null,
-    onDismiss: () -> Unit,
-    onSave: (GroupEntry) -> Unit,
-) {
-    SourceEditorPane(
-        editor = SourceEditor.Group,
-        config = config,
-        initialGroup = initial,
-        onCancel = onDismiss,
-        onSaveSubscription = { _, _, _ -> },
-        onSaveNode = { },
-        onSaveGroup = onSave,
-    )
-}
-
-@Composable
-private fun SourceEditorPane(
-    editor: SourceEditor,
-    config: MobileConfig,
-    initialSubscription: SubscriptionEntry? = null,
-    initialNode: NodeEntry? = null,
-    initialGroup: GroupEntry? = null,
-    onCancel: () -> Unit,
-    onSaveSubscription: (String, String, String) -> Unit,
-    onSaveNode: (String) -> Unit,
-    onSaveGroup: (GroupEntry) -> Unit,
-) {
-    val colors = LocalManisColors.current
-    var name by remember(editor, initialSubscription, initialGroup) {
-        mutableStateOf(
-            when (editor) {
-                SourceEditor.Subscription -> initialSubscription?.name.orEmpty()
-                SourceEditor.Group -> initialGroup?.name.orEmpty()
-                SourceEditor.Node -> ""
-            },
-        )
-    }
-    var url by remember(editor, initialSubscription) { mutableStateOf(initialSubscription?.url.orEmpty()) }
-    var refreshInterval by remember(editor, initialSubscription) {
-        mutableStateOf(initialSubscription?.refreshInterval ?: "manual")
-    }
-    var link by remember(editor, initialNode) { mutableStateOf(initialNode?.link.orEmpty()) }
-    var icon by remember(editor, initialGroup) { mutableStateOf(initialGroup?.icon ?: "none") }
-    var strategy by remember(editor, initialGroup) { mutableStateOf(initialGroup?.strategy ?: "select") }
-    var tolerance by remember(editor, initialGroup) { mutableStateOf((initialGroup?.tolerance ?: 50).toString()) }
-    var intervalSecs by remember(editor, initialGroup) { mutableStateOf((initialGroup?.intervalSecs ?: 300).toString()) }
-    var scope by remember(editor, initialGroup) { mutableStateOf(initialGroup?.scope ?: "all") }
-    var contains by remember(editor, initialGroup) { mutableStateOf(initialGroup?.keyword.orEmpty()) }
-    var picked by remember(editor, initialGroup) { mutableStateOf(initialGroup?.selectedNames?.toSet().orEmpty()) }
-    var directPolicies by remember(editor, initialGroup) { mutableStateOf(initialGroup?.directPolicies?.toSet().orEmpty()) }
-    var available by remember { mutableStateOf(emptyList<Pair<String, Boolean>>()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
-
-    LaunchedEffect(editor) {
-        if (editor == SourceEditor.Group) {
-            available = withContext(Dispatchers.IO) {
-                val fromSubscriptions = config.subscriptions.flatMap { subscription ->
-                    SubscriptionCache.cachedNodes(context, subscription.url).map { it.name to false }
-                }
-                val manual = config.nodes.map { it.displayName to true }
-                (fromSubscriptions + manual).distinctBy { it.first }
-            }
-        }
-    }
-
-    val otherPolicies = remember(config.groups, initialGroup) {
-        listOf("DIRECT", "REJECT") + config.groups
-            .map { it.name }
-            .filter { it != initialGroup?.name }
-    }
-
-    fun submit() {
-        when (editor) {
-            SourceEditor.Subscription -> {
-                if (url.isBlank()) {
-                    error = tr("订阅地址不能为空", "Subscription URL is required")
-                    return
-                }
-                onSaveSubscription(name, url, refreshInterval)
-            }
-            SourceEditor.Node -> {
-                if (!link.trim().startsWith("vless://")) {
-                    error = tr("请输入 vless:// 分享链接", "Enter a vless:// share link")
-                    return
-                }
-                onSaveNode(link)
-            }
-            SourceEditor.Group -> {
-                val trimmedName = name.trim()
-                if (trimmedName.isBlank()) {
-                    error = tr("请填写组名", "Group name is required")
-                    return
-                }
-                if (config.groups.any { it.name.equals(trimmedName, true) && it.name != initialGroup?.name }) {
-                    error = tr("已存在同名策略组", "A policy group with this name already exists")
-                    return
-                }
-                if (scope == "contains" && contains.isBlank()) {
-                    error = tr("请填写要匹配的名称关键字", "Enter a name keyword")
-                    return
-                }
-                if (scope == "pick" && picked.isEmpty() && directPolicies.isEmpty()) {
-                    error = tr("请至少选择一个节点或子策略", "Select at least one node or sub-policy")
-                    return
-                }
-                val parsedTolerance = tolerance.trim().toIntOrNull()?.coerceIn(10, 5000) ?: 50
-                val parsedInterval = intervalSecs.trim().toIntOrNull()?.coerceIn(60, 86400) ?: 300
-                val subscriptions = config.subscriptions.withIndex()
-                    .filter { it.value.enabled }
-                    .map { it.index }
-                val manual = config.nodes.withIndex()
-                val keyword = contains.trim()
-                val matched = if (scope == "contains") {
-                    available.filter { it.first.contains(keyword, ignoreCase = true) }
-                } else {
-                    emptyList()
-                }
-                if (scope == "contains" && available.isNotEmpty() && matched.isEmpty()) {
-                    error = tr("没有节点的名称包含「$keyword」", "No node names match \"$keyword\"")
-                    return
-                }
-                val directList = directPolicies.filterNot { it.equals(trimmedName, true) }.sorted()
-                val group = when (scope) {
-                    "contains" -> {
-                        val fromProviders = matched.filter { !it.second }.map { it.first }
-                        val fromManual = matched.filter { it.second }.map { it.first }
-                        GroupEntry(
-                            name = trimmedName,
-                            icon = icon,
-                            strategy = strategy,
-                            subscriptionIndexes = subscriptions,
-                            nodeIndexes = manual
-                                .filter { fromManual.contains(it.value.displayName) }
-                                .map { it.index },
-                            directPolicies = directList,
-                            filter = if (fromProviders.isEmpty()) {
-                                keyword
-                            } else {
-                                fromProviders.joinToString("|", prefix = "^(", postfix = ")$") {
-                                    escapeRegexLiteral(it)
-                                }
-                            },
-                            selectedNames = matched.map { it.first },
-                            scope = "contains",
-                            keyword = keyword,
-                            tolerance = parsedTolerance,
-                            intervalSecs = parsedInterval,
-                        )
-                    }
-                    "pick" -> {
-                        val pickedSubs = picked.any { pickedName -> available.any { it.first == pickedName && !it.second } }
-                        GroupEntry(
-                            name = trimmedName,
-                            icon = icon,
-                            strategy = strategy,
-                            subscriptionIndexes = if (pickedSubs) subscriptions else emptyList(),
-                            nodeIndexes = manual
-                                .filter { picked.contains(it.value.displayName) }
-                                .map { it.index },
-                            directPolicies = directList,
-                            filter = picked
-                                .filter { pickedName -> available.any { it.first == pickedName && !it.second } }
-                                .takeIf { it.isNotEmpty() }
-                                ?.let { names ->
-                                    names.joinToString("|", prefix = "^(", postfix = ")$") {
-                                        escapeRegexLiteral(it)
-                                    }
-                                },
-                            selectedNames = picked.sorted(),
-                            scope = "pick",
-                            tolerance = parsedTolerance,
-                            intervalSecs = parsedInterval,
-                        )
-                    }
-                    else -> GroupEntry(
-                        name = trimmedName,
-                        icon = icon,
-                        strategy = strategy,
-                        subscriptionIndexes = subscriptions,
-                        nodeIndexes = manual.filter { it.value.enabled }.map { it.index },
-                        directPolicies = directList,
-                        tolerance = parsedTolerance,
-                        intervalSecs = parsedInterval,
-                    )
-                }
-                onSaveGroup(group)
-            }
-        }
-    }
-
-    val isEditing = initialSubscription != null || initialNode != null || initialGroup != null
-    EditorSheet(
-        title = when (editor) {
-            SourceEditor.Subscription -> if (isEditing) tr("编辑订阅", "Edit Subscription") else tr("添加订阅", "Add Subscription")
-            SourceEditor.Node -> if (isEditing) tr("编辑 VLESS 节点", "Edit VLESS Node") else tr("添加 VLESS 节点", "Add VLESS Node")
-            SourceEditor.Group -> if (isEditing) tr("编辑策略组", "Edit Policy Group") else tr("添加策略组", "Add Policy Group")
-        },
-        subtitle = when (editor) {
-            SourceEditor.Subscription -> tr("支持 Clash 订阅链接与自动刷新周期", "Clash subscription URL and auto-refresh schedule")
-            SourceEditor.Node -> tr("支持 TLS / WebSocket / Reality 分享链接", "Supports TLS / WebSocket / Reality links")
-            SourceEditor.Group -> tr("配置策略、图标、候选节点范围与嵌套子策略", "Configure strategy, icon, candidates, and sub-policies")
-        },
-        onDismiss = onCancel,
-        footer = {
-            Spacer(Modifier.weight(1f))
-            ManisButton(tr("取消", "Cancel"), onClick = onCancel)
-            ManisButton(tr("保存", "Save"), primary = true, onClick = ::submit)
-        },
-    ) {
-        when (editor) {
-            SourceEditor.Subscription -> {
-                ManisTextField(value = name, onValueChange = { name = it }, placeholder = tr("名称", "Name"))
-                ManisTextField(value = url, onValueChange = { url = it; error = null }, placeholder = "https://…")
-                ManisSelect(
-                    label = tr("自动刷新", "Auto Refresh"),
-                    options = REFRESH_INTERVALS,
-                    selected = refreshInterval,
-                    display = ::refreshIntervalLabel,
-                    onSelect = { refreshInterval = it },
-                )
-            }
-            SourceEditor.Node -> {
-                ManisTextField(value = link, onValueChange = { link = it; error = null }, placeholder = "vless://…")
-            }
-            SourceEditor.Group -> {
-                ManisTextField(value = name, onValueChange = { name = it; error = null }, placeholder = tr("组名", "Group name"))
-                ManisSelect(
-                    label = tr("图标", "Icon"),
-                    options = POLICY_GROUP_ICONS,
-                    selected = icon,
-                    display = { key ->
-                        val badge = policyIconBadge(key)
-                        val label = policyIconLabel(key)
-                        if (badge.isNotEmpty()) "$badge $label" else label
-                    },
-                    onSelect = { icon = it },
-                )
-                val strategyKeys = listOf("select", "urltest")
-                ManisSegmented(
-                    options = listOf(tr("手动选择", "Manual"), tr("自动测速", "Auto Latency")),
-                    selectedIndex = if (strategy == "urltest") 1 else 0,
-                    onSelect = { idx -> strategy = strategyKeys[idx] },
-                )
-                if (strategy == "urltest") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            ManisMeta(tr("容差 (ms)", "Tolerance (ms)"))
-                            ManisTextField(
-                                value = tolerance,
-                                onValueChange = { tolerance = it.filter(Char::isDigit) },
-                                placeholder = "50",
-                            )
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            ManisMeta(tr("测速间隔 (秒)", "Interval (s)"))
-                            ManisTextField(
-                                value = intervalSecs,
-                                onValueChange = { intervalSecs = it.filter(Char::isDigit) },
-                                placeholder = "300",
-                            )
-                        }
-                    }
-                }
-                val scopeKeys = listOf("all", "contains", "pick")
-                ManisSegmented(
-                    options = listOf(tr("全部节点", "All"), tr("按名称", "Keyword"), tr("手动挑选", "Pick")),
-                    selectedIndex = scopeKeys.indexOf(scope).coerceAtLeast(0),
-                    onSelect = { idx ->
-                        scope = scopeKeys[idx]
-                        error = null
-                    },
-                )
-                when (scope) {
-                    "contains" -> {
-                        ManisTextField(
-                            value = contains,
-                            onValueChange = { contains = it; error = null },
-                            placeholder = tr("节点名关键字（例如：香港、HK、日本）", "Keyword (e.g. HK, US, JP)"),
-                        )
-                        val count = if (contains.isBlank()) {
-                            0
-                        } else {
-                            available.count { it.first.contains(contains.trim(), ignoreCase = true) }
-                        }
-                        ManisMeta(
-                            if (contains.isBlank()) tr("匹配所有名称包含该关键字的节点。", "Matches nodes containing this keyword.")
-                            else tr("当前匹配 $count 个节点", "Matches $count nodes"),
-                        )
-                    }
-                    "pick" -> {
-                        ManisMeta(tr("已选 ${picked.size} 个节点", "${picked.size} nodes selected"))
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 220.dp)
-                                .verticalScroll(rememberScrollState()),
-                        ) {
-                            for ((nodeName, manualNode) in available) {
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(ManisDimens.radiusRow))
-                                        .clickable {
-                                            picked = if (nodeName in picked) picked - nodeName else picked + nodeName
-                                        }
-                                        .padding(vertical = ManisDimens.spaceXs),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Checkbox(checked = nodeName in picked, onCheckedChange = null)
-                                    Spacer(Modifier.width(ManisDimens.spaceSm))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            nodeName,
-                                            style = ManisType.body,
-                                            color = colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (manualNode) ManisMeta(tr("手动节点", "Manual node"))
-                                    }
-                                }
-                            }
-                            if (available.isEmpty()) {
-                                ManisMeta(tr("还没有节点：先添加订阅或手动节点。", "No nodes yet; add a subscription or manual node first."))
-                            }
-                        }
-                    }
-                    else -> ManisMeta(tr("使用全部启用的订阅和手动节点。", "Uses all enabled subscriptions and manual nodes."))
-                }
-                if (otherPolicies.isNotEmpty()) {
-                    ManisMeta(tr("附加子策略 / 内置出口（可选）", "Nested Sub-Policies / Built-ins (optional)"))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            otherPolicies.chunked(3).forEach { rowItems ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    for (item in rowItems) {
-                                        ManisChip(
-                                            label = item,
-                                            selected = item in directPolicies,
-                                            onClick = {
-                                                directPolicies = if (item in directPolicies) {
-                                                    directPolicies - item
-                                                } else {
-                                                    directPolicies + item
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        error?.let { Text(it, style = ManisType.metadata, color = colors.statusError) }
-    }
-}
-
-/** Go (RE2) has no \Q...\E, so the anchor filter escapes metacharacters by hand. */
-private fun escapeRegexLiteral(value: String): String {
-    val specials = ".+*?()[]{}^$|\\"
-    return buildString {
-        for (character in value) {
-            if (specials.contains(character)) append('\\')
-            append(character)
-        }
-    }
-}
-
-private fun maskUrl(url: String): String {
-    val scheme = url.substringBefore("://", "")
-    val rest = url.substringAfter("://", url)
-    val host = rest.substringBefore('/').substringBefore('?')
-    return if (scheme.isBlank()) host else "$scheme://$host/…"
-}
-
-internal suspend fun refreshSubscriptions(context: Context, config: MobileConfig): String {
-    val cached = withContext(Dispatchers.IO) { SubscriptionCache.refresh(context, config) }
-    val parts = mutableListOf<String>()
-    if (cached.downloaded > 0) {
-        parts += tr("已下载 ${cached.downloaded} 个订阅（${cached.nodes} 个节点）", "Downloaded ${cached.downloaded} subscriptions (${cached.nodes} nodes)")
-    } else if (cached.nodes > 0) {
-        parts += tr("沿用本地缓存（${cached.nodes} 个节点）", "Using local cache (${cached.nodes} nodes)")
-    }
-    if (cached.failures.isNotEmpty()) {
-        parts += tr("失败：${cached.failures.first()}", "Failed: ${cached.failures.first()}")
-        if (cached.failures.size > 1) parts += tr("另有 ${cached.failures.size - 1} 个订阅失败", "${cached.failures.size - 1} more failed")
-    }
-    if (RuntimeState.active) {
-        ControllerApi.configure(CoreController.secret)
-        runCatching { ControllerApi.refreshSubscriptions() }
-            .onSuccess { parts += it }
-            .onFailure {
-                applyWorkspace(context)
-                parts += tr("内核刷新失败，已用本地缓存重新载入", "Core refresh failed; reloaded from local cache")
-            }
-    }
-    return parts.joinToString("；").ifBlank { tr("没有启用的订阅", "No enabled subscriptions") }
 }

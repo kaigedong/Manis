@@ -6,11 +6,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,45 +28,58 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import dev.manis.app.R
 import dev.manis.app.core.ControllerApi
-import dev.manis.app.data.GroupEntry
-import dev.manis.app.data.SubscriptionCache
-import dev.manis.app.data.Workspace
-import kotlinx.coroutines.Dispatchers
+import dev.manis.app.core.CoreController
+import dev.manis.app.core.ManisServiceClient
+import dev.manis.app.core.ServiceManagedPolicy
+import dev.manis.app.core.ServiceRedactedSubscription
+import dev.manis.app.data.PerAppVpnPrefs
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
- * The home page read top to bottom: the hero connection cockpit, the groups that pick an exit, then
- * the sources that carry the nodes. The state, the exit, the route mode and the one action that
- * starts or ends the session all live in the hero card, so nothing is pinned over the list; once the
- * hero scrolls away a 52dp mini bar keeps the same state and the same button within thumb reach.
+ * Home workspace (`节点`):
+ * 1. Compact Hero Connection Cockpit (status, active exit, live sparkline, Per-App chip, routing mode).
+ * 2. Policy Groups (`策略组`) — collapsed by default, expanding candidates in-place with group latency test & CRUD.
+ * 3. Node Sources (`节点来源`) — all subscriptions (with per-subscription DoH badge, refresh & edit) & single nodes,
+ *    collapsed by default, expanding in-place.
  */
 @Composable
 fun NodesWorkspace(
@@ -77,69 +90,106 @@ fun NodesWorkspace(
     onToggleConnection: () -> Unit,
     onModeSelect: (String) -> Unit,
     onMessage: (String) -> Unit,
-    onOpenConfiguration: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onOpenConfiguration: () -> Unit,
 ) {
-    val openSources = {
-        Workspace.requestSection("proxy")
-        onOpenConfiguration()
-    }
     val colors = LocalManisColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val snapshot = RuntimeState.snapshot
-    val config = Workspace.config.value
+    val serviceSnap by ManisServiceClient.snapshot.collectAsState()
+    val liveSnap = RuntimeState.snapshot
+    val perAppConfig by PerAppVpnPrefs.state.collectAsState()
+
     var delays by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var addingGroup by remember { mutableStateOf(false) }
-    var editingGroup by remember { mutableStateOf<GroupEntry?>(null) }
-    var deleting by remember { mutableStateOf<GroupEntry?>(null) }
-    // The sources open on arrival, so the page is a node list and not a wall of collapsed rows.
-    // Groups stay closed: their rows already name the current pick.
-    var expandedSources by remember {
-        mutableStateOf(
-            buildSet {
-                if (config.subscriptions.isNotEmpty()) add("subscription-0")
-                if (config.nodes.any { it.enabled }) add("manual")
-            },
-        )
-    }
+    // Both zones strictly start collapsed by default (matching Linux v3 finalized UX).
     var expandedGroups by remember { mutableStateOf(emptySet<String>()) }
+    var expandedSources by remember { mutableStateOf(emptySet<String>()) }
+    var groupSearchQueries by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
-    // The core keeps an internal selector for global-mode exits and the exit-IP probe; neither is
-    // a user policy group, so the phone never lists them.
-    val groups = remember(snapshot) {
-        snapshot?.groups
-            ?.filter {
-                !it.hidden &&
-                    it.name != "__MANIS_GLOBAL__" &&
-                    it.name != "__MANIS_EXIT_IP_PROBE__" &&
-                    it.name != "GLOBAL"
+    var showGroupSheet by remember { mutableStateOf(false) }
+    var editingGroup by remember { mutableStateOf<ServiceManagedPolicy?>(null) }
+    var showSubSheet by remember { mutableStateOf(false) }
+    var editingSub by remember { mutableStateOf<ServiceRedactedSubscription?>(null) }
+    var showNodeSheet by remember { mutableStateOf(false) }
+    var showPerAppSheet by remember { mutableStateOf(false) }
+    var refreshingSubId by remember { mutableStateOf<String?>(null) }
+
+    val managedByName = remember(serviceSnap.managedPolicies) {
+        serviceSnap.managedPolicies.associateBy { it.name }
+    }
+    val subById = remember(serviceSnap.config.subscriptions) {
+        serviceSnap.config.subscriptions.associateBy { it.id }
+    }
+    val dnsBySubId = remember(serviceSnap.subscriptionDns) {
+        serviceSnap.subscriptionDns.associateBy { it.id }
+    }
+    val visiblePolicyGroups = remember(serviceSnap.policyGroups) {
+        serviceSnap.policyGroups.filterNot { isInternalProxyGroup(it.name) }
+    }
+    val managedPolicyOrder = remember(serviceSnap.managedPolicies) {
+        serviceSnap.managedPolicies.map { it.id }
+    }
+    val policyCardSlots = remember { mutableStateMapOf<String, Pair<Float, Int>>() }
+    var draggingPolicyId by remember { mutableStateOf<String?>(null) }
+    var policyDragOffset by remember { mutableFloatStateOf(0f) }
+    var policyDropIndex by remember { mutableStateOf<Int?>(null) }
+    var policyDropTargetId by remember { mutableStateOf<String?>(null) }
+
+    fun trackPolicyDrop() {
+        val dragged = draggingPolicyId ?: return
+        val startBounds = policyCardSlots[dragged] ?: return
+        val others = managedPolicyOrder.filterNot { it == dragged }
+        val centre = startBounds.first + startBounds.second / 2f + policyDragOffset
+        var slot = others.size
+        var targetId: String? = others.lastOrNull()
+        for ((index, key) in others.withIndex()) {
+            val info = policyCardSlots[key] ?: continue
+            if (centre < info.first + info.second / 2f) {
+                slot = index
+                targetId = key
+                break
             }
-            ?: emptyList()
+            slot = index + 1
+            targetId = key
+        }
+        policyDropIndex = slot
+        policyDropTargetId = targetId
     }
 
-    val subscriptions = config.subscriptions.filter { it.enabled }
-    var cachedNodes by remember { mutableStateOf<Map<String, List<SubscriptionCache.CachedNode>>>(emptyMap()) }
-    LaunchedEffect(config.subscriptions) {
-        cachedNodes = withContext(Dispatchers.IO) {
-            config.subscriptions.associate { it.url to SubscriptionCache.cachedNodes(context, it.url) }
+    fun cancelPolicyDrag() {
+        draggingPolicyId = null
+        policyDragOffset = 0f
+        policyDropIndex = null
+        policyDropTargetId = null
+    }
+
+    fun dropPolicy() {
+        val id = draggingPolicyId
+        val slot = policyDropIndex
+        cancelPolicyDrag()
+        if (id == null || slot == null) return
+        val next = managedPolicyOrder.toMutableList()
+        val from = next.indexOf(id)
+        if (from < 0 || from == slot) return
+        next.add(slot.coerceIn(0, next.size - 1), next.removeAt(from))
+        scope.launch {
+            val res = ManisServiceClient.reorderPolicyGroups(next)
+            if (!res.ok) {
+                onMessage(res.errorMessage ?: tr("策略组排序保存失败", "Failed to save policy order"))
+            }
         }
     }
-    // The source list marks the one node the all-node selector points at; a url-test group picks
-    // its own exit, and showing both read as two active nodes.
-    val activeNode = remember(snapshot) {
-        snapshot?.groups?.firstOrNull { it.name == "__MANIS_GLOBAL__" }?.now
+
+    val activeNode = remember(liveSnap, serviceSnap.globalTarget) {
+        liveSnap?.groups?.firstOrNull { it.name == MANIS_GLOBAL_GROUP_NAME }?.now
+            ?: serviceSnap.globalTarget
     }
-    // Runtime groups come from the core; saved groups fill in while it is off.
-    val groupNames = remember(groups, config.groups) {
-        (groups.map { it.name } + config.groups.map { it.name }).distinct()
-    }
-    val exitDelay = activeNode?.let { delays[it] ?: snapshot?.nodes?.get(it)?.delay }
+    val exitDelay = activeNode?.let { delays[it] ?: liveSnap?.nodes?.get(it)?.delay }
 
     fun probeExitIp(manual: Boolean = false) {
         if (!connected || RuntimeState.probingExitIp) return
         RuntimeState.probingExitIp = true
         scope.launch {
-            runCatching { ControllerApi.probeExitIp(config.mixedPort) }
+            runCatching { ControllerApi.probeExitIp(CoreController.activeMixedPort) }
                 .onSuccess { info ->
                     RuntimeState.exitIp = info
                     if (manual) onMessage(tr("出口 IP：${info.label}", "Exit IP: ${info.label}"))
@@ -157,67 +207,55 @@ fun NodesWorkspace(
         }
     }
 
-    fun savedMembers(group: GroupEntry?): List<String> {
-        if (group == null) return emptyList()
-        val picked = group.selectedNames.toSet()
-        val fromSubscriptions = group.subscriptionIndexes.flatMap { index ->
-            val subscription = config.subscriptions.getOrNull(index) ?: return@flatMap emptyList()
-            cachedNodes[subscription.url].orEmpty().map { it.name }
-        }
-        val manual = group.nodeIndexes.mapNotNull { config.nodes.getOrNull(it)?.displayName }
-        return (fromSubscriptions + manual)
-            .filter { picked.isEmpty() || it in picked }
-            .distinct()
-    }
-
-    fun select(group: String, node: String) {
+    fun selectInGroup(groupName: String, nodeName: String) {
         scope.launch {
-            runCatching {
-                ControllerApi.select(group, node)
-                // The hidden selector keeps the global-mode exit; mirror the pick so the source
-                // list never shows two nodes as active at once.
-                val global = snapshot?.groups
-                    ?.firstOrNull { it.name == "__MANIS_GLOBAL__" && node in it.all }
-                if (global != null && global.name != group && global.now != node) {
-                    runCatching { ControllerApi.select(global.name, node) }
-                }
+            val res = ManisServiceClient.selectPolicy(groupName, nodeName)
+            if (connected) {
+                runCatching {
+                    ControllerApi.configure(CoreController.secret)
+                    ControllerApi.select(groupName, nodeName)
+                    val global = liveSnap?.groups?.firstOrNull {
+                        it.name == MANIS_GLOBAL_GROUP_NAME && nodeName in it.all
+                    }
+                    if (global != null && global.name != groupName && global.now != nodeName) {
+                        runCatching { ControllerApi.select(global.name, nodeName) }
+                    }
+                    ControllerApi.snapshot()
+                }.onSuccess { RuntimeState.snapshot = it }
             }
-                .onSuccess { onMessage("已切换到 $node") }
-                .onFailure { onMessage("切换节点失败：${it.message ?: "内核没有响应"}") }
+            if (res.ok) {
+                onMessage(tr("已切换到 $nodeName", "Switched to $nodeName"))
+            } else {
+                onMessage(res.errorMessage ?: tr("切换节点失败", "Failed to switch node"))
+            }
         }
     }
 
-    fun switchTo(name: String) {
+    fun selectGlobal(sourceId: String, nodeName: String) {
         scope.launch {
-            // Use the cached snapshot when it has the group; otherwise ask the core once so a
-            // slow first snapshot does not push the user into the offline path.
-            val snap = snapshot ?: runCatching { ControllerApi.snapshot() }.getOrNull()
-            val global = snap?.groups?.firstOrNull {
-                it.name == "__MANIS_GLOBAL__" && name in it.all
+            val res = ManisServiceClient.selectGlobalNode(sourceId, nodeName)
+            if (connected) {
+                runCatching {
+                    ControllerApi.configure(CoreController.secret)
+                    ControllerApi.select(MANIS_GLOBAL_GROUP_NAME, nodeName)
+                    ControllerApi.snapshot()
+                }.onSuccess { RuntimeState.snapshot = it }
             }
-            val group = snap?.groups
-                ?.firstOrNull { name in it.all && it.type.contains("select", ignoreCase = true) }
-                ?: global
-                ?: snap?.groups?.firstOrNull { name in it.all }
-            if (group == null) {
-                Workspace.setPendingNode(name)
-                onMessage("已选中 $name，连接后自动切换")
-                return@launch
+            if (res.ok) {
+                onMessage(tr("全局出口：$nodeName", "Global exit: $nodeName"))
+            } else {
+                onMessage(res.errorMessage ?: tr("选择全局出口失败", "Failed to select global exit"))
             }
-            Workspace.setPendingNode(null)
-            runCatching {
-                ControllerApi.select(group.name, name)
-                if (global != null && global.name != group.name && global.now != name) {
-                    runCatching { ControllerApi.select(global.name, name) }
-                }
-            }
-                .onSuccess { onMessage("已切换到 $name") }
-                .onFailure { onMessage("切换节点失败：${it.message ?: "内核没有响应"}") }
         }
     }
 
     fun testNode(node: String) {
+        if (!connected) {
+            onMessage(tr("请先连接 VPN 后测速", "Connect VPN first to test latency"))
+            return
+        }
         scope.launch {
+            ControllerApi.configure(CoreController.secret)
             runCatching { ControllerApi.testNode(node) }
                 .onSuccess { delay ->
                     if (delay != null) delays = delays + (node to delay)
@@ -228,23 +266,27 @@ fun NodesWorkspace(
     }
 
     fun testGroup(group: String) {
+        if (!connected) {
+            onMessage(tr("请先连接 VPN 后测速", "Connect VPN first to test latency"))
+            return
+        }
         scope.launch {
+            ControllerApi.configure(CoreController.secret)
             runCatching { ControllerApi.testGroup(group) }
                 .onSuccess {
                     delays = delays + it
-                    onMessage("测速完成")
+                    onMessage(tr("测速完成（${it.size} 节点）", "Tested ${it.size} nodes"))
                 }
                 .onFailure { onMessage("测速失败：${it.message ?: "内核没有响应"}") }
         }
     }
 
-    fun toggle(set: Set<String>, key: String): Set<String> =
+    fun toggleSet(set: Set<String>, key: String): Set<String> =
         if (key in set) set - key else set + key
 
     val scroll = rememberScrollState()
+    var nodesViewMode by rememberSaveable { mutableIntStateOf(0) } // 0 = List, 1 = Topology
     var heroHeight by remember { mutableStateOf(0) }
-    // The mini bar is the hero's own state and button once the hero has slid under the header, so
-    // it appears exactly when the card stops being visible and never twice at the same time.
     val showMiniBar by remember { derivedStateOf { heroHeight > 0 && scroll.value > heroHeight } }
 
     Column(Modifier.fillMaxSize()) {
@@ -253,6 +295,40 @@ fun NodesWorkspace(
             brand = true,
             trailing = { ManisThemeToggle(darkTheme, onToggleTheme) },
         )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceXs),
+        ) {
+            ManisSegmented(
+                options = listOf(
+                    tr("列表", "List"),
+                    tr("拓扑", "Topology"),
+                ),
+                selectedIndex = nodesViewMode,
+                onSelect = { nodesViewMode = it },
+            )
+        }
+        if (nodesViewMode == 1) {
+            NodesTopologyPane(
+                snapshot = serviceSnap,
+                delays = delays,
+                connected = connected,
+                onSelectInGroup = ::selectInGroup,
+                onSelectGlobal = ::selectGlobal,
+                onTestGroup = ::testGroup,
+                onTestNode = ::testNode,
+                onAddPolicyGroup = {
+                    editingGroup = null
+                    showGroupSheet = true
+                },
+                onMessage = onMessage,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = ManisDimens.spaceLg, vertical = ManisDimens.spaceXs),
+            )
+        } else {
         Box(Modifier.fillMaxWidth().weight(1f)) {
             Column(
                 Modifier
@@ -260,7 +336,7 @@ fun NodesWorkspace(
                     .verticalScroll(scroll)
                     .padding(horizontal = ManisDimens.spaceLg)
                     .padding(top = ManisDimens.spaceXs, bottom = ManisDimens.spaceXl),
-                verticalArrangement = Arrangement.spacedBy(ManisDimens.spaceMd),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 HeroCockpit(
                     connected = connected,
@@ -268,119 +344,203 @@ fun NodesWorkspace(
                     exit = activeNode,
                     delay = exitDelay,
                     unreachable = RuntimeState.unreachable,
+                    perAppSummary = perAppSummaryLabel(perAppConfig.mode, perAppConfig.activeCount),
                     onToggle = onToggleConnection,
                     onModeSelect = onModeSelect,
                     onProbeExitIp = { probeExitIp(manual = true) },
+                    onOpenPerApp = { showPerAppSheet = true },
                     modifier = Modifier.onSizeChanged { heroHeight = it.height },
                 )
-                // Groups first: they decide which node carries the traffic, and the sources below
-                // are the pool they choose from.
-                ManisSectionBar(tr("策略组", "Policy Groups")) {
-                    ManisSectionAction(tr("+ 新建", "+ New")) { addingGroup = true }
+
+                // Zone 1: Policy Groups (collapsed by default, in-place expansion)
+                ManisSectionBar(tr("策略组 (${visiblePolicyGroups.size})", "Policy Groups (${visiblePolicyGroups.size})")) {
+                    ManisSectionAction(tr("+ 新建", "+ New")) {
+                        editingGroup = null
+                        showGroupSheet = true
+                    }
                 }
-                if (groups.isEmpty() && config.groups.isEmpty()) {
+                if (visiblePolicyGroups.isEmpty()) {
                     ManisCard {
                         Text(tr("还没有策略组", "No policy groups yet"), style = ManisType.label, color = colors.textPrimary)
-                        ManisMeta(tr("没有策略组时，直接选下面的节点；建组后可以在组内切换。", "Pick a node below directly, or create policy groups to route different rules."))
-                        ManisButton(tr("添加策略组", "Add Policy Group"), primary = true, onClick = { addingGroup = true })
+                        ManisMeta(tr("可直接展开下方节点来源选择出口，或新建策略组按规则分流。", "Expand a source below to choose an exit, or create policy groups."))
+                        ManisButton(tr("新建策略组", "New Policy Group"), primary = true, onClick = {
+                            editingGroup = null
+                            showGroupSheet = true
+                        })
                     }
-                }
-                for (name in groupNames) {
-                    val runtime = groups.firstOrNull { it.name == name }
-                    val saved = config.groups.firstOrNull { it.name == name }
-                    val iconBadge = saved?.let { policyIconBadge(it.icon) }.orEmpty()
-                    val baseTitle = displayProxyName(name) ?: name
-                    PolicyGroupCard(
-                        title = if (iconBadge.isNotEmpty()) "$iconBadge $baseTitle" else baseTitle,
-                        strategy = runtime?.type ?: saved?.strategy ?: "select",
-                        current = runtime?.now,
-                        members = runtime?.all ?: savedMembers(saved),
-                        delays = delays,
-                        expanded = name in expandedGroups,
-                        canTest = runtime != null,
-                        onToggle = { expandedGroups = toggle(expandedGroups, name) },
-                        onTest = { testGroup(name) },
-                        onSelect = { node -> select(name, node) },
-                        onEdit = saved?.let { entry -> { editingGroup = entry } },
-                        onDelete = saved?.let { entry -> { deleting = entry } },
-                    )
-                }
-                ManisSectionBar(tr("订阅节点", "Subscriptions & Nodes")) {}
-                if (subscriptions.isEmpty() && config.nodes.isEmpty()) {
-                    ManisCard {
-                        Text(tr("还没有订阅或手动节点", "No subscriptions or nodes yet"), style = ManisType.label, color = colors.textPrimary)
-                        ManisMeta(tr("订阅和手动节点都在设置里管理。", "Manage subscriptions and manual nodes in Settings."))
-                        ManisButton(tr("打开设置", "Open Settings"), primary = true, onClick = openSources)
-                    }
-                }
-                subscriptions.forEachIndexed { index, subscription ->
-                    val key = "subscription-${index}"
-                    val nodes = cachedNodes[subscription.url].orEmpty()
-                    val expanded = key in expandedSources
-                    SourceCard(
-                        title = subscription.name.ifBlank { tr("订阅 ${index + 1}", "Subscription ${index + 1}") },
-                        meta = "${nodes.size} ${tr("节点", "nodes")} · " +
-                            "${if (subscription.url.startsWith("https")) "HTTPS" else "HTTP"} · " +
-                            sourceHost(subscription.url),
-                        expanded = expanded,
-                        onToggle = { expandedSources = toggle(expandedSources, key) },
-                    ) {
-                        SubscriptionQuotaStrip(entry = subscription)
-                        if (nodes.isEmpty()) {
-                            ManisMeta(tr("还没有缓存节点，在「设置」里刷新订阅。", "No cached nodes yet; refresh subscription in Settings."))
-                        } else {
-                            for ((position, node) in nodes.withIndex()) {
-                                NodeRow(
-                                    name = node.name,
-                                    protocol = node.type,
-                                    delay = delays[node.name] ?: snapshot?.nodes?.get(node.name)?.delay,
-                                    selected = activeNode == node.name ||
-                                        config.pendingNode == node.name,
-                                    onSelect = { switchTo(node.name) },
-                                    onTest = if (snapshot != null) {
-                                        { testNode(node.name) }
-                                    } else {
-                                        null
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        for (group in visiblePolicyGroups) {
+                            val liveGroup = liveSnap?.groups?.firstOrNull { it.name == group.name }
+                            val managed = managedByName[group.name]
+                            val currentExit = liveGroup?.now ?: group.current ?: group.savedTarget
+                            val candidateNames = if (liveGroup != null && liveGroup.all.isNotEmpty()) {
+                                liveGroup.all
+                            } else {
+                                group.candidates.map { it.name }
+                            }
+                            val candidateLatencies = remember(group.candidates, delays, liveSnap) {
+                                group.candidates.associate { cand ->
+                                    val ms = delays[cand.name]
+                                        ?: liveSnap?.nodes?.get(cand.name)?.delay
+                                        ?: cand.latencyMs?.toInt()
+                                    cand.name to ms
+                                }
+                            }
+                            val expanded = group.name in expandedGroups
+                            val searchQuery = groupSearchQueries[group.name].orEmpty()
+                            val isDragging = managed != null && draggingPolicyId == managed.id
+                            val isDropTarget = managed != null && !isDragging && policyDropTargetId == managed.id
+                            PolicyGroupInsetCard(
+                                title = displayProxyName(group.name) ?: group.name,
+                                strategy = group.strategy,
+                                current = currentExit,
+                                currentDelay = currentExit?.let {
+                                    delays[it] ?: liveSnap?.nodes?.get(it)?.delay ?: group.latencyMs?.toInt()
+                                },
+                                members = candidateNames,
+                                latencies = candidateLatencies,
+                                expanded = expanded,
+                                searchQuery = searchQuery,
+                                onSearchChange = { q -> groupSearchQueries = groupSearchQueries + (group.name to q) },
+                                canTest = connected && liveGroup != null,
+                                isDropTarget = isDropTarget,
+                                dragKey = managed?.id,
+                                onDragStart = managed?.let { m ->
+                                    {
+                                        draggingPolicyId = m.id
+                                        policyDragOffset = 0f
+                                        policyDropIndex = managedPolicyOrder.indexOf(m.id).takeIf { it >= 0 }
+                                        policyDropTargetId = null
+                                    }
+                                },
+                                onDrag = { dy ->
+                                    policyDragOffset += dy
+                                    trackPolicyDrop()
+                                },
+                                onDragEnd = ::dropPolicy,
+                                onDragCancel = ::cancelPolicyDrag,
+                                onToggle = { expandedGroups = toggleSet(expandedGroups, group.name) },
+                                onTest = { testGroup(group.name) },
+                                onSelect = { node -> selectInGroup(group.name, node) },
+                                onEdit = managed?.let { m ->
+                                    {
+                                        editingGroup = m
+                                        showGroupSheet = true
+                                    }
+                                },
+                                modifier = Modifier
+                                    .zIndex(if (isDragging) 1f else 0f)
+                                    .onGloballyPositioned { coords ->
+                                        if (managed != null) {
+                                            policyCardSlots[managed.id] = coords.positionInParent().y to coords.size.height
+                                        }
+                                    }
+                                    .graphicsLayer {
+                                        if (isDragging) {
+                                            translationY = policyDragOffset
+                                            alpha = 0.90f
+                                            shadowElevation = 10f
+                                        }
                                     },
-                                )
-                                if (position != nodes.lastIndex) ManisDivider()
+                            )
+                        }
+                    }
+                }
+
+                // Zone 2: Node Sources (All Subscriptions & Saved Single Nodes, collapsed by default)
+                ManisSectionBar(tr("节点来源", "Node Sources")) {
+                    ManisSectionAction(tr("+ 单节点", "+ Node")) { showNodeSheet = true }
+                    ManisSectionAction(tr("+ 订阅", "+ Sub")) {
+                        editingSub = null
+                        showSubSheet = true
+                    }
+                }
+                if (serviceSnap.nodeSources.isEmpty() && serviceSnap.config.subscriptions.isEmpty()) {
+                    ManisCard {
+                        Text(tr("还没有节点来源", "No subscriptions or nodes yet"), style = ManisType.label, color = colors.textPrimary)
+                        ManisMeta(tr("添加订阅链接、VLESS 单节点，或在「设置」中直接导入 Linux 导出的 config.jsonc。", "Add a subscription, VLESS node, or import config.jsonc in Settings."))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ManisButton(tr("添加订阅", "Add Sub"), primary = true, onClick = {
+                                editingSub = null
+                                showSubSheet = true
+                            })
+                            ManisButton(tr("添加单节点", "Add Node"), onClick = { showNodeSheet = true })
+                        }
+                    }
+                } else {
+                    for (source in serviceSnap.nodeSources) {
+                        val sub = source.subscriptionId?.let { subById[it] }
+                        val expanded = source.id in expandedSources
+                        val isRefreshing = source.subscriptionId != null && refreshingSubId == source.subscriptionId
+                        val dohBadge = when {
+                            sub == null -> null
+                            sub.customProxyDns -> tr("DoH 自定义", "Custom DoH")
+                            sub.proxyDnsCount > 0 -> tr("DoH 订阅 ${sub.proxyDnsCount}", "Sub DoH ${sub.proxyDnsCount}")
+                            else -> null
+                        }
+                        SourceInsetCard(
+                            title = source.name,
+                            meta = "${source.nodes.size} ${tr("节点", "nodes")} · ${source.vehicle}",
+                            dohBadge = dohBadge,
+                            expanded = expanded,
+                            refreshing = isRefreshing,
+                            onToggle = { expandedSources = toggleSet(expandedSources, source.id) },
+                            onRefresh = source.subscriptionId?.let { subId ->
+                                {
+                                    if (!isRefreshing) {
+                                        refreshingSubId = subId
+                                        scope.launch {
+                                            val res = ManisServiceClient.refreshSubscription(subId)
+                                            refreshingSubId = null
+                                            if (res.ok) {
+                                                reloadVpnIfActive(context)
+                                                onMessage(tr("已刷新订阅「${source.name}」", "Refreshed ${source.name}"))
+                                            } else {
+                                                onMessage(res.errorMessage ?: tr("刷新订阅失败", "Refresh failed"))
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            onEdit = sub?.let { s ->
+                                {
+                                    editingSub = s
+                                    showSubSheet = true
+                                }
+                            },
+                        ) {
+                            if (source.nodes.isEmpty()) {
+                                ManisMeta(tr("尚未拉取节点列表，点击右上角「刷新」下载缓存。", "No cached nodes yet; tap Refresh to fetch."))
+                            } else {
+                                source.nodes.forEachIndexed { idx, node ->
+                                    val nodeDelay = delays[node.name]
+                                        ?: liveSnap?.nodes?.get(node.name)?.delay
+                                        ?: node.latencyMs?.toInt()
+                                    NodeRow(
+                                        region = node.region.ifBlank { regionCode(node.name) },
+                                        name = node.name,
+                                        protocol = node.protocol,
+                                        delay = nodeDelay,
+                                        selected = node.selectedGlobal || activeNode == node.name,
+                                        onSelect = { selectGlobal(node.sourceId, node.name) },
+                                        onTest = if (connected) {
+                                            { testNode(node.name) }
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                    if (idx != source.nodes.lastIndex) ManisDivider()
+                                }
                             }
                         }
                     }
                 }
-                if (config.nodes.isNotEmpty()) {
-                    val key = "manual"
-                    val expanded = key in expandedSources
-                    SourceCard(
-                        title = "手动节点",
-                        meta = "${config.nodes.count { it.enabled }} 个已启用的手动节点",
-                        expanded = expanded,
-                        onToggle = { expandedSources = toggle(expandedSources, key) },
-                    ) {
-                        for ((position, node) in config.nodes.withIndex()) {
-                            NodeRow(
-                                name = node.displayName,
-                                protocol = "VLESS",
-                                delay = delays[node.displayName]
-                                    ?: snapshot?.nodes?.get(node.displayName)?.delay,
-                                selected = activeNode == node.displayName ||
-                                    config.pendingNode == node.displayName,
-                                onSelect = { switchTo(node.displayName) },
-                                onTest = if (snapshot != null) {
-                                    { testNode(node.displayName) }
-                                } else {
-                                    null
-                                },
-                            )
-                            if (position != config.nodes.lastIndex) ManisDivider()
-                        }
-                    }
-                }
+
                 ManisMeta(
                     when {
-                        snapshot != null -> "点节点即可切换；「测速」会检测组内全部成员。"
-                        RuntimeState.active -> "正在读取内核状态，稍后即可切换节点和测速。"
-                        else -> "未连接时也可以先选节点，连接后会自动切换。"
+                        connected -> tr("展开策略组或来源点选节点；「测速」实时检测组内延迟。", "Expand any group or source to switch exits or run latency tests.")
+                        else -> tr("未连接时也可预设出口与策略，连接后自动应用。", "You can pre-select exits offline; they apply automatically on connect.")
                     },
                 )
             }
@@ -393,63 +553,61 @@ fun NodesWorkspace(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
-    }
-
-    val pendingDelete = deleting
-    if (pendingDelete != null) {
-        ManisDialog(
-            title = "删除策略组",
-            subtitle = pendingDelete.name,
-            onDismiss = { deleting = null },
-            actions = {
-                Spacer(Modifier.weight(1f))
-                ManisButton("取消", onClick = { deleting = null })
-                ManisButton("删除", primary = true, onClick = {
-                    Workspace.update { current ->
-                        current.copy(groups = current.groups.filter { it.name != pendingDelete.name })
-                    }
-                    deleting = null
-                    onMessage("策略组已删除，点「应用」后生效")
-                })
-            },
-        ) {
-            ManisMeta("删除后这一组从配置里移除；正在连接时需要点「应用」才会让内核重新加载。")
         }
     }
 
-    if (addingGroup || editingGroup != null) {
-        val currentEdit = editingGroup
-        GroupEditorDialog(
-            config = config,
-            initial = currentEdit,
+    if (showGroupSheet) {
+        ManagedPolicyGroupSheet(
+            snapshot = serviceSnap,
+            existing = editingGroup,
             onDismiss = {
-                addingGroup = false
+                showGroupSheet = false
                 editingGroup = null
             },
-            onSave = { group ->
-                Workspace.update { current ->
-                    val nextGroups = if (currentEdit != null) {
-                        current.groups.map { if (it.name == currentEdit.name) group else it }
-                    } else {
-                        current.groups + group
-                    }
-                    current.copy(groups = nextGroups)
-                }
-                addingGroup = false
+            onSaved = { msg ->
+                showGroupSheet = false
                 editingGroup = null
-                onMessage(
-                    if (currentEdit != null) tr("策略组 ${group.name} 已更新，点「应用」生效", "Policy group ${group.name} updated")
-                    else tr("已添加策略组 ${group.name}", "Added policy group ${group.name}"),
-                )
+                onMessage(msg)
             },
+        )
+    }
+
+    if (showSubSheet) {
+        val currentSub = editingSub
+        SubscriptionEditorSheet(
+            existing = currentSub,
+            dnsInfo = currentSub?.let { dnsBySubId[it.id] },
+            onDismiss = {
+                showSubSheet = false
+                editingSub = null
+            },
+            onSaved = { msg ->
+                showSubSheet = false
+                editingSub = null
+                onMessage(msg)
+            },
+        )
+    }
+
+    if (showNodeSheet) {
+        SingleNodeEditorSheet(
+            existing = null,
+            onDismiss = { showNodeSheet = false },
+            onSaved = { msg ->
+                showNodeSheet = false
+                onMessage(msg)
+            },
+        )
+    }
+
+    if (showPerAppSheet) {
+        PerAppProxySheet(
+            onDismiss = { showPerAppSheet = false },
+            onApplied = onMessage,
         )
     }
 }
 
-/**
- * The hero connection cockpit: the state and its exit on the left, the power pill on the right, the
- * session telemetry under them, and the route mode across the full width of the card.
- */
 @Composable
 private fun HeroCockpit(
     connected: Boolean,
@@ -457,17 +615,19 @@ private fun HeroCockpit(
     exit: String?,
     delay: Int?,
     unreachable: Boolean,
+    perAppSummary: String,
     onToggle: () -> Unit,
     onModeSelect: (String) -> Unit,
     onProbeExitIp: () -> Unit,
+    onOpenPerApp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalManisColors.current
     val degraded = connected && unreachable
     val title = when {
-        !connected -> "未连接"
-        degraded -> "已保护 · 节点不可达"
-        else -> "已保护 · ${modeWord(mode)}"
+        !connected -> tr("未连接", "Disconnected")
+        degraded -> tr("已保护 · 节点不可达", "Protected · Unreachable")
+        else -> tr("已保护 · ${modeWord(mode)}", "Protected · ${routeModeLabel(mode)}")
     }
     val dot = when {
         !connected -> colors.textTertiary
@@ -476,7 +636,7 @@ private fun HeroCockpit(
     }
     ManisCard(
         modifier = modifier,
-        borderColor = if (connected) colors.statusSuccess.copy(alpha = 0.35f) else null,
+        borderColor = if (connected) colors.statusSuccess.copy(alpha = 0.38f) else null,
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -503,9 +663,9 @@ private fun HeroCockpit(
                 ) {
                     Text(
                         if (connected) {
-                            displayProxyName(exit) ?: "未选择出口"
+                            displayProxyName(exit) ?: tr("未选择出口", "No exit")
                         } else {
-                            "待命出口：${displayProxyName(exit) ?: "未选择"}"
+                            tr("待命出口：${displayProxyName(exit) ?: "未选择"}", "Standby: ${displayProxyName(exit) ?: "None"}")
                         },
                         modifier = Modifier.weight(1f, fill = false),
                         style = ManisType.body,
@@ -519,16 +679,118 @@ private fun HeroCockpit(
             PowerPill(connected = connected, onToggle = onToggle)
         }
         if (connected) {
+            ThroughputSparkline(
+                samples = RuntimeState.throughputHistory,
+                downloadRateBps = RuntimeState.downloadRateBps,
+                uploadRateBps = RuntimeState.uploadRateBps,
+            )
             TelemetryStrip(onProbeExitIp = onProbeExitIp)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(ManisDimens.radiusControl))
+                    .background(colors.surfaceLow)
+                    .clickable(onClick = onOpenPerApp)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_apps),
+                    contentDescription = null,
+                    tint = colors.actionPrimary,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    tr("分应用", "Apps") + " · " + perAppSummary,
+                    style = ManisType.metadata.copy(fontWeight = FontWeight.Medium),
+                    color = colors.textPrimary,
+                )
+            }
+            Text(
+                tr("设置", "Configure"),
+                style = ManisType.metadata,
+                color = colors.actionPrimary,
+                modifier = Modifier.clickable(onClick = onOpenPerApp),
+            )
         }
         RouteModeControl(mode = mode, onSelect = onModeSelect)
     }
 }
 
-/**
- * The page's one action: a cobalt pill while the tunnel is down, a success-soft pill with the power
- * glyph while it is up. The pill is 44dp as drawn; the touch target around it is the 48dp minimum.
- */
+@Composable
+private fun ThroughputSparkline(
+    samples: List<Pair<Long, Long>>,
+    downloadRateBps: Long,
+    uploadRateBps: Long,
+) {
+    val colors = LocalManisColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(ManisDimens.radiusControl))
+            .background(colors.surfaceLow)
+            .padding(horizontal = ManisDimens.spaceMd, vertical = ManisDimens.spaceSm),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                tr("实时吞吐", "Live Throughput"),
+                style = ManisType.metadata,
+                color = colors.textSecondary,
+            )
+            Text(
+                "↓ ${formatTraffic(downloadRateBps)}/s  ↑ ${formatTraffic(uploadRateBps)}/s",
+                style = ManisType.data,
+                color = colors.textPrimary,
+            )
+        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp),
+        ) {
+            val data = if (samples.size >= 2) samples else listOf(0L to 0L, 0L to 0L)
+            val maxVal = data.maxOf { maxOf(it.first, it.second) }.coerceAtLeast(1024L).toFloat()
+            val stepX = size.width / (data.size - 1).coerceAtLeast(1)
+
+            val downPath = Path()
+            val upPath = Path()
+            data.forEachIndexed { idx, (down, up) ->
+                val x = idx * stepX
+                val yDown = size.height - (down.toFloat() / maxVal) * (size.height - 4f) - 2f
+                val yUp = size.height - (up.toFloat() / maxVal) * (size.height - 4f) - 2f
+                if (idx == 0) {
+                    downPath.moveTo(x, yDown)
+                    upPath.moveTo(x, yUp)
+                } else {
+                    downPath.lineTo(x, yDown)
+                    upPath.lineTo(x, yUp)
+                }
+            }
+            drawPath(
+                path = downPath,
+                color = colors.actionPrimary,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            drawPath(
+                path = upPath,
+                color = colors.statusSuccess.copy(alpha = 0.8f),
+                style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
+}
+
 @Composable
 private fun PowerPill(connected: Boolean, onToggle: () -> Unit, compact: Boolean = false) {
     val colors = LocalManisColors.current
@@ -536,46 +798,40 @@ private fun PowerPill(connected: Boolean, onToggle: () -> Unit, compact: Boolean
     val content = if (connected) colors.statusSuccess else colors.actionOnPrimary
     Box(
         Modifier
-            .height(ManisDimens.minTouch)
-            .clip(CircleShape)
+            .height(if (compact) 36.dp else 40.dp)
+            .clip(RoundedCornerShape(ManisDimens.radiusControl))
             .clickable(onClick = onToggle),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             Modifier
-                .height(if (compact) 34.dp else 44.dp)
-                .clip(CircleShape)
+                .height(if (compact) 30.dp else 36.dp)
+                .clip(RoundedCornerShape(ManisDimens.radiusControl))
                 .background(container)
                 .then(
                     if (connected) {
                         Modifier.border(
                             1.dp,
                             colors.statusSuccess.copy(alpha = 0.35f),
-                            CircleShape,
+                            RoundedCornerShape(ManisDimens.radiusControl),
                         )
                     } else {
                         Modifier
                     },
                 )
-                .padding(
-                    horizontal = if (compact) ManisDimens.spaceMd else ManisDimens.spaceLg,
-                ),
+                .padding(horizontal = if (compact) 10.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_power),
                 contentDescription = null,
-                modifier = Modifier.size(if (compact) 14.dp else 16.dp),
+                modifier = Modifier.size(if (compact) 13.dp else 15.dp),
                 tint = content,
             )
             Text(
-                if (connected) "断开" else "连接",
-                style = if (compact) {
-                    ManisType.metadata.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                } else {
-                    ManisType.label.copy(fontWeight = FontWeight.SemiBold)
-                },
+                if (connected) tr("断开", "Stop") else tr("连接", "Connect"),
+                style = ManisType.label.copy(fontSize = if (compact) 12.5.sp else 13.5.sp, fontWeight = FontWeight.SemiBold),
                 color = content,
                 maxLines = 1,
             )
@@ -583,7 +839,6 @@ private fun PowerPill(connected: Boolean, onToggle: () -> Unit, compact: Boolean
     }
 }
 
-/** The session line under the hero's state: traffic, connection count, and tappable Exit IP probe. */
 @Composable
 private fun TelemetryStrip(onProbeExitIp: () -> Unit) {
     val colors = LocalManisColors.current
@@ -594,8 +849,8 @@ private fun TelemetryStrip(onProbeExitIp: () -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(ManisDimens.radiusControl))
             .background(colors.surfaceLow)
-            .padding(horizontal = ManisDimens.spaceMd, vertical = ManisDimens.spaceSm),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = ManisDimens.spaceMd, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -603,8 +858,7 @@ private fun TelemetryStrip(onProbeExitIp: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                "↓ ${formatTraffic(RuntimeState.downloadTotal)} · " +
-                    "↑ ${formatTraffic(RuntimeState.uploadTotal)}",
+                "↓ ${formatTraffic(RuntimeState.downloadTotal)} · ↑ ${formatTraffic(RuntimeState.uploadTotal)}",
                 style = ManisType.data,
                 color = colors.textSecondary,
                 maxLines = 1,
@@ -645,11 +899,6 @@ private fun TelemetryStrip(onProbeExitIp: () -> Unit) {
     }
 }
 
-/**
- * The route mode as three equal segments across the card, 44dp tall: a recessed track, an elevated
- * thumb on the active segment, and one tap per mode. [ManisSegmented] owns a fixed 40dp height, so
- * the hero carries this 44dp variant instead of squeezing the shared control.
- */
 @Composable
 private fun RouteModeControl(mode: String, onSelect: (String) -> Unit) {
     val colors = LocalManisColors.current
@@ -657,7 +906,7 @@ private fun RouteModeControl(mode: String, onSelect: (String) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(38.dp)
             .clip(RoundedCornerShape(ManisDimens.radiusControl))
             .background(colors.surfaceLow)
             .border(1.dp, colors.outlineSubtle, RoundedCornerShape(ManisDimens.radiusControl))
@@ -670,7 +919,7 @@ private fun RouteModeControl(mode: String, onSelect: (String) -> Unit) {
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(
                         if (selected) {
                             if (dark) colors.surfaceHigh else colors.surfaceElevated
@@ -683,7 +932,7 @@ private fun RouteModeControl(mode: String, onSelect: (String) -> Unit) {
             ) {
                 Text(
                     routeModeLabel(value),
-                    style = ManisType.label,
+                    style = ManisType.label.copy(fontSize = 13.sp),
                     color = if (selected) colors.textPrimary else colors.textSecondary,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
@@ -693,10 +942,6 @@ private fun RouteModeControl(mode: String, onSelect: (String) -> Unit) {
     }
 }
 
-/**
- * The bar that takes over once the hero is out of sight: the same state dot, the same exit and the
- * same button, at 52dp. It sits over the top of the scrolling list, so the bottom bar never moves.
- */
 @Composable
 private fun MiniBarOverlay(
     visible: Boolean,
@@ -709,138 +954,162 @@ private fun MiniBarOverlay(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 },
+        enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it / 2 },
         exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 2 },
     ) {
-        MiniConnectionBar(
-            connected = connected,
-            exit = exit,
-            unreachable = unreachable,
-            onToggle = onToggle,
-        )
-    }
-}
-
-@Composable
-private fun MiniConnectionBar(
-    connected: Boolean,
-    exit: String?,
-    unreachable: Boolean,
-    onToggle: () -> Unit,
-) {
-    val colors = LocalManisColors.current
-    val degraded = connected && unreachable
-    Column(Modifier.fillMaxWidth().background(colors.surfaceChrome)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = ManisDimens.spaceLg),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
-        ) {
-            Box(
+        val colors = LocalManisColors.current
+        val degraded = connected && unreachable
+        Column(Modifier.fillMaxWidth().background(colors.surfaceChrome)) {
+            Row(
                 Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            !connected -> colors.textTertiary
-                            degraded -> colors.statusWarning
-                            else -> colors.statusSuccess
-                        },
-                    ),
-            )
-            Text(
-                when {
-                    !connected -> "未连接 · ${displayProxyName(exit) ?: "未选择出口"}"
-                    degraded -> "已保护 · 节点不可达"
-                    else -> "已保护 · ${displayProxyName(exit) ?: "未选择出口"}"
-                },
-                modifier = Modifier.weight(1f),
-                style = ManisType.label,
-                color = if (degraded) colors.statusWarning else colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            PowerPill(connected = connected, onToggle = onToggle, compact = true)
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = ManisDimens.spaceLg),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+            ) {
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                !connected -> colors.textTertiary
+                                degraded -> colors.statusWarning
+                                else -> colors.statusSuccess
+                            },
+                        ),
+                )
+                Text(
+                    when {
+                        !connected -> tr("未连接", "Offline") + " · ${displayProxyName(exit) ?: tr("未选择出口", "No exit")}"
+                        degraded -> tr("已保护 · 节点不可达", "Protected · Unreachable")
+                        else -> tr("已保护", "Protected") + " · ${displayProxyName(exit) ?: tr("未选择出口", "No exit")}"
+                    },
+                    modifier = Modifier.weight(1f),
+                    style = ManisType.label,
+                    color = if (degraded) colors.statusWarning else colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                PowerPill(connected = connected, onToggle = onToggle, compact = true)
+            }
+            ManisDivider()
         }
-        ManisDivider()
     }
 }
 
 /**
- * One policy group: its name, strategy and current exit, a per-group test, and the members it picks
- * from once expanded. Every member row clears the 48dp touch minimum.
+ * Policy group inset card matching Linux v3 finalized design:
+ * collapsed by default, clean neutral strategy badge, active exit + latency on right,
+ * and in-place candidate expansion with inline search for large groups.
  */
 @Composable
-private fun PolicyGroupCard(
+private fun PolicyGroupInsetCard(
     title: String,
     strategy: String,
     current: String?,
+    currentDelay: Int?,
     members: List<String>,
-    delays: Map<String, Int>,
+    latencies: Map<String, Int?>,
     expanded: Boolean,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
     canTest: Boolean,
+    isDropTarget: Boolean = false,
+    dragKey: String? = null,
+    onDragStart: (() -> Unit)? = null,
+    onDrag: (Float) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {},
     onToggle: () -> Unit,
     onTest: () -> Unit,
     onSelect: (String) -> Unit,
     onEdit: (() -> Unit)?,
-    onDelete: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalManisColors.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val currentDelay = current?.let { delays[it] ?: RuntimeState.snapshot?.nodes?.get(it)?.delay }
-    ManisCard {
+    val filteredMembers = remember(members, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) members else members.filter { it.lowercase().contains(q) }
+    }
+    val borderOverride = when {
+        isDropTarget -> colors.actionPrimary
+        expanded -> colors.actionPrimary.copy(alpha = 0.45f)
+        else -> null
+    }
+    Box(modifier = modifier) {
+    ManisCard(borderColor = borderOverride) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(ManisDimens.radiusRow))
-                .background(if (pressed) colors.surfaceLow else Color.Transparent)
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onClick = onToggle,
-                ),
-            verticalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+                .clickable(onClick = onToggle),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
-                ) {
-                    Text(
-                        title,
-                        modifier = Modifier.weight(1f, fill = false),
-                        style = ManisType.label.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    ManisPill(strategyLabel(strategy), ManisTone.Neutral)
+                if (dragKey != null && onDragStart != null) {
+                    val ds by rememberUpdatedState(onDragStart)
+                    val dd by rememberUpdatedState(onDrag)
+                    val de by rememberUpdatedState(onDragEnd)
+                    val dc by rememberUpdatedState(onDragCancel)
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(ManisDimens.radiusControl))
+                            .pointerInput(dragKey) {
+                                detectDragGestures(
+                                    onDragStart = { ds() },
+                                    onDragEnd = { de() },
+                                    onDragCancel = { dc() },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        dd(amount.y)
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_drag_handle),
+                            contentDescription = tr("拖动排序", "Drag to reorder"),
+                            modifier = Modifier.size(16.dp),
+                            tint = colors.textTertiary,
+                        )
+                    }
                 }
-                Icon(
-                    imageVector = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    modifier = Modifier.size(22.dp).rotate(if (expanded) 180f else 0f),
-                    tint = colors.textSecondary,
+                Text(
+                    title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = ManisType.label.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                ManisPill(strategyLabel(strategy), ManisTone.Neutral)
+                Text(
+                    "${members.size}",
+                    style = ManisType.data.copy(fontSize = 11.sp),
+                    color = colors.textTertiary,
+                )
+                Spacer(Modifier.weight(1f))
+                if (canTest) {
+                    ManisTextAction(tr("测速", "Ping"), onClick = onTest)
+                }
+                if (onEdit != null) {
+                    ManisTextAction(tr("编辑", "Edit"), onClick = onEdit)
+                }
             }
-            // The current exit sits on its own recessed strip, the way the prototype separates a
-            // group's choice from its name.
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = ManisDimens.minTouch)
                     .clip(RoundedCornerShape(ManisDimens.radiusControl))
                     .background(colors.surfaceLow)
-                    .padding(start = ManisDimens.spaceMd, end = ManisDimens.spaceXs),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -848,92 +1117,80 @@ private fun PolicyGroupCard(
                     Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(
-                            if (current == null) colors.textTertiary else colors.statusSuccess,
-                        ),
+                        .background(if (current == null) colors.textTertiary else colors.statusSuccess),
                 )
                 Text(
-                    displayProxyName(current) ?: "未选择",
-                    modifier = Modifier.weight(1f, fill = false),
-                    style = ManisType.body,
+                    displayProxyName(current) ?: tr("未选择", "None"),
+                    modifier = Modifier.weight(1f),
+                    style = ManisType.body.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
                     color = colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 ManisLatency(currentDelay)
-                Spacer(Modifier.weight(1f))
-                if (canTest) ManisTextAction("测速", onClick = onTest)
             }
         }
         if (expanded) {
             ManisDivider()
-            if (members.isEmpty()) {
-                ManisMeta("这个策略组还没有成员。")
-            }
-            for (node in members) {
-                MemberRow(
-                    name = displayProxyName(node) ?: node,
-                    delay = delays[node] ?: RuntimeState.snapshot?.nodes?.get(node)?.delay,
-                    selected = node == current,
-                    onSelect = { onSelect(node) },
+            if (members.size > 10) {
+                ManisTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = tr("搜索候选节点…", "Filter candidates…"),
                 )
             }
-            if (onEdit != null || onDelete != null) {
-                ManisDivider()
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = ManisDimens.spaceXs),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (onEdit != null) {
-                        ManisTextAction(tr("编辑策略组", "Edit Group"), onClick = onEdit)
-                    }
-                    if (onDelete != null) {
-                        ManisTextAction(tr("删除策略组", "Delete Group"), tone = colors.statusError, onClick = onDelete)
+            if (filteredMembers.isEmpty()) {
+                ManisMeta(tr("没有匹配的候选节点。", "No matching candidates."))
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (node in filteredMembers) {
+                        val selected = node == current
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(ManisDimens.radiusControl))
+                                .background(if (selected) colors.actionSoft else colors.surfaceBase)
+                                .border(
+                                    1.dp,
+                                    if (selected) colors.actionPrimary else colors.outlineSubtle,
+                                    RoundedCornerShape(ManisDimens.radiusControl),
+                                )
+                                .clickable { onSelect(node) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) colors.actionPrimary else colors.outlineStrong),
+                            )
+                            Text(
+                                displayProxyName(node) ?: node,
+                                modifier = Modifier.weight(1f),
+                                style = ManisType.body.copy(
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (selected) colors.actionPrimary else colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            ManisLatency(latencies[node])
+                        }
                     }
                 }
             }
         }
     }
-}
-
-/** One member of a policy group: a 48dp chip with the node's name and its measured latency. */
-@Composable
-private fun MemberRow(name: String, delay: Int?, selected: Boolean, onSelect: () -> Unit) {
-    val colors = LocalManisColors.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = ManisDimens.minTouch)
-            .clip(RoundedCornerShape(ManisDimens.radiusControl))
-            .background(if (selected) colors.actionSoft else colors.surfaceBase)
-            .border(
-                1.dp,
-                if (selected) colors.actionPrimary else colors.outlineSubtle,
-                RoundedCornerShape(ManisDimens.radiusControl),
-            )
-            .clickable(onClick = onSelect)
-            .padding(horizontal = ManisDimens.spaceMd),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
-    ) {
-        Text(
-            name,
-            modifier = Modifier.weight(1f),
-            style = ManisType.body,
-            color = if (selected) colors.actionPrimary else colors.textPrimary,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        ManisLatency(delay)
     }
 }
 
-/** One node inside a source: region code, name, protocol, latency and its own test. */
 @Composable
 private fun NodeRow(
+    region: String,
     name: String,
     protocol: String,
     delay: Int?,
@@ -945,19 +1202,19 @@ private fun NodeRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = ManisDimens.rowHeight)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(ManisDimens.radiusRow))
             .background(if (selected) colors.actionSoft else Color.Transparent)
             .clickable(onClick = onSelect)
-            .padding(horizontal = ManisDimens.spaceSm, vertical = ManisDimens.spaceXs),
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ManisRegionBadge(regionCode(name))
+        ManisRegionBadge(region)
         Column(Modifier.weight(1f)) {
             Text(
                 name,
-                style = ManisType.body,
+                style = ManisType.body.copy(fontSize = 13.5.sp),
                 color = if (selected) colors.actionPrimary else colors.textPrimary,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
@@ -965,46 +1222,56 @@ private fun NodeRow(
             )
             Text(
                 protocol.uppercase(),
-                style = ManisType.metadata,
+                style = ManisType.metadata.copy(fontSize = 11.sp),
                 color = colors.textTertiary,
                 maxLines = 1,
             )
         }
         ManisLatency(delay)
-        if (onTest != null) ManisTextAction("测速", onClick = onTest)
+        if (onTest != null) ManisTextAction(tr("测速", "Ping"), onClick = onTest)
     }
 }
 
-/** A source card: its node count, its vehicle and the nodes it carries. */
+/** Source card (collapsed by default): shows node count, vehicle, DoH tag, refresh & edit. */
 @Composable
-private fun SourceCard(
+private fun SourceInsetCard(
     title: String,
     meta: String,
+    dohBadge: String?,
     expanded: Boolean,
+    refreshing: Boolean,
     onToggle: () -> Unit,
+    onRefresh: (() -> Unit)?,
+    onEdit: (() -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalManisColors.current
-    // No usage meter here: the Android subscription model carries no quota or traffic allowance, and
-    // a bar drawn from a number the app does not have would be a guess.
-    ManisCard {
+    ManisCard(borderColor = if (expanded) colors.actionPrimary.copy(alpha = 0.4f) else null) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = ManisDimens.minTouch)
                 .clip(RoundedCornerShape(ManisDimens.radiusRow))
                 .clickable(onClick = onToggle),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = ManisType.label.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        title,
+                        style = ManisType.label.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (dohBadge != null) {
+                        ManisPill(dohBadge, ManisTone.Neutral)
+                    }
+                }
                 Text(
                     meta,
                     style = ManisType.metadata,
@@ -1013,12 +1280,15 @@ private fun SourceCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Icon(
-                imageVector = Icons.Filled.KeyboardArrowDown,
-                contentDescription = if (expanded) "收起" else "展开",
-                modifier = Modifier.size(22.dp).rotate(if (expanded) 180f else 0f),
-                tint = colors.textSecondary,
-            )
+            if (onRefresh != null) {
+                ManisTextAction(
+                    if (refreshing) "…" else tr("刷新", "Sync"),
+                    onClick = onRefresh,
+                )
+            }
+            if (onEdit != null) {
+                ManisTextAction(tr("编辑", "Edit"), onClick = onEdit)
+            }
         }
         if (expanded) {
             ManisDivider()
@@ -1027,20 +1297,14 @@ private fun SourceCard(
     }
 }
 
-/** The routing modes in the order the segments read them: cut out, filter, send everything. */
 private val routeModes = listOf("direct", "rule", "global")
 
-/** What the hero calls the active mode once the tunnel is up. */
 private fun modeWord(mode: String): String = when (mode) {
     "direct" -> "直连模式"
     "global" -> "全局模式"
     else -> "规则分流"
 }
 
-/**
- * The 2-letter region code the design uses in place of flag emoji: the first hint a node name
- * carries, otherwise its first two ASCII letters.
- */
 internal fun regionCode(name: String): String {
     val upper = name.uppercase()
     for ((code, hints) in regionHints) {
@@ -1074,18 +1338,10 @@ private val regionHints = listOf(
     "ID" to listOf("印尼", "印度尼西亚", "ID", "INDONESIA"),
 )
 
-/** The host of a subscription URL, as the desktop shows the transport target. */
-private fun sourceHost(url: String): String {
-    val rest = url.substringAfter("://", url)
-    return rest.substringBefore('/').substringBefore('?').ifBlank { url }
-}
-
-/** The strategy labels for the controller's group types. */
 private fun strategyLabel(type: String): String = when (type.lowercase()) {
-    "select", "selector" -> "手动选择"
-    "urltest" -> "自动测速"
-    "fallback" -> "故障转移"
-    "loadbalance" -> "负载均衡"
-    "relay" -> "链式代理"
+    "select", "selector", "manual" -> tr("手动", "Manual")
+    "urltest", "url-test", "latency" -> tr("自动测速", "Auto")
+    "fallback" -> tr("故障转移", "Fallback")
+    "loadbalance" -> tr("负载均衡", "Balance")
     else -> type
 }

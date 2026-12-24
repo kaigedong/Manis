@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.manis.app.core.ManisServiceClient
+import dev.manis.app.core.ValidateConfigResultModel
 import dev.manis.app.data.AppLogBuffer
 import dev.manis.app.data.ConfigImportPreview
 import dev.manis.app.data.ConfigTransfer
@@ -57,44 +60,83 @@ internal fun ConfigEditorSubpage(
     val scope = rememberCoroutineScope()
     val config = Workspace.config.value
 
-    var text by remember {
-        mutableStateOf(ConfigTransfer.exportJsonc(config, UiPrefs.language.value))
-    }
+    var text by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<ConfigImportPreview?>(null) }
+    var v2Validation by remember { mutableStateOf<ValidateConfigResultModel?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var applying by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        val exported = ManisServiceClient.exportPortableConfig()
+        if (exported.ok && !exported.data.isNullOrBlank()) {
+            text = exported.data
+        }
+    }
+
     fun validate() {
+        v2Validation = null
+        preview = null
+        error = null
+        if (text.contains("manis-config-v2") || !text.contains("manis-config-v1")) {
+            scope.launch {
+                val res = ManisServiceClient.validatePortableConfig(text)
+                if (res.ok && res.data != null && res.data.valid) {
+                    v2Validation = res.data
+                    return@launch
+                }
+                ConfigTransfer.parseAndPreview(text)
+                    .onSuccess { preview = it }
+                    .onFailure {
+                        error = res.data?.errors?.firstOrNull()
+                            ?: res.errorMessage
+                            ?: it.message
+                            ?: tr("配置格式无效", "Invalid configuration format")
+                    }
+            }
+            return
+        }
         ConfigTransfer.parseAndPreview(text)
-            .onSuccess {
-                preview = it
+            .onSuccess { preview = it }
+            .onFailure { error = it.message ?: tr("配置格式无效", "Invalid configuration format") }
+    }
+
+    fun applyPortableV2() {
+        applying = true
+        scope.launch {
+            val res = ManisServiceClient.importPortableConfig(text)
+            if (res.ok) {
+                ManisServiceClient.refreshAllEnabledSubscriptions()
+                ManisServiceClient.refreshRemoteRuleSources()
+                reloadVpnIfActive(context)
+                v2Validation = null
                 error = null
+                ManisServiceClient.exportPortableConfig().data?.let { text = it }
+                onMessage(tr("便携 config.jsonc (v2) 已导入并生效", "Portable config.jsonc (v2) imported"))
+            } else {
+                error = res.errorMessage ?: tr("导入失败", "Import failed")
             }
-            .onFailure {
-                preview = null
-                error = it.message ?: tr("配置格式无效", "Invalid configuration format")
-            }
+            applying = false
+        }
     }
 
     fun applyPreview(parsed: ConfigImportPreview) {
         applying = true
         scope.launch {
-            Workspace.update { parsed.config }
-            parsed.language?.let { UiPrefs.setLanguage(it) }
             withContext(Dispatchers.IO) {
-                if (parsed.config.subscriptions.any { it.enabled }) {
-                    runCatching { SubscriptionCache.refresh(context, parsed.config) }
-                }
-                if (parsed.config.remoteRuleSources.any { it.enabled }) {
-                    runCatching { RemoteRuleCache.refreshAll(context, parsed.config) }
-                }
+                ManisServiceClient.syncLegacyConfigToService(context, parsed.config)
             }
-            applyWorkspace(context)
-            AppLogBuffer.info("已从 ${parsed.format} 导入配置并重载内核")
+            parsed.language?.let { lang ->
+                UiPrefs.setLanguage(lang)
+                ManisServiceClient.setLanguage(lang)
+            }
+            ManisServiceClient.refreshAllEnabledSubscriptions()
+            ManisServiceClient.refreshRemoteRuleSources()
+            reloadVpnIfActive(context)
+            AppLogBuffer.info("已从 ${parsed.format} 迁移导入至 config.jsonc v2")
             applying = false
             preview = null
-            text = ConfigTransfer.exportJsonc(Workspace.config.value, UiPrefs.language.value)
-            onMessage(tr("配置已导入并生效", "Configuration imported and applied"))
+            ManisServiceClient.exportPortableConfig().data?.let { text = it }
+            onMessage(tr("旧版配置已迁移导入并生效", "Legacy configuration migrated and applied"))
         }
     }
 
@@ -151,6 +193,42 @@ internal fun ConfigEditorSubpage(
                                 }
                             },
                         )
+                    }
+                }
+
+                val currentV2 = v2Validation
+                if (currentV2 != null) {
+                    item(key = "v2-preview") {
+                        SettingsGroup(
+                            header = tr("manis-config-v2 校验通过", "manis-config-v2 Validated"),
+                            footer = tr(
+                                "与 macOS / Linux 零转换互通，导入后仅替换便携配置，不覆盖本机状态。",
+                                "Zero-conversion desktop parity; replaces portable config while preserving local device state.",
+                            ),
+                        ) {
+                            SettingsValueRow(tr("格式", "Format"), value = "manis-config-v2")
+                            SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
+                            SettingsValueRow(tr("摘要", "Summary"), value = currentV2.summary)
+                            SettingsInsetDivider(startIndent = ManisDimens.spaceLg)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(ManisDimens.spaceLg),
+                                horizontalArrangement = Arrangement.spacedBy(ManisDimens.spaceSm, Alignment.End),
+                            ) {
+                                ManisButton(
+                                    tr("取消", "Cancel"),
+                                    enabled = !applying,
+                                    onClick = { v2Validation = null },
+                                )
+                                ManisButton(
+                                    if (applying) tr("应用中…", "Applying…") else tr("导入 v2 配置", "Import v2 Config"),
+                                    primary = true,
+                                    enabled = !applying,
+                                    onClick = { applyPortableV2() },
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -266,9 +344,12 @@ internal fun ConfigEditorSubpage(
                                     tr("重置当前", "Reset"),
                                     enabled = !applying,
                                     onClick = {
-                                        text = ConfigTransfer.exportJsonc(Workspace.config.value, UiPrefs.language.value)
-                                        preview = null
-                                        error = null
+                                        scope.launch {
+                                            ManisServiceClient.exportPortableConfig().data?.let { text = it }
+                                            preview = null
+                                            v2Validation = null
+                                            error = null
+                                        }
                                     },
                                 )
                                 ManisButton(
