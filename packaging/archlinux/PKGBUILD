@@ -2,7 +2,7 @@
 
 pkgname=manis
 pkgver="$($startdir/../package-version.sh)"
-pkgrel=9
+pkgrel=1
 pkgdesc="Native GTK4/Libadwaita desktop workbench for policy-based proxy routing"
 arch=('x86_64')
 url="https://github.com/kaigedong/Manis"
