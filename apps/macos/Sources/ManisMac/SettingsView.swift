@@ -734,7 +734,7 @@ struct SettingsView: View {
                 pendingImportSummary = summary
                 showImportConfirmAlert = true
             case .failure(let err):
-                importErrorText = err
+                importErrorText = err.message
             }
         }
     }
@@ -822,7 +822,7 @@ private struct PortableConfigEditorSheet: View {
                         statusText = "OK · \(summary.subscriptions) subs · \(summary.singleNodes) nodes · \(summary.policyGroups) groups · \(summary.localRuleGroups) local · \(summary.ruleSources) remote · \(summary.manualRules) manual"
                     case .failure(let err):
                         statusIsError = true
-                        statusText = err
+                        statusText = err.message
                     }
                 }
                 .buttonStyle(.bordered)
@@ -836,7 +836,7 @@ private struct PortableConfigEditorSheet: View {
                         dismiss()
                     case .failure(let err):
                         statusIsError = true
-                        statusText = err
+                        statusText = err.message
                     }
                 }
                 .buttonStyle(.borderedProminent)

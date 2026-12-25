@@ -17,7 +17,7 @@ crate-type = ["lib", "staticlib", "cdylib"]
 manis-cli = { path = "../manis-cli" }
 manis-core = { path = "../manis-core" }
 manis-service = { path = "../manis-service" }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 
 [lints.rust]
 unsafe_code = "deny"

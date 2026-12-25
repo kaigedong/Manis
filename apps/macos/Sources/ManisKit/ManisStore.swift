@@ -931,7 +931,7 @@ public final class ManisStore: ObservableObject {
         return env?.data?.content ?? ""
     }
 
-    public func validatePortableConfig(_ content: String) -> Result<ValidateConfigData, String> {
+    public func validatePortableConfig(_ content: String) -> Result<ValidateConfigData, ManisStoreError> {
         let env: ControlEnvelope<ValidateConfigData>? = dispatchRaw([
             "command": "control",
             "params": [
@@ -942,10 +942,10 @@ public final class ManisStore: ObservableObject {
         if let data = env?.data {
             return .success(data)
         }
-        return .failure(env?.error?.message ?? "Validation failed")
+        return .failure(ManisStoreError(env?.error?.message ?? "Validation failed"))
     }
 
-    public func importPortableConfig(_ content: String) -> Result<Void, String> {
+    public func importPortableConfig(_ content: String) -> Result<Void, ManisStoreError> {
         let env: ControlEnvelope<ServiceWorkspaceSnapshot>? = dispatchRaw([
             "command": "import_portable_config",
             "params": ["content": content],
@@ -957,8 +957,19 @@ public final class ManisStore: ObservableObject {
         }
         let message = env?.error?.message ?? "Import failed"
         showToast(message, isError: true)
-        return .failure(message)
+        return .failure(ManisStoreError(message))
     }
+}
+
+/// Typed string error wrapper conforming to Swift `Error` for `Result` returns in `ManisStore`.
+public struct ManisStoreError: Error, LocalizedError, Equatable, Sendable {
+    public let message: String
+
+    public init(_ message: String) {
+        self.message = message
+    }
+
+    public var errorDescription: String? { message }
 }
 
 /// Sendable wrapper for the thread-safe Rust `ManisDesktopHandle` pointer during off-main dispatches.

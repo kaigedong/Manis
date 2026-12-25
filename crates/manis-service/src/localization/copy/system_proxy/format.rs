@@ -1,5 +1,6 @@
 use crate::localization::Language;
 
+#[must_use]
 pub fn unmapped_macos_interface(language: Language, interface: &str) -> String {
     match language {
         Language::English => {
@@ -11,6 +12,7 @@ pub fn unmapped_macos_interface(language: Language, interface: &str) -> String {
     }
 }
 
+#[must_use]
 pub fn macos_command_failed(language: Language, exit_code: i32) -> String {
     match language {
         Language::English => {
