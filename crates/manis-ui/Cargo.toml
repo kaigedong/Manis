@@ -58,7 +58,7 @@ gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, fe
 manis-service = { path = "../manis-service", features = ["snapshot-fixtures"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-zbus = { version = "6.5.0", features = ["tokio-multithread"] }
+zbus = { version = "6.9.0", features = ["tokio-multithread"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "test-support"] }

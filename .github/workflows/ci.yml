@@ -59,7 +59,7 @@ jobs:
         run: |
           cargo build -p manis-ffi --locked
           swift build --package-path apps/macos \
-            -Xlinker target/debug/libmanis_ffi.a \
+            -Xlinker "$PWD/target/debug/libmanis_ffi.a" \
             -Xlinker -framework -Xlinker SystemConfiguration \
             -Xlinker -framework -Xlinker Security
       - name: Save Cargo cache
