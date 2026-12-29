@@ -12,7 +12,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use manis_profile::write_private_atomic;
 use resvg::tiny_skia::{Pixmap, Transform};
-use resvg::usvg::{Options, Tree};
+use resvg::usvg::{Options, Resolvers, Tree};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{ThemePreference, is_tiling_wayland_session, parse_omarchy_colors_toml};
@@ -535,7 +535,7 @@ fn hex_luminance(hex: &str) -> f64 {
 /// Rasterizes the official Manis brand mark SVG into a `gdk::MemoryTexture` for sidebar branding.
 #[must_use]
 pub fn brand_mark_texture(size_px: u32) -> Option<gdk::MemoryTexture> {
-    let tree = Tree::from_data(BRAND_MARK_SVG, &Options::default()).ok()?;
+    let tree = Tree::from_data(BRAND_MARK_SVG, &Options::default(), &Resolvers::default()).ok()?;
     let mut pixmap = Pixmap::new(size_px, size_px)?;
     let svg_size = tree.size();
     #[allow(clippy::cast_precision_loss)]

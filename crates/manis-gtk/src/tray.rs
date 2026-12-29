@@ -9,7 +9,7 @@ use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use ksni::{Icon, OfflineReason};
 use manis_core::{ProxyMode, RoutingMode};
 use resvg::tiny_skia::{Pixmap, Transform};
-use resvg::usvg::{Options, Tree};
+use resvg::usvg::{Options, Resolvers, Tree};
 
 use crate::model::tr;
 
@@ -214,7 +214,7 @@ impl ksni::Tray for ManisTrayItem {
 }
 
 fn render_tray_argb_icon(size_px: u32) -> Vec<Icon> {
-    let Ok(tree) = Tree::from_data(TRAY_SVG, &Options::default()) else {
+    let Ok(tree) = Tree::from_data(TRAY_SVG, &Options::default(), &Resolvers::default()) else {
         return Vec::new();
     };
     let Some(mut pixmap) = Pixmap::new(size_px, size_px) else {

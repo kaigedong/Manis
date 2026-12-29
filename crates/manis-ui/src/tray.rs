@@ -536,8 +536,9 @@ fn manis_icon_rgba() -> Vec<u8> {
 
 fn render_svg_rgba(svg: &[u8], size: u32) -> Vec<u8> {
     let options = resvg::usvg::Options::default();
-    let tree =
-        resvg::usvg::Tree::from_data(svg, &options).expect("embedded Manis brand SVG should parse");
+    let resolvers = resvg::usvg::Resolvers::default();
+    let tree = resvg::usvg::Tree::from_data(svg, &options, &resolvers)
+        .expect("embedded Manis brand SVG should parse");
     let mut pixmap =
         resvg::tiny_skia::Pixmap::new(size, size).expect("tray icon dimensions should be non-zero");
     let source = tree.size();
