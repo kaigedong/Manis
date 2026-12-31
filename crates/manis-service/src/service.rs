@@ -5321,4 +5321,72 @@ mod tests {
 
         fs::remove_dir_all(&dir).expect("cleanup temp store");
     }
+
+    #[test]
+    fn config_validate_and_single_node_sync_accept_reality_mlkem768() {
+        let dir = temp_store("reality-mlkem768");
+        let jsonc = r#"{
+  "format": "manis-config-v2",
+  "routing": { "mode": "rule" },
+  "nodes": [
+    {
+      "id": "saved-1",
+      "name": "Bandwagon",
+      "url": "vless://00000000-0000-4000-8000-000000000001@198.51.100.7:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=cdn.example.invalid&fp=chrome&pbk=Qs24XU-ibEZ3LWDjGBITKdQvualLy0pi_PI0qoF79A8&sid=0123456789abcdef&type=tcp&support-x25519mlkem768=true#Bandwagon",
+      "enabled": true
+    },
+    {
+      "id": "saved-2",
+      "name": "DefaultReality",
+      "url": "vless://00000000-0000-4000-8000-000000000002@198.51.100.8:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=cdn.example.invalid&fp=chrome&pbk=Qs24XU-ibEZ3LWDjGBITKdQvualLy0pi_PI0qoF79A8&type=tcp#DefaultReality",
+      "enabled": true
+    },
+    {
+      "id": "saved-3",
+      "name": "LegacyReality",
+      "url": "vless://00000000-0000-4000-8000-000000000003@198.51.100.9:443?encryption=none&security=reality&sni=cdn.example.invalid&fp=chrome&pbk=Qs24XU-ibEZ3LWDjGBITKdQvualLy0pi_PI0qoF79A8&type=tcp&support-x25519mlkem768=false#LegacyReality",
+      "enabled": true
+    }
+  ],
+  "groups": [
+    { "id": "policy-1", "name": "Proxy", "strategy": "manual" }
+  ],
+  "rules": [],
+  "final": "Proxy"
+}"#;
+        let validate_resp = crate::control_api::validate_config(jsonc);
+        assert!(validate_resp.ok, "{validate_resp:?}");
+        let validated: protocol::ValidateConfigData =
+            serde_json::from_value(validate_resp.data.expect("validate data"))
+                .expect("decode validate");
+        assert!(validated.valid);
+        assert_eq!(validated.single_nodes, 3);
+
+        let config_path = dir.join("config.jsonc");
+        fs::write(&config_path, jsonc).expect("write config.jsonc");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600))
+                .expect("chmod 0o600");
+        }
+        let service = ManisService::open(dir.clone()).expect("service opens mlkem768 config");
+        assert_eq!(service.snapshot().config.single_nodes.len(), 3);
+
+        let data_dir = dir.join("mihomo-runtime");
+        fs::create_dir_all(&data_dir).expect("create runtime dir");
+        crate::mihomo::sync_single_node_provider_files(&dir, &data_dir).expect("sync single nodes");
+        let saved_1 =
+            fs::read_to_string(data_dir.join("single_nodes/saved-1.txt")).expect("read saved-1");
+        let saved_2 =
+            fs::read_to_string(data_dir.join("single_nodes/saved-2.txt")).expect("read saved-2");
+        let saved_3 =
+            fs::read_to_string(data_dir.join("single_nodes/saved-3.txt")).expect("read saved-3");
+        assert_eq!(saved_1.matches("support-x25519mlkem768").count(), 1);
+        assert!(saved_1.contains("support-x25519mlkem768=true#Bandwagon"));
+        assert!(saved_2.contains("support-x25519mlkem768=true#DefaultReality"));
+        assert!(saved_3.contains("support-x25519mlkem768=false#LegacyReality"));
+
+        fs::remove_dir_all(&dir).expect("cleanup temp store");
+    }
 }

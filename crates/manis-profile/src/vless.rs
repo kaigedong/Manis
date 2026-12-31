@@ -55,6 +55,7 @@ pub struct VlessProxy {
     pub(crate) skip_cert_verify: bool,
     pub(crate) reality_public_key: Option<String>,
     pub(crate) reality_short_id: Option<String>,
+    pub(crate) reality_support_x25519mlkem768: Option<bool>,
     pub(crate) transport: VlessTransport,
 }
 
@@ -98,6 +99,7 @@ pub(crate) struct VlessSecurityOptions {
     pub(crate) skip_cert_verify: bool,
     pub(crate) reality_public_key: Option<String>,
     pub(crate) reality_short_id: Option<String>,
+    pub(crate) reality_support_x25519mlkem768: Option<bool>,
 }
 
 impl VlessProxy {
@@ -177,6 +179,7 @@ impl VlessProxy {
             skip_cert_verify: security.skip_cert_verify,
             reality_public_key: security.reality_public_key,
             reality_short_id: security.reality_short_id,
+            reality_support_x25519mlkem768: security.reality_support_x25519mlkem768,
             transport,
         };
         proxy.validate()?;
@@ -207,6 +210,13 @@ impl VlessProxy {
         }
     }
 
+    /// Returns the explicit `support-x25519mlkem768` value when specified on a REALITY share link,
+    /// or `None` when the link omitted the parameter.
+    #[must_use]
+    pub const fn reality_support_x25519mlkem768(&self) -> Option<bool> {
+        self.reality_support_x25519mlkem768
+    }
+
     #[must_use]
     pub const fn transport_label(&self) -> &'static str {
         match self.transport {
@@ -233,6 +243,10 @@ impl VlessProxy {
                 .is_some_and(|value| !is_plain_value(value, 64))
         {
             return Err(ProfileError::InvalidVless);
+        }
+        if self.security != VlessSecurity::Reality && self.reality_support_x25519mlkem768.is_some()
+        {
+            return Err(ProfileError::UnsupportedVless);
         }
         Ok(())
     }

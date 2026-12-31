@@ -165,6 +165,34 @@ impl SingleNodeSource {
         Ok(renamed)
     }
 
+    /// Formats a single-node share link for Mihomo's `./single_nodes/<id>.txt` file provider.
+    ///
+    /// Preserves explicit `support-x25519mlkem768=true|false` query parameters verbatim and
+    /// defaults VLESS REALITY links without an explicit flag to `support-x25519mlkem768=true` so
+    /// modern Xray-core (`v26.9.9+`) servers work out of the box.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if validation fails.
+    pub fn mihomo_runtime_input_with_name(
+        input: &str,
+        name: &str,
+    ) -> Result<String, SubscriptionInputError> {
+        let named = Self::input_with_name(input, name)?;
+        if named.starts_with("vless://") {
+            let parsed = VlessProxy::parse_share_link(&named)
+                .map_err(|_error| SubscriptionInputError::InvalidVless)?;
+            if parsed.security_label() == "reality"
+                && parsed.reality_support_x25519mlkem768().is_none()
+            {
+                let with_mlkem = append_default_reality_mlkem768(&named);
+                Self::parse(&with_mlkem)?;
+                return Ok(with_mlkem);
+            }
+        }
+        Ok(named)
+    }
+
     fn into_preview(self) -> SubscriptionPreview {
         SubscriptionPreview {
             kind: SourceKind::SingleNode,
@@ -261,6 +289,39 @@ fn percent_decode(value: &str) -> Option<String> {
         .decode_utf8()
         .ok()
         .map(std::borrow::Cow::into_owned)
+}
+
+fn append_default_reality_mlkem768(uri: &str) -> String {
+    let (base, fragment) = uri
+        .split_once('#')
+        .map_or((uri, None), |(left, right)| (left, Some(right)));
+    let updated_base = if let Some((authority, query)) = base.split_once('?') {
+        let mut replaced = false;
+        let mut parts: Vec<String> = query
+            .split('&')
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                if let Some((key, _)) = part.split_once('=')
+                    && key.eq_ignore_ascii_case("support-x25519mlkem768")
+                {
+                    replaced = true;
+                    "support-x25519mlkem768=true".to_owned()
+                } else {
+                    part.to_owned()
+                }
+            })
+            .collect();
+        if !replaced {
+            parts.push("support-x25519mlkem768=true".to_owned());
+        }
+        format!("{authority}?{}", parts.join("&"))
+    } else {
+        format!("{base}?support-x25519mlkem768=true")
+    };
+    match fragment {
+        Some(frag) => format!("{updated_base}#{frag}"),
+        None => updated_base,
+    }
 }
 
 #[cfg(test)]
@@ -370,5 +431,48 @@ mod tests {
             validate_single_node_preview("ss://with whitespace"),
             Err(SubscriptionInputError::InvalidSingleNode)
         );
+    }
+
+    #[test]
+    fn reality_single_node_preserves_explicit_mlkem768_and_defaults_runtime_provider_to_true() {
+        let base_reality = "vless://00000000-0000-4000-8000-000000000000@198.51.100.7:443?encryption=none&security=reality&pbk=fixture-key&fp=chrome&type=tcp&flow=xtls-rprx-vision&sni=cdn.example.invalid#Old";
+        let stored_named =
+            SingleNodeSource::input_with_name(base_reality, "东京GCP").expect("input_with_name");
+        assert!(!stored_named.contains("support-x25519mlkem768"));
+        assert!(stored_named.ends_with("#%E4%B8%9C%E4%BA%ACGCP"));
+
+        let runtime_default =
+            SingleNodeSource::mihomo_runtime_input_with_name(base_reality, "东京GCP")
+                .expect("runtime default mlkem768");
+        assert!(runtime_default.contains("&support-x25519mlkem768=true#"));
+        assert_eq!(
+            SingleNodeSource::parse(&runtime_default)
+                .expect("runtime link parses")
+                .preview()
+                .name,
+            "东京GCP"
+        );
+
+        let explicit_true = "vless://00000000-0000-4000-8000-000000000000@198.51.100.7:443?encryption=none&security=reality&pbk=fixture-key&fp=chrome&type=tcp&support-x25519mlkem768=true#Old";
+        let runtime_true =
+            SingleNodeSource::mihomo_runtime_input_with_name(explicit_true, "东京GCP")
+                .expect("explicit true");
+        assert_eq!(runtime_true.matches("support-x25519mlkem768").count(), 1);
+        assert!(runtime_true.contains("support-x25519mlkem768=true"));
+        assert!(runtime_true.ends_with("#%E4%B8%9C%E4%BA%ACGCP"));
+
+        let explicit_false = "vless://00000000-0000-4000-8000-000000000000@198.51.100.7:443?encryption=none&security=reality&pbk=fixture-key&fp=chrome&type=tcp&support-x25519mlkem768=false#Old";
+        let runtime_false =
+            SingleNodeSource::mihomo_runtime_input_with_name(explicit_false, "Legacy")
+                .expect("explicit false");
+        assert_eq!(runtime_false.matches("support-x25519mlkem768").count(), 1);
+        assert!(runtime_false.contains("support-x25519mlkem768=false"));
+        assert!(runtime_false.ends_with("#Legacy"));
+
+        let empty_param = "vless://00000000-0000-4000-8000-000000000000@198.51.100.7:443?encryption=none&security=reality&pbk=fixture-key&support-x25519mlkem768=#Old";
+        let runtime_empty = SingleNodeSource::mihomo_runtime_input_with_name(empty_param, "Empty")
+            .expect("empty mlkem param");
+        assert_eq!(runtime_empty.matches("support-x25519mlkem768").count(), 1);
+        assert!(runtime_empty.contains("support-x25519mlkem768=true#Empty"));
     }
 }

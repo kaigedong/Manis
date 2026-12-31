@@ -262,6 +262,8 @@ fn vless(proxy: &VlessProxy) -> Value {
             proxy.reality_public_key.as_deref(),
         );
         optional(&mut reality, "short-id", proxy.reality_short_id.as_deref());
+        reality["support-x25519mlkem768"] =
+            json!(proxy.reality_support_x25519mlkem768.unwrap_or(true));
         value["reality-opts"] = reality;
     }
     match &proxy.transport {

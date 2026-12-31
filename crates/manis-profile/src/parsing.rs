@@ -188,7 +188,7 @@ pub(crate) fn is_subscription_url(input: &str) -> bool {
 }
 
 pub(crate) fn parse_vless_query(query: &str) -> Result<HashMap<String, String>, ProfileError> {
-    const SUPPORTED: [&str; 16] = [
+    const SUPPORTED: [&str; 17] = [
         "encryption",
         "flow",
         "packetencoding",
@@ -199,6 +199,7 @@ pub(crate) fn parse_vless_query(query: &str) -> Result<HashMap<String, String>, 
         "allowinsecure",
         "pbk",
         "sid",
+        "support-x25519mlkem768",
         "type",
         "path",
         "host",
@@ -260,6 +261,8 @@ pub(crate) fn parse_vless_security(
     let skip_cert_verify = parse_vless_bool(fields.get("allowinsecure").map(String::as_str))?;
     let reality_public_key = optional_vless_value(fields, "pbk")?;
     let reality_short_id = optional_vless_value(fields, "sid")?;
+    let reality_support_x25519mlkem768 =
+        parse_vless_optional_bool(fields.get("support-x25519mlkem768").map(String::as_str))?;
     if security == VlessSecurity::None
         && (servername.is_some()
             || !alpn.is_empty()
@@ -272,7 +275,9 @@ pub(crate) fn parse_vless_security(
         return Err(ProfileError::InvalidVless);
     }
     if security != VlessSecurity::Reality
-        && (reality_public_key.is_some() || reality_short_id.is_some())
+        && (reality_public_key.is_some()
+            || reality_short_id.is_some()
+            || reality_support_x25519mlkem768.is_some())
     {
         return Err(ProfileError::UnsupportedVless);
     }
@@ -284,6 +289,7 @@ pub(crate) fn parse_vless_security(
         skip_cert_verify,
         reality_public_key,
         reality_short_id,
+        reality_support_x25519mlkem768,
     })
 }
 
@@ -327,6 +333,15 @@ fn parse_vless_bool(value: Option<&str>) -> Result<bool, ProfileError> {
         "false" | "0" => Ok(false),
         "true" | "1" => Ok(true),
         _ => Err(ProfileError::InvalidVless),
+    }
+}
+
+fn parse_vless_optional_bool(value: Option<&str>) -> Result<Option<bool>, ProfileError> {
+    match value {
+        None | Some("") => Ok(None),
+        Some(raw) if raw.eq_ignore_ascii_case("true") || raw == "1" => Ok(Some(true)),
+        Some(raw) if raw.eq_ignore_ascii_case("false") || raw == "0" => Ok(Some(false)),
+        Some(_) => Err(ProfileError::InvalidVless),
     }
 }
 
