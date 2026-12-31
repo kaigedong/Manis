@@ -19,7 +19,7 @@ manis-engine = { path = "../manis-engine" }
 manis-mihomo = { path = "../manis-mihomo" }
 manis-profile = { path = "../manis-profile" }
 async-channel = "2.5.0"
-dirs = "5.0.1"
+dirs = "6.0.0"
 flate2 = "1.1.11"
 hex = "0.4.3"
 ipnet = "2.12.2"
