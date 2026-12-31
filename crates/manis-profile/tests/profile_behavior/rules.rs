@@ -236,6 +236,7 @@ fn renderer_escapes_double_quoted_yaml_scalars() {
         proxy_server_nameservers: vec![
             ProxyDnsServer::parse_https("https://223.5.5.5/dns-query").expect("valid DNS"),
         ],
+        tun_route_exclude_addresses: Vec::new(),
         proxies: Vec::new(),
         providers: vec![ProxyProvider {
             name: Name::parse("subscription").expect("valid name"),

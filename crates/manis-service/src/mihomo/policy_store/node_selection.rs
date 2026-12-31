@@ -46,6 +46,10 @@ impl NodeSelectionPreferences {
         self.policy_targets.get(policy).map(String::as_str)
     }
 
+    pub fn remove_policy_target(&mut self, policy: &str) -> Option<String> {
+        self.policy_targets.remove(policy)
+    }
+
     /// # Errors
     ///
     /// Returns an error if validation, runtime I/O, or persistence fails.

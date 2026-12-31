@@ -9,8 +9,9 @@ use super::explain::{ExplainContext, explain_route, format_manual_rule_match};
 use super::protocol::{
     ConfigSummaryData, ControlRequest, ControlResponse, LocalRuleGroupData, ManualRuleData,
     PoliciesData, PolicyCandidateData, PolicyGroupData, ProxyDnsEntryData, RedactedSingleNodeData,
-    RedactedSubscriptionData, RedactedTailscaleData, RemoteRuleSourceData, ResponseSource,
-    RulesData, SelectPolicyData, SetRoutingModeData, StatusData, TrafficParams, ValidateConfigData,
+    RedactedSubscriptionData, RedactedTailscaleData, ReloadData, RemoteRuleSourceData,
+    ResponseSource, RulesData, SelectPolicyData, SetRoutingModeData, StatusData, TrafficParams,
+    ValidateConfigData,
 };
 use super::traffic::build_traffic_data;
 
@@ -47,7 +48,45 @@ pub fn execute_offline(store_dir: &Path, request: &ControlRequest) -> ControlRes
         ControlRequest::SetRoutingMode(params) => offline_set_routing_mode(store_dir, &params.mode),
         ControlRequest::ConfigSummary => offline_config_summary(store_dir),
         ControlRequest::ValidateConfig(params) => validate_config(&params.content),
+        ControlRequest::Reload => offline_reload(store_dir),
     }
+}
+
+fn offline_reload(store_dir: &Path) -> ControlResponse {
+    let config_path = store_dir.join("config.jsonc");
+    if config_path.exists() {
+        let content = match std::fs::read_to_string(&config_path) {
+            Ok(content) => content,
+            Err(error) => {
+                return ControlResponse::err(
+                    ResponseSource::OfflineStore,
+                    "reload_failed",
+                    format!("failed to read config.jsonc: {error}"),
+                );
+            }
+        };
+        if let Err(error) = config_backup::prepare_import(&content) {
+            return ControlResponse::err(
+                ResponseSource::OfflineStore,
+                "invalid_configuration",
+                error.to_string(),
+            );
+        }
+    }
+    let subscriptions = mihomo::load_subscription_sources_in(store_dir).map_or(0, |v| v.len());
+    let single_nodes = mihomo::load_single_node_sources_in(store_dir).map_or(0, |v| v.len());
+    let policy_groups = mihomo::load_managed_policy_groups_in(store_dir).map_or(0, |v| v.len());
+    ControlResponse::ok(
+        ResponseSource::OfflineStore,
+        &ReloadData {
+            reloaded_store: true,
+            applied_kernel: false,
+            proxy_mode: "off".to_owned(),
+            subscriptions,
+            single_nodes,
+            policy_groups,
+        },
+    )
 }
 
 fn offline_traffic(store_dir: &Path, params: &TrafficParams) -> ControlResponse {

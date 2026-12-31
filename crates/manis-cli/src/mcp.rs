@@ -234,6 +234,7 @@ fn parse_tool_request(name: &str, args: &Value) -> Result<ControlRequest, String
                 .map_err(|error| format!("invalid arguments for {name}: {error}"))?;
             Ok(ControlRequest::ValidateConfig(params))
         }
+        "manis_reload" => Ok(ControlRequest::Reload),
         other => Err(format!("unknown tool '{other}'")),
     }
 }
@@ -334,6 +335,11 @@ fn tool_definitions() -> Value {
             "manis_validate_config",
             "Dry-run validate a Manis JSONC configuration document without modifying disk state, returning counts or validation errors.",
             true,
+        ),
+        tool_def::<EmptyToolParams>(
+            "manis_reload",
+            "Validate config.jsonc on disk, reload the running Manis workspace, regenerate single-node and Mihomo YAML files, and hot-reload the live Mihomo kernel while preserving TUN and policy selections.",
+            false,
         ),
     ])
 }
@@ -439,7 +445,7 @@ mod tests {
         let tools = list_json["result"]["tools"]
             .as_array()
             .expect("tools array");
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 14);
 
         // Seed persisted traffic telemetry and query via manis_get_traffic_stats
         seed_sample_traffic(&store);
@@ -478,6 +484,20 @@ mod tests {
                 .as_str()
                 .expect("text")
                 .contains("\"policy_group_count\": 1")
+        );
+
+        let reload_reply = handle_jsonrpc_line(
+            Some(&store),
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"manis_reload","arguments":{}}}"#,
+        )
+        .expect("reload reply");
+        let reload_json: Value = serde_json::from_str(&reload_reply).expect("parse reload");
+        assert_eq!(reload_json["result"]["isError"], false);
+        assert!(
+            reload_json["result"]["content"][0]["text"]
+                .as_str()
+                .expect("reload text")
+                .contains("\"reloaded_store\": true")
         );
 
         fs::remove_dir_all(&store).expect("cleanup");

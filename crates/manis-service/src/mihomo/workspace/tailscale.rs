@@ -313,7 +313,12 @@ mod tests {
         assert!(idx_lan_cidr < idx_lan_geo);
         assert!(idx_lan_geo < idx_match);
 
-        assert!(!enabled_yaml.contains("route-exclude-address"));
+        let enabled_doc: serde_json::Value =
+            serde_saphyr::from_str(&enabled_yaml).expect("parse enabled yaml");
+        assert_eq!(
+            enabled_doc["tun"]["route-exclude-address"],
+            serde_json::json!(["224.0.0.0/4", "255.255.255.255/32", "ff00::/8"])
+        );
         assert!(enabled_yaml.contains("tailscale://Tailscale"));
         assert!(enabled_yaml.contains("accept-routes: true"));
         assert!(enabled_yaml.contains("ephemeral: false"));

@@ -15,8 +15,8 @@ use crate::mcp;
 use manis_service::control_api::{
     self, AuditRoutesData, AuditRoutesParams, ConnectionsData, ConnectionsFilter, ControlRequest,
     ControlResponse, DnsQueryData, DnsQueryParams, ExplainParams, LogsData, LogsFilter,
-    PoliciesData, ResponseSource, RulesData, SelectPolicyParams, SetRoutingModeParams, StatusData,
-    TrafficData, TrafficParams, ValidateConfigParams, protocol,
+    PoliciesData, ReloadData, ResponseSource, RulesData, SelectPolicyParams, SetRoutingModeParams,
+    StatusData, TrafficData, TrafficParams, ValidateConfigParams, protocol,
 };
 
 #[derive(Debug, Parser)]
@@ -157,11 +157,13 @@ enum CliCommand {
         /// Target routing mode.
         mode: String,
     },
-    /// Inspect or validate configuration.
+    /// Inspect, validate, or reload configuration.
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// Validate config.jsonc and hot-reload the running Manis service and Mihomo kernel.
+    Reload,
     /// Start stdio MCP server for AI agents.
     Mcp,
 }
@@ -176,6 +178,8 @@ enum ConfigCommand {
         #[arg(allow_hyphen_values = true)]
         path: String,
     },
+    /// Validate config.jsonc on disk and hot-reload the running daemon and Mihomo kernel.
+    Reload,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -311,8 +315,25 @@ fn parse_args(args: &[&str]) -> Result<CliAction, String> {
 
 impl CliCommand {
     fn into_action(self, json: bool, store_dir: Option<PathBuf>) -> CliAction {
-        let request = match self {
-            Self::Mcp => return CliAction::Mcp { store_dir },
+        match self {
+            Self::Mcp => CliAction::Mcp { store_dir },
+            Self::Config {
+                command: ConfigCommand::Validate { path },
+            } => CliAction::ValidateConfigFile {
+                path,
+                json,
+                store_dir,
+            },
+            other => CliAction::Control {
+                request: other.into_control_request(),
+                json,
+                store_dir,
+            },
+        }
+    }
+
+    fn into_control_request(self) -> ControlRequest {
+        match self {
             Self::Status => ControlRequest::Status,
             Self::Policies => ControlRequest::Policies,
             Self::Rules => ControlRequest::Rules,
@@ -395,20 +416,14 @@ impl CliCommand {
             Self::Config {
                 command: ConfigCommand::Show,
             } => ControlRequest::ConfigSummary,
-            Self::Config {
-                command: ConfigCommand::Validate { path },
-            } => {
-                return CliAction::ValidateConfigFile {
-                    path,
-                    json,
-                    store_dir,
-                };
-            }
-        };
-        CliAction::Control {
-            request,
-            json,
-            store_dir,
+            Self::Reload
+            | Self::Config {
+                command: ConfigCommand::Reload,
+            } => ControlRequest::Reload,
+            Self::Mcp
+            | Self::Config {
+                command: ConfigCommand::Validate { .. },
+            } => unreachable!("handled in into_action"),
         }
     }
 }
@@ -440,6 +455,7 @@ fn print_human_response(request: &ControlRequest, response: &ControlResponse) {
         ControlRequest::Traffic(_) => print_traffic(data, source_tag),
         ControlRequest::Rules => print_rules(data, source_tag),
         ControlRequest::Explain(_) => print_explain(data, source_tag),
+        ControlRequest::Reload => print_reload(data, source_tag),
         ControlRequest::SelectPolicy(_)
         | ControlRequest::SetRoutingMode(_)
         | ControlRequest::ConfigSummary
@@ -448,6 +464,20 @@ fn print_human_response(request: &ControlRequest, response: &ControlResponse) {
                 println!("{pretty}");
             }
         }
+    }
+}
+
+fn print_reload(data: &serde_json::Value, source_tag: &str) {
+    if let Ok(reload) = serde_json::from_value::<ReloadData>(data.clone()) {
+        let kernel = if reload.applied_kernel {
+            "applied"
+        } else {
+            "skipped (disconnected)"
+        };
+        println!(
+            "Reloaded configuration ({source_tag})\n  kernel:        {kernel}\n  proxy mode:    {}\n  subscriptions: {}\n  single nodes:  {}\n  policies:      {}",
+            reload.proxy_mode, reload.subscriptions, reload.single_nodes, reload.policy_groups
+        );
     }
 }
 
@@ -944,5 +974,25 @@ mod tests {
             })
         );
         assert!(parse_args(&["dns"]).is_err());
+    }
+
+    #[test]
+    fn parses_reload_and_config_reload_subcommands() {
+        assert_eq!(
+            parse_args(&["reload", "--json"]),
+            Ok(CliAction::Control {
+                request: ControlRequest::Reload,
+                json: true,
+                store_dir: None,
+            })
+        );
+        assert_eq!(
+            parse_args(&["config", "reload", "--json"]),
+            Ok(CliAction::Control {
+                request: ControlRequest::Reload,
+                json: true,
+                store_dir: None,
+            })
+        );
     }
 }

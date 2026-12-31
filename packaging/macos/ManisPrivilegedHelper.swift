@@ -77,6 +77,21 @@ final class HelperService: NSObject, ManisPrivilegedHelperProtocol {
         )
     }
 
+    func syncRuntime(
+        dataDir: String,
+        config: String,
+        controller: String,
+        withReply reply: @escaping (String, Int32) -> Void
+    ) {
+        core.syncRuntime(
+            dataDir: dataDir,
+            config: config,
+            controller: controller,
+            owner: clientUserIdentifier,
+            withReply: reply
+        )
+    }
+
     func stop(expectedPid: pid_t, withReply reply: @escaping (String, Int32) -> Void) {
         core.stop(owner: clientUserIdentifier, expectedPid: expectedPid, withReply: reply)
     }
@@ -190,6 +205,55 @@ final class HelperCore {
                 }
                 lastExitReason = "start-failed"
                 appendLog("start failed: \(error)")
+                reply("error \(error)", 1)
+            }
+        }
+    }
+
+    func syncRuntime(
+        dataDir: String,
+        config: String,
+        controller: String,
+        owner: uid_t,
+        withReply reply: @escaping (String, Int32) -> Void
+    ) {
+        lock.withLock {
+            var coreLog: FileHandle?
+            do {
+                reapExitedChild()
+                guard let process = child, process.isRunning else {
+                    reply("not-running", 0)
+                    return
+                }
+                guard childOwner == owner else {
+                    reply("error Mihomo is owned by another user", 1)
+                    return
+                }
+                let request = try LaunchRequest(
+                    dataDir: dataDir,
+                    config: config,
+                    controller: controller
+                )
+                let mihomoBinary = try bundledMihomoPath()
+                try validateExecutable(mihomoBinary)
+                try validateRuntime(request, owner: owner)
+                coreLog = try openCoreLogHandle(dataDir: request.dataDir, owner: owner)
+                writeCoreLogMarker(coreLog, message: "helper sync-runtime requested")
+                let staged = try stageRuntime(request, owner: owner)
+                try validateStagedRuntime(
+                    staged,
+                    mihomoBinary: mihomoBinary,
+                    output: coreLog ?? FileHandle.nullDevice
+                )
+                try? coreLog?.close()
+                coreLog = nil
+                stagedConfig = staged.config
+                stagedSingleNodesDirectory = staged.singleNodesDirectory
+                appendLog("synced runtime for mihomo pid \(process.processIdentifier)")
+                reply("synced", 0)
+            } catch {
+                try? coreLog?.close()
+                appendLog("sync-runtime failed: \(error)")
                 reply("error \(error)", 1)
             }
         }

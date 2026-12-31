@@ -8,7 +8,7 @@ use crate::{
     control_api::{
         AuditRoutesParams, ConfigSummaryInput, ConnectionsFilter, ControlRequest, ControlResponse,
         DnsQueryParams, ExplainContext, ExplainParams, LogsFilter, PoliciesData,
-        PolicyCandidateData, PolicyGroupData, RedactedSubscriptionData, ResponseSource,
+        PolicyCandidateData, PolicyGroupData, RedactedSubscriptionData, ReloadData, ResponseSource,
         SelectPolicyData, SelectPolicyParams, SetRoutingModeData, SetRoutingModeParams, StatusData,
         TrafficParams, audit_routes, build_config_summary, build_dns_query_data, build_rules_data,
         build_traffic_data, explain_route, filter_connections, filter_logs, needs_dns_resolution,
@@ -41,7 +41,73 @@ impl ManisApp {
             ControlRequest::SetRoutingMode(params) => self.control_set_routing_mode(&params, cx),
             ControlRequest::ConfigSummary => self.control_config_summary(),
             ControlRequest::ValidateConfig(params) => validate_config(&params.content),
+            ControlRequest::Reload => self.control_reload(cx),
         }
+    }
+
+    fn control_reload(&mut self, cx: &mut Context<Self>) -> ControlResponse {
+        let Some(store_dir) = self.subscription_store_dir.clone() else {
+            return ControlResponse::err(
+                ResponseSource::LiveDaemon,
+                "store_dir_unavailable",
+                "configuration store directory is unavailable",
+            );
+        };
+        let config_path = store_dir.join("config.jsonc");
+        if config_path.exists() {
+            let content = match std::fs::read_to_string(&config_path) {
+                Ok(content) => content,
+                Err(error) => {
+                    return ControlResponse::err(
+                        ResponseSource::LiveDaemon,
+                        "reload_failed",
+                        format!("failed to read config.jsonc: {error}"),
+                    );
+                }
+            };
+            if let Err(error) = crate::config_backup::prepare_import(&content) {
+                return ControlResponse::err(
+                    ResponseSource::LiveDaemon,
+                    "invalid_configuration",
+                    error.to_string(),
+                );
+            }
+        }
+        let applied_kernel = if self.proxy_mode == ProxyMode::Off {
+            false
+        } else {
+            match self.runtime.apply_saved_sources(&store_dir) {
+                Ok(_) => true,
+                Err(error) => {
+                    return ControlResponse::err(
+                        ResponseSource::LiveDaemon,
+                        "kernel_reload_failed",
+                        error.to_string(),
+                    );
+                }
+            }
+        };
+        let subscriptions = mihomo::load_subscription_sources_in(&store_dir).map_or(0, |v| v.len());
+        let single_nodes = mihomo::load_single_node_sources_in(&store_dir).map_or(0, |v| v.len());
+        let policy_groups =
+            mihomo::load_managed_policy_groups_in(&store_dir).map_or(0, |v| v.len());
+        let proxy_mode = match self.proxy_mode {
+            ProxyMode::Off => "off",
+            ProxyMode::System => "system",
+            ProxyMode::Tun => "tun",
+        };
+        cx.notify();
+        ControlResponse::ok(
+            ResponseSource::LiveDaemon,
+            &ReloadData {
+                reloaded_store: true,
+                applied_kernel,
+                proxy_mode: proxy_mode.to_owned(),
+                subscriptions,
+                single_nodes,
+                policy_groups,
+            },
+        )
     }
 
     fn control_logs(&self, filter: &LogsFilter) -> ControlResponse {

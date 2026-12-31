@@ -24,16 +24,51 @@ pub use protocol::{
     AuditRoutesData, AuditRoutesParams, ConnectionData, ConnectionsData, ConnectionsFilter,
     ControlRequest, ControlResponse, DnsQueryData, DnsQueryParams, ExplainParams, LogsData,
     LogsFilter, PoliciesData, PolicyCandidateData, PolicyGroupData, RedactedSubscriptionData,
-    ResponseSource, RulesData, SelectPolicyData, SelectPolicyParams, SetRoutingModeData,
-    SetRoutingModeParams, StatusData, TrafficData, TrafficParams, ValidateConfigParams,
+    ReloadData, ResponseSource, RulesData, SelectPolicyData, SelectPolicyParams,
+    SetRoutingModeData, SetRoutingModeParams, StatusData, TrafficData, TrafficParams,
+    ValidateConfigParams,
 };
 pub use server::{ControlServerHandle, start_server};
 pub use traffic::build_traffic_data;
 
 /// Returns the default Manis configuration/data directory.
+///
+/// Honors an absolute `MANIS_STORE_DIR` environment override first so CLI and GUI share the
+/// exact same store during isolated sessions. Otherwise, on platforms where XDG config
+/// (`~/.config/manis`) and XDG data (`~/.local/share/manis`) are distinct, prefers any directory
+/// carrying an active `control.sock` (checking `config_dir()` before `data_dir()`), then any
+/// directory holding `config.jsonc`, and finally `config_dir().or(data_dir())`.
 #[must_use]
 pub fn default_store_dir() -> Option<PathBuf> {
-    crate::brand::data_dir()
+    if let Some(env_dir) = std::env::var_os("MANIS_STORE_DIR") {
+        let path = PathBuf::from(env_dir);
+        if path.is_absolute() {
+            return Some(path);
+        }
+    }
+    let config = crate::brand::config_dir();
+    let data = crate::brand::data_dir();
+    if let Some(ref cfg_dir) = config
+        && cfg_dir.join("control.sock").exists()
+    {
+        return Some(cfg_dir.clone());
+    }
+    if let Some(ref data_dir) = data
+        && data_dir.join("control.sock").exists()
+    {
+        return Some(data_dir.clone());
+    }
+    if let Some(ref cfg_dir) = config
+        && cfg_dir.join("config.jsonc").is_file()
+    {
+        return Some(cfg_dir.clone());
+    }
+    if let Some(ref data_dir) = data
+        && data_dir.join("config.jsonc").is_file()
+    {
+        return Some(data_dir.clone());
+    }
+    config.or(data)
 }
 
 /// Executes a control request, talking to the live Manis desktop daemon when available and

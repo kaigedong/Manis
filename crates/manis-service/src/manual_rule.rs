@@ -561,10 +561,13 @@ mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
 
         let seeded = load_manual_rules_in(&root)?;
-        assert_eq!(seeded.len(), 1);
+        assert_eq!(seeded.len(), 4);
         assert_eq!(seeded[0].conditions()[0].kind(), ManualRuleKind::DstPort);
         assert_eq!(seeded[0].conditions()[0].parameter(), "22");
         assert_eq!(seeded[0].target(), "DIRECT");
+        assert_eq!(seeded[1].conditions()[0].parameter(), "169.254.0.0/16");
+        assert_eq!(seeded[2].conditions()[0].parameter(), "224.0.0.0/4");
+        assert_eq!(seeded[3].conditions()[0].parameter(), "255.255.255.255/32");
 
         save_manual_rules_in(&root, &[])?;
         assert!(load_manual_rules_in(&root)?.is_empty());

@@ -30,6 +30,7 @@ private enum CliError: Error, CustomStringConvertible {
                   manis-helperctl stage-core-update
                   manis-helperctl clear-tailscale-state
                   manis-helperctl start --data-dir PATH --config PATH --controller PATH
+                  manis-helperctl sync-runtime --data-dir PATH --config PATH --controller PATH
                   manis-helperctl stop --pid PID
                 """
         case .timeout:
@@ -58,6 +59,7 @@ private enum Command {
     case stageCore(MihomoCoreStagingMode)
     case clearTailscaleState
     case start(dataDir: String, config: String, controller: String)
+    case syncRuntime(dataDir: String, config: String, controller: String)
     case stop(expectedPid: pid_t)
 }
 
@@ -90,7 +92,7 @@ private func parseCommand(_ arguments: [String]) throws -> Command {
             let expectedPid = parsePositivePid(arguments[2])
         else { throw CliError.usage }
         return .stop(expectedPid: expectedPid)
-    case "start":
+    case "start", "sync-runtime":
         guard arguments.count == 7 else { throw CliError.usage }
         var values: [String: String] = [:]
         var index = 1
@@ -103,6 +105,9 @@ private func parseCommand(_ arguments: [String]) throws -> Command {
             let controller = values["--controller"]
         else {
             throw CliError.usage
+        }
+        if verb == "sync-runtime" {
+            return .syncRuntime(dataDir: dataDir, config: config, controller: controller)
         }
         return .start(dataDir: dataDir, config: config, controller: controller)
     default:
@@ -361,7 +366,7 @@ private func validateParentProcess(for command: Command) throws {
             // A new version may request approval, but cannot call the daemon until the user
             // approves its exact app and controller fingerprints in the root-owned policy.
             requirement = try ManisHelperSecurity.pinnedRequirement(at: app, identifier: "dev.manis.app")
-        case .status, .stageCore(_), .clearTailscaleState, .start, .stop:
+        case .status, .stageCore(_), .clearTailscaleState, .start, .syncRuntime, .stop:
             let approval = try ManisHelperSecurity.installedApproval()
             let controller = app.appendingPathComponent("Contents/MacOS/manis-helperctl")
             guard approval.user == getuid(),
@@ -447,6 +452,10 @@ do {
     case .start(let dataDir, let config, let controller):
         try callHelper { helper, reply in
             helper.start(dataDir: dataDir, config: config, controller: controller, withReply: reply)
+        }
+    case .syncRuntime(let dataDir, let config, let controller):
+        try callHelper { helper, reply in
+            helper.syncRuntime(dataDir: dataDir, config: config, controller: controller, withReply: reply)
         }
     }
 } catch {

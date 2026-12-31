@@ -39,7 +39,7 @@ pub use policy::{
     MANIS_EXIT_IP_PROBE_GROUP_NAME, MANIS_GLOBAL_GROUP_NAME, PolicyGroup, PolicyGroupKind,
     PolicyRef, UserPolicyGroup, UserPolicyGroupKind,
 };
-pub use profile::{LogLevel, Profile, ProfileMode};
+pub use profile::{DEFAULT_TUN_ROUTE_EXCLUDE_ADDRESSES, LogLevel, Profile, ProfileMode};
 pub use render_api::{
     render_mihomo_yaml, render_mihomo_yaml_for_android, render_mihomo_yaml_with_tun,
 };

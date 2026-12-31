@@ -13,7 +13,7 @@ use crate::diagnostics::{LogLevel, record_event};
 mod reclaim;
 
 const HELPER_CONTROL_NAME: &str = "manis-helperctl";
-const HELPER_PROTOCOL_VERSION: &str = "v10";
+const HELPER_PROTOCOL_VERSION: &str = "v11";
 const HELPER_REGISTRATION_ATTEMPTS: usize = 2;
 const LOCAL_INSTALLER_FAILURE_EXIT: i32 = 2;
 const HELPER_READY_ATTEMPTS: usize = 6;
@@ -156,6 +156,33 @@ impl MacosPrivilegedProcessSpawner {
         };
         stage_managed_core(&control, ManagedCoreStage::ExplicitUpdate)?;
         Ok(true)
+    }
+
+    /// Re-stages `manis-generated.yaml` and `single_nodes/*.txt` into the root-owned privileged
+    /// runtime directory so a live `PUT /configs?force=true` hot-reload sees updated file
+    /// providers without restarting the privileged Mihomo process.
+    ///
+    /// Returns `Ok(true)` when the current helper synced the live runtime, or `Ok(false)` when no
+    /// running v11 privileged helper is active (callers should fall back to restart).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the privileged helper rejects the updated runtime files.
+    pub fn sync_runtime_if_available(
+        data_dir: &Path,
+        config: &Path,
+        controller: &Path,
+    ) -> io::Result<bool> {
+        let Some((control, _status)) = Self::current_helper_status()? else {
+            return Ok(false);
+        };
+        let args = sync_runtime_arguments(data_dir, config, controller);
+        let synced = run_control(&control, args.iter().map(OsString::as_os_str))?;
+        if !synced.status.success() {
+            return Err(control_error("sync privileged Mihomo runtime", &synced));
+        }
+        let reply = String::from_utf8_lossy(&synced.stdout);
+        Ok(reply.trim() == "synced")
     }
 
     /// Clears persisted root-owned Tailscale device state when the current privileged helper is
@@ -424,6 +451,18 @@ fn stop_arguments(pid: u32) -> [OsString; 3] {
     ]
 }
 
+fn sync_runtime_arguments(data_dir: &Path, config: &Path, controller: &Path) -> [OsString; 7] {
+    [
+        OsString::from("sync-runtime"),
+        OsString::from("--data-dir"),
+        data_dir.as_os_str().to_os_string(),
+        OsString::from("--config"),
+        config.as_os_str().to_os_string(),
+        OsString::from("--controller"),
+        controller.as_os_str().to_os_string(),
+    ]
+}
+
 fn helper_control_path() -> io::Result<PathBuf> {
     let executable = std::env::current_exe()?;
     let directory = executable.parent().ok_or_else(|| {
@@ -629,14 +668,16 @@ mod tests {
         assert!(!is_current_status(b"running 42 v8\n"));
         assert!(!is_current_status(b"stopped v9 not-started\n"));
         assert!(!is_current_status(b"running 42 v9\n"));
-        assert!(is_current_status(b"stopped v10 not-started\n"));
-        assert!(is_current_status(b"running 42 v10\n"));
+        assert!(!is_current_status(b"stopped v10 not-started\n"));
+        assert!(!is_current_status(b"running 42 v10\n"));
+        assert!(is_current_status(b"stopped v11 not-started\n"));
+        assert!(is_current_status(b"running 42 v11\n"));
         assert_eq!(
-            parse_helper_status(b"running 42 v10\n").unwrap(),
+            parse_helper_status(b"running 42 v11\n").unwrap(),
             HelperStatus::Running { pid: 42 }
         );
         assert_eq!(
-            parse_helper_status(b"stopped v10 unexpected-signal-9\n").unwrap(),
+            parse_helper_status(b"stopped v11 unexpected-signal-9\n").unwrap(),
             HelperStatus::Stopped {
                 reason: "unexpected-signal-9".to_owned()
             }
@@ -652,6 +693,25 @@ mod tests {
                 std::ffi::OsString::from("stop"),
                 std::ffi::OsString::from("--pid"),
                 std::ffi::OsString::from("42"),
+            ]
+        );
+    }
+
+    #[test]
+    fn privileged_sync_runtime_requests_carry_exact_paths() {
+        let root = PathBuf::from("/Users/example/Library/Application Support/Manis/mihomo");
+        let config = root.join("manis-generated.yaml");
+        let controller = root.join("controller.sock");
+        assert_eq!(
+            sync_runtime_arguments(&root, &config, &controller),
+            [
+                std::ffi::OsString::from("sync-runtime"),
+                std::ffi::OsString::from("--data-dir"),
+                root.as_os_str().to_os_string(),
+                std::ffi::OsString::from("--config"),
+                config.as_os_str().to_os_string(),
+                std::ffi::OsString::from("--controller"),
+                controller.as_os_str().to_os_string(),
             ]
         );
     }

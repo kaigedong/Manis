@@ -10,6 +10,12 @@ use crate::{
 };
 
 const MAX_PROXY_DNS_SERVERS: usize = 8;
+const MAX_TUN_ROUTE_EXCLUDE_ADDRESSES: usize = 64;
+
+/// Default CIDR ranges excluded from desktop TUN `auto-route` so LAN multicast, mDNS, SSDP/DLNA,
+/// `LocalSend`, and limited broadcast packets emit directly from the physical network interface.
+pub const DEFAULT_TUN_ROUTE_EXCLUDE_ADDRESSES: [&str; 3] =
+    ["224.0.0.0/4", "255.255.255.255/32", "ff00::/8"];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Profile {
@@ -20,6 +26,9 @@ pub struct Profile {
     pub log_level: LogLevel,
     pub store_selected: bool,
     pub proxy_server_nameservers: Vec<ProxyDnsServer>,
+    /// Optional user-configured extra CIDRs excluded from desktop TUN `auto-route` in addition to
+    /// [`DEFAULT_TUN_ROUTE_EXCLUDE_ADDRESSES`].
+    pub tun_route_exclude_addresses: Vec<String>,
     pub proxies: Vec<OutboundProxy>,
     pub providers: Vec<ProxyProvider>,
     pub groups: Vec<PolicyGroup>,
@@ -39,6 +48,7 @@ impl Profile {
             log_level: LogLevel::Info,
             store_selected: true,
             proxy_server_nameservers: default_proxy_dns_servers(),
+            tun_route_exclude_addresses: Vec::new(),
             proxies: Vec::new(),
             providers: Vec::new(),
             groups: Vec::new(),
@@ -68,6 +78,62 @@ impl Profile {
 
     pub fn set_proxy_server_nameservers(&mut self, nameservers: Vec<ProxyDnsServer>) {
         self.proxy_server_nameservers = nameservers;
+    }
+
+    /// Sets optional extra CIDRs excluded from desktop TUN `auto-route` beyond
+    /// [`DEFAULT_TUN_ROUTE_EXCLUDE_ADDRESSES`].
+    ///
+    /// # Errors
+    /// Returns [`ProfileError::InvalidValue`] if any CIDR is malformed or the list exceeds the
+    /// configured limit.
+    pub fn set_tun_route_exclude_addresses(
+        &mut self,
+        cidrs: Vec<String>,
+    ) -> Result<(), ProfileError> {
+        if cidrs.len() > MAX_TUN_ROUTE_EXCLUDE_ADDRESSES {
+            return Err(ProfileError::InvalidValue("TUN route exclude address"));
+        }
+        let mut normalized = Vec::with_capacity(cidrs.len());
+        let mut seen = HashSet::new();
+        for default_cidr in DEFAULT_TUN_ROUTE_EXCLUDE_ADDRESSES {
+            seen.insert(default_cidr.to_owned());
+        }
+        for raw in cidrs {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let cidr = normalize_ip_cidr(trimmed)
+                .map_err(|_| ProfileError::InvalidValue("TUN route exclude address"))?;
+            if seen.insert(cidr.clone()) {
+                normalized.push(cidr);
+            }
+        }
+        self.tun_route_exclude_addresses = normalized;
+        Ok(())
+    }
+
+    /// Returns the complete deduplicated `tun.route-exclude-address` list for desktop TUN configs:
+    /// built-in multicast & broadcast exclusions followed by any user-configured CIDRs.
+    #[must_use]
+    pub fn effective_tun_route_exclude_addresses(&self) -> Vec<String> {
+        let mut combined = Vec::with_capacity(
+            DEFAULT_TUN_ROUTE_EXCLUDE_ADDRESSES.len() + self.tun_route_exclude_addresses.len(),
+        );
+        let mut seen = HashSet::new();
+        for default_cidr in DEFAULT_TUN_ROUTE_EXCLUDE_ADDRESSES {
+            let owned = default_cidr.to_owned();
+            if seen.insert(owned.clone()) {
+                combined.push(owned);
+            }
+        }
+        for extra in &self.tun_route_exclude_addresses {
+            let cidr = normalize_ip_cidr(extra).unwrap_or_else(|_| extra.clone());
+            if seen.insert(cidr.clone()) {
+                combined.push(cidr);
+            }
+        }
+        combined
     }
 
     /// Applies an `exclude-filter` regex to every provider-backed policy group in this profile.
@@ -228,6 +294,7 @@ impl Profile {
             log_level: LogLevel::Info,
             store_selected: true,
             proxy_server_nameservers: default_proxy_dns_servers(),
+            tun_route_exclude_addresses: Vec::new(),
             proxies: vless_nodes.into_iter().map(OutboundProxy::Vless).collect(),
             providers,
             groups,
@@ -254,6 +321,7 @@ impl Profile {
             log_level: LogLevel::Silent,
             store_selected: false,
             proxy_server_nameservers: default_proxy_dns_servers(),
+            tun_route_exclude_addresses: Vec::new(),
             proxies: Vec::new(),
             providers: vec![ProxyProvider {
                 name: provider_name.clone(),
@@ -412,6 +480,13 @@ impl Profile {
             || self.proxy_server_nameservers.len() > MAX_PROXY_DNS_SERVERS
         {
             return Err(ProfileError::InvalidValue("proxy DNS servers"));
+        }
+        if self.tun_route_exclude_addresses.len() > MAX_TUN_ROUTE_EXCLUDE_ADDRESSES {
+            return Err(ProfileError::InvalidValue("TUN route exclude address"));
+        }
+        for cidr in &self.tun_route_exclude_addresses {
+            normalize_ip_cidr(cidr)
+                .map_err(|_| ProfileError::InvalidValue("TUN route exclude address"))?;
         }
 
         let mut all_names = HashSet::new();

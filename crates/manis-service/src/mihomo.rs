@@ -301,7 +301,9 @@ pub(crate) fn sync_single_node_provider_files(
     {
         let file_name = format!("{}.txt", stored.id);
         stored.source.expose_to(|value| {
-            write_private_atomic(&provider_dir, &file_name, value.as_bytes()).map_err(|_error| {
+            let named = SingleNodeSource::input_with_name(value, &stored.name)
+                .unwrap_or_else(|_| value.to_owned());
+            write_private_atomic(&provider_dir, &file_name, named.as_bytes()).map_err(|_error| {
                 LoadError::Runtime("single-node runtime source could not be written".to_owned())
             })
         })?;

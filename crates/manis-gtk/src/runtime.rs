@@ -8,12 +8,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use manis_core::{ProxyMode, RoutingMode};
-use manis_service::control_api::{ControlRequest, ControlResponse, SetRoutingModeParams};
+use manis_service::control_api::{
+    ControlRequest, ControlResponse, ResponseSource, SetRoutingModeParams,
+};
 use manis_service::localization::Language;
 use manis_service::mihomo::{self, ControllerRuntime, ManagedRuntimeHealth, ProxyDelayTarget};
-use manis_service::service::{ManisService, ServiceCommand, ServiceWorkspaceSnapshot};
+use manis_service::service::{
+    ManisService, ServiceCommand, ServiceWorkspaceSnapshot, config_file_signature,
+};
 use manis_service::system_proxy::{ProxyPorts, SystemProxySession, TunDnsSession};
 
 use crate::model::{is_chinese_language, tr};
@@ -69,6 +74,10 @@ impl Default for ProxyTransportState {
     }
 }
 
+type ConfigSignature = Option<(SystemTime, u64)>;
+
+const EXTERNAL_CONFIG_DEBOUNCE: Duration = Duration::from_secs(1);
+
 /// Rolling telemetry and runtime state shared across GTK views on the main thread.
 pub struct LinuxRuntime {
     service: Arc<Mutex<ManisService>>,
@@ -82,6 +91,9 @@ pub struct LinuxRuntime {
     upload_bps: u64,
     cached_snapshot: RefCell<Option<Arc<ServiceWorkspaceSnapshot>>>,
     poll_in_flight: Arc<AtomicBool>,
+    ui_refresh_needed: Arc<AtomicBool>,
+    observed_config_sig: Arc<Mutex<ConfigSignature>>,
+    pending_config_sig: Arc<Mutex<Option<(ConfigSignature, Instant)>>>,
 }
 
 impl LinuxRuntime {
@@ -125,6 +137,8 @@ impl LinuxRuntime {
             );
         }
 
+        let initial_config_sig = config_file_signature(&store_dir);
+
         Ok(Self {
             service: service_arc,
             store_dir,
@@ -137,6 +151,9 @@ impl LinuxRuntime {
             upload_bps: 0,
             cached_snapshot: RefCell::new(None),
             poll_in_flight: Arc::new(AtomicBool::new(false)),
+            ui_refresh_needed: Arc::new(AtomicBool::new(false)),
+            observed_config_sig: Arc::new(Mutex::new(initial_config_sig)),
+            pending_config_sig: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -146,10 +163,52 @@ impl LinuxRuntime {
         &self.store_dir
     }
 
-    /// Returns a cloned handle to the thread-safe [`ManisService`] for the local Control API server.
+    /// Returns a handler closure for the local Unix-domain Control API server that executes
+    /// [`ControlRequest::Reload`] end-to-end (store validation + Mihomo hot-reload + UI refresh)
+    /// and forwards all other requests to [`ManisService::handle_control_request`].
+    pub fn control_handler(
+        &self,
+    ) -> impl Fn(ControlRequest) -> ControlResponse + Send + Sync + 'static {
+        let service = Arc::clone(&self.service);
+        let proxy = Arc::clone(&self.proxy);
+        let store_dir = self.store_dir.clone();
+        let ui_refresh = Arc::clone(&self.ui_refresh_needed);
+        let observed_sig = Arc::clone(&self.observed_config_sig);
+        let pending_sig = Arc::clone(&self.pending_config_sig);
+        move |request| match request {
+            ControlRequest::Reload => reload_config_and_apply_kernel(
+                &service,
+                &proxy,
+                &store_dir,
+                &ui_refresh,
+                &observed_sig,
+                &pending_sig,
+            ),
+            other => {
+                let mutates_ui = matches!(
+                    other,
+                    ControlRequest::SelectPolicy(_) | ControlRequest::SetRoutingMode(_)
+                );
+                let resp = {
+                    let mut guard = service.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.handle_control_request(other)
+                };
+                if resp.ok && mutates_ui {
+                    *observed_sig.lock().unwrap_or_else(PoisonError::into_inner) =
+                        config_file_signature(&store_dir);
+                    *pending_sig.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                    ui_refresh.store(true, Ordering::Release);
+                }
+                resp
+            }
+        }
+    }
+
+    /// Consumes and returns whether an external Control API call or external `config.jsonc` edit
+    /// changed workspace state and requires a full UI refresh.
     #[must_use]
-    pub fn service_handle(&self) -> Arc<Mutex<ManisService>> {
-        Arc::clone(&self.service)
+    pub fn take_ui_refresh_needed(&self) -> bool {
+        self.ui_refresh_needed.swap(false, Ordering::AcqRel)
     }
 
     /// Returns the active desktop proxy mode without blocking on background transitions.
@@ -221,12 +280,23 @@ impl LinuxRuntime {
         if resp.ok
             && should_reload
             && let Some(controller) = self.current_controller_clone()
-            && controller.apply_saved_sources(&self.store_dir).is_ok()
         {
-            let mut guard = self.service.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = guard.dispatch_command(ServiceCommand::SyncLiveRuntime {
-                core_log_path: None,
-            });
+            match controller.apply_saved_sources(&self.store_dir) {
+                Ok(_) => {
+                    let mut guard = self.service.lock().unwrap_or_else(PoisonError::into_inner);
+                    let _ = guard.dispatch_command(ServiceCommand::SyncLiveRuntime {
+                        core_log_path: None,
+                    });
+                }
+                Err(error) => {
+                    *self.cached_snapshot.borrow_mut() = None;
+                    return ControlResponse::err(
+                        manis_service::control_api::ResponseSource::LiveDaemon,
+                        "kernel_reload_failed",
+                        error.to_string(),
+                    );
+                }
+            }
         }
         if resp.ok
             && let Some(node_name) = selected_node_hint
@@ -238,6 +308,16 @@ impl LinuxRuntime {
                 vec![ProxyDelayTarget::direct(node_name)],
                 false,
             );
+        }
+        if resp.ok {
+            *self
+                .observed_config_sig
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = config_file_signature(&self.store_dir);
+            *self
+                .pending_config_sig
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
         }
         *self.cached_snapshot.borrow_mut() = None;
         resp
@@ -554,11 +634,22 @@ impl LinuxRuntime {
         self.upload_bps = 0;
     }
 
-    /// Spawns a non-blocking live runtime sync on a worker thread so 120Hz GTK frames never wait
-    /// on Mihomo HTTP/Unix-socket RPCs. Returns `None` when disconnected or a poll is in flight.
+    /// Spawns a non-blocking live runtime sync (plus debounced external `config.jsonc` reload) on
+    /// a worker thread so 120Hz GTK frames never wait on filesystem or Mihomo RPCs. Returns
+    /// `None` when disconnected with no external config edits pending, or if a poll is in flight.
     #[must_use]
     pub fn spawn_live_poll(&self) -> Option<async_channel::Receiver<(u64, u64)>> {
-        if self.proxy_mode() == ProxyMode::Off && self.current_controller_clone().is_none() {
+        let connected =
+            self.proxy_mode() != ProxyMode::Off || self.current_controller_clone().is_some();
+        let config_changed = {
+            let current = config_file_signature(&self.store_dir);
+            let observed = *self
+                .observed_config_sig
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            current != observed
+        };
+        if !connected && !config_changed {
             return None;
         }
         if self.poll_in_flight.swap(true, Ordering::AcqRel) {
@@ -566,11 +657,24 @@ impl LinuxRuntime {
         }
         let (tx, rx) = async_channel::bounded(1);
         let service = Arc::clone(&self.service);
+        let proxy = Arc::clone(&self.proxy);
+        let store_dir = self.store_dir.clone();
+        let ui_refresh = Arc::clone(&self.ui_refresh_needed);
+        let observed_sig = Arc::clone(&self.observed_config_sig);
+        let pending_sig = Arc::clone(&self.pending_config_sig);
         let in_flight = Arc::clone(&self.poll_in_flight);
         let spawned = thread::Builder::new()
             .name("manis-gtk-live-poll".to_owned())
             .spawn(move || {
-                let totals = {
+                maybe_reload_external_config(
+                    &service,
+                    &proxy,
+                    &store_dir,
+                    &ui_refresh,
+                    &observed_sig,
+                    &pending_sig,
+                );
+                let totals = if connected {
                     let mut guard = service.lock().unwrap_or_else(PoisonError::into_inner);
                     let resp = guard.dispatch_command(ServiceCommand::SyncLiveRuntime {
                         core_log_path: None,
@@ -584,6 +688,8 @@ impl LinuxRuntime {
                     } else {
                         None
                     }
+                } else {
+                    Some((0, 0))
                 };
                 in_flight.store(false, Ordering::Release);
                 if let Some(pair) = totals {
@@ -1060,15 +1166,95 @@ const fn command_mutates_profile(command: &ServiceCommand) -> bool {
     )
 }
 
-/// Resolves the store directory, supporting `MANIS_STORE_DIR` for isolated testing without
-/// touching the user's live desktop environment.
+fn reload_config_and_apply_kernel(
+    service: &Arc<Mutex<ManisService>>,
+    proxy: &Arc<Mutex<ProxyTransportState>>,
+    store_dir: &Path,
+    ui_refresh: &Arc<AtomicBool>,
+    observed_sig: &Arc<Mutex<ConfigSignature>>,
+    pending_sig: &Arc<Mutex<Option<(ConfigSignature, Instant)>>>,
+) -> ControlResponse {
+    let mut data = {
+        let mut guard = service.lock().unwrap_or_else(PoisonError::into_inner);
+        match guard.validate_and_reload_store() {
+            Ok(data) => data,
+            Err((code, message)) => {
+                return ControlResponse::err(ResponseSource::LiveDaemon, code, message);
+            }
+        }
+    };
+    let controller = {
+        let state = proxy.lock().unwrap_or_else(PoisonError::into_inner);
+        state.controller.clone()
+    };
+    if let Some(runtime) = controller {
+        if let Err(error) = runtime.apply_saved_sources(store_dir) {
+            return ControlResponse::err(
+                ResponseSource::LiveDaemon,
+                "kernel_reload_failed",
+                error.to_string(),
+            );
+        }
+        let mut guard = service.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = guard.dispatch_command(ServiceCommand::SyncLiveRuntime {
+            core_log_path: None,
+        });
+        data.applied_kernel = true;
+    }
+    *observed_sig.lock().unwrap_or_else(PoisonError::into_inner) = config_file_signature(store_dir);
+    *pending_sig.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    ui_refresh.store(true, Ordering::Release);
+    ControlResponse::ok(ResponseSource::LiveDaemon, &data)
+}
+
+fn maybe_reload_external_config(
+    service: &Arc<Mutex<ManisService>>,
+    proxy: &Arc<Mutex<ProxyTransportState>>,
+    store_dir: &Path,
+    ui_refresh: &Arc<AtomicBool>,
+    observed_sig: &Arc<Mutex<ConfigSignature>>,
+    pending_sig: &Arc<Mutex<Option<(ConfigSignature, Instant)>>>,
+) {
+    let current = config_file_signature(store_dir);
+    let observed = *observed_sig.lock().unwrap_or_else(PoisonError::into_inner);
+    if current == observed {
+        *pending_sig.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        return;
+    }
+    let ready = {
+        let mut pending = pending_sig.lock().unwrap_or_else(PoisonError::into_inner);
+        match pending.as_ref() {
+            Some((sig, seen_at)) if *sig == current => {
+                seen_at.elapsed() >= EXTERNAL_CONFIG_DEBOUNCE
+            }
+            _ => {
+                *pending = Some((current, Instant::now()));
+                false
+            }
+        }
+    };
+    if !ready {
+        return;
+    }
+    let resp = reload_config_and_apply_kernel(
+        service,
+        proxy,
+        store_dir,
+        ui_refresh,
+        observed_sig,
+        pending_sig,
+    );
+    if !resp.ok {
+        // Record the signature so a malformed edit does not re-trigger every 2 seconds until
+        // the user saves a newer version of config.jsonc.
+        *observed_sig.lock().unwrap_or_else(PoisonError::into_inner) = current;
+        *pending_sig.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// Resolves the store directory using the same precedence as the headless `manis` CLI
+/// (`MANIS_STORE_DIR` override -> active `control.sock` -> `config.jsonc` -> XDG config dir).
 #[must_use]
 pub fn resolve_store_dir() -> Option<PathBuf> {
-    if let Some(override_dir) = std::env::var_os("MANIS_STORE_DIR") {
-        let path = PathBuf::from(override_dir);
-        if path.is_absolute() {
-            return Some(path);
-        }
-    }
-    manis_service::brand::config_dir()
+    manis_service::control_api::default_store_dir()
 }

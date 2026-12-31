@@ -71,6 +71,12 @@ fn default_manual_rules() -> Vec<ManualRule> {
     vec![
         ManualRule::parse(ManualRuleKind::DstPort, "22", "DIRECT")
             .expect("default SSH direct rule is valid"),
+        ManualRule::parse(ManualRuleKind::IpCidr, "169.254.0.0/16", "DIRECT")
+            .expect("default link-local direct rule is valid"),
+        ManualRule::parse(ManualRuleKind::IpCidr, "224.0.0.0/4", "DIRECT")
+            .expect("default IPv4 multicast direct rule is valid"),
+        ManualRule::parse(ManualRuleKind::IpCidr, "255.255.255.255/32", "DIRECT")
+            .expect("default IPv4 broadcast direct rule is valid"),
     ]
 }
 

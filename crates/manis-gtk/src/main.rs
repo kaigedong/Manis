@@ -37,7 +37,6 @@ fn main() -> ExitCode {
 fn run_linux_gtk() -> ExitCode {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::PoisonError;
 
     use gtk4::prelude::*;
     use libadwaita as adw;
@@ -68,14 +67,9 @@ fn run_linux_gtk() -> ExitCode {
         }
     };
 
-    // Start local same-user Control API server backed directly by the live ManisService.
-    let service_for_api = linux_runtime.borrow().service_handle();
-    let _control_server = start_server(&store_dir, move |request| {
-        let mut guard = service_for_api
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard.handle_control_request(request)
-    });
+    // Start local same-user Control API server backed directly by the live ManisService + kernel.
+    let control_handler = linux_runtime.borrow().control_handler();
+    let _control_server = start_server(&store_dir, control_handler);
 
     let app = if isolated_test_dir {
         adw::Application::builder()

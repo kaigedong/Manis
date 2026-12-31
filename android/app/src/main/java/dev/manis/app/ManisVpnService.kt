@@ -110,6 +110,20 @@ class ManisVpnService : VpnService() {
             .addRoute("::", 0)
             .addDnsServer("172.19.0.2")
 
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            runCatching {
+                builder.excludeRoute(
+                    android.net.IpPrefix(java.net.InetAddress.getByName("224.0.0.0"), 4),
+                )
+                builder.excludeRoute(
+                    android.net.IpPrefix(java.net.InetAddress.getByName("255.255.255.255"), 32),
+                )
+                builder.excludeRoute(
+                    android.net.IpPrefix(java.net.InetAddress.getByName("ff00::"), 8),
+                )
+            }
+        }
+
         if (filter.allowedPackages.isNotEmpty()) {
             for (pkg in filter.allowedPackages) {
                 runCatching { builder.addAllowedApplication(pkg) }

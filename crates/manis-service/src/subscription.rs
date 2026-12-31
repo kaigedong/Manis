@@ -142,7 +142,6 @@ impl SingleNodeSource {
     /// # Errors
     ///
     /// Returns an error if validation, runtime I/O, or persistence fails.
-    #[cfg(test)]
     pub fn input_with_name(input: &str, name: &str) -> Result<String, SubscriptionInputError> {
         const UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
             .remove(b'-')

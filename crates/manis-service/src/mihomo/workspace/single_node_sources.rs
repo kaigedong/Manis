@@ -43,12 +43,14 @@ pub fn save_single_node_source_with_options_in(
     }
     let id = next_stored_source_id(SAVED_SINGLE_NODE_PREFIX);
     let name = validate_subscription_source_name(name)?;
+    let normalized_url =
+        SingleNodeSource::input_with_name(input, &name).unwrap_or_else(|_| input.to_owned());
     upsert_single_node_record(
         directory,
         SingleNodeRecord {
             id,
             name: Some(name),
-            url: input.to_owned(),
+            url: normalized_url,
             enabled,
         },
     )
@@ -77,12 +79,14 @@ pub fn update_single_node_source_in(
         return Err(SubscriptionStoreError::InvalidSource);
     }
     let name = validate_subscription_source_name(name)?;
+    let normalized_url =
+        SingleNodeSource::input_with_name(input, &name).unwrap_or_else(|_| input.to_owned());
     upsert_single_node_record(
         directory,
         SingleNodeRecord {
             id: id.to_owned(),
             name: Some(name),
-            url: input.to_owned(),
+            url: normalized_url,
             enabled,
         },
     )

@@ -45,6 +45,13 @@ pub(super) fn compile_saved_profile(
     if !effective_nameservers.is_empty() {
         profile.set_proxy_server_nameservers(effective_nameservers);
     }
+    if let Ok(doc) = crate::config_jsonc::load(store_dir)
+        && !doc.tun.route_exclude_address.is_empty()
+    {
+        profile
+            .set_tun_route_exclude_addresses(doc.tun.route_exclude_address)
+            .map_err(|error| LoadError::Runtime(error.to_string()))?;
+    }
     apply_saved_routing(store_dir, &mut profile, bootstrap_fallback)?;
     Ok(profile)
 }

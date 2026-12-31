@@ -104,14 +104,17 @@ fn install_profile(
     .map_err(|_error| {
         LoadError::Runtime("managed configuration could not be replaced".to_owned())
     })?;
-    let final_config = managed_engine_config_for_privilege(spec, final_path, was_privileged)?;
+    let final_config =
+        managed_engine_config_for_privilege(spec, final_path.clone(), was_privileged)?;
     let mut manager = manager.lock().map_err(|_poisoned| {
         LoadError::Runtime("managed kernel state lock is poisoned".to_owned())
     })?;
     let running_endpoint = manager.running_endpoint()?;
     let was_running = running_endpoint.is_some();
     let restore_tun = tun_was_enabled(spec, running_endpoint.as_ref())?;
-    if let Some(endpoint) = running_endpoint.as_ref() {
+    if let Some(endpoint) = running_endpoint.as_ref()
+        && prepare_privileged_hot_reload(spec, &final_path, endpoint, was_privileged)
+    {
         let payload = if restore_tun {
             &prepared.rendered_with_tun
         } else {
@@ -181,6 +184,46 @@ fn install_profile(
     } else {
         GeneratedProfileApply::Updated
     })
+}
+
+fn prepare_privileged_hot_reload(
+    spec: &ManagedGeneratedProfile,
+    final_path: &Path,
+    endpoint: &manis_engine::ControllerEndpoint,
+    was_privileged: bool,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    if was_privileged {
+        let manis_engine::ControllerEndpoint::UnixSocket(controller_path) = endpoint else {
+            return false;
+        };
+        return match crate::macos_privileged::MacosPrivilegedProcessSpawner::sync_runtime_if_available(
+            &spec.data_dir,
+            final_path,
+            controller_path,
+        ) {
+            Ok(true) => true,
+            Ok(false) => {
+                record_event(
+                    LogLevel::Warn,
+                    "controller.config_reload.sync_runtime_unavailable",
+                    "reason=source_update fallback=restart",
+                );
+                false
+            }
+            Err(error) => {
+                record_event(
+                    LogLevel::Warn,
+                    "controller.config_reload.sync_runtime_failed",
+                    format!("reason=source_update error={error}"),
+                );
+                false
+            }
+        };
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (spec, final_path, endpoint, was_privileged);
+    true
 }
 
 fn read_previous_config(path: &Path) -> Result<Option<Vec<u8>>, LoadError> {

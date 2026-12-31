@@ -68,6 +68,8 @@ pub struct ConfigDocument {
     pub final_rule: Option<FinalRuleRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proxy_dns: Vec<ProxyDnsRecord>,
+    #[serde(default, skip_serializing_if = "TunConfig::is_empty")]
+    pub tun: TunConfig,
 }
 
 impl Default for ConfigDocument {
@@ -81,6 +83,7 @@ impl Default for ConfigDocument {
             rules: Vec::new(),
             final_rule: None,
             proxy_dns: Vec::new(),
+            tun: TunConfig::default(),
         }
     }
 }
@@ -122,6 +125,21 @@ pub struct RoutingConfig {
 impl RoutingConfig {
     fn is_empty(&self) -> bool {
         self.mode.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TunConfig {
+    /// Additional CIDRs excluded from desktop TUN `auto-route` beyond Manis's built-in LAN
+    /// multicast (`224.0.0.0/4`, `ff00::/8`) and limited broadcast (`255.255.255.255/32`) ranges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_exclude_address: Vec<String>,
+}
+
+impl TunConfig {
+    fn is_empty(&self) -> bool {
+        self.route_exclude_address.is_empty()
     }
 }
 

@@ -947,21 +947,31 @@ fn install_background_timers(
     {
         let rt_c = Rc::clone(runtime);
         let tick_c = Rc::clone(on_telemetry_tick);
+        let refresh_c = Rc::clone(refresh_all);
         let win_weak = window.downgrade();
         glib::timeout_add_local(Duration::from_secs(2), move || {
             if win_weak.upgrade().is_none() {
                 return glib::ControlFlow::Break;
             }
+            if rt_c.borrow().take_ui_refresh_needed() {
+                rt_c.borrow().invalidate_snapshot_cache();
+                refresh_c();
+            }
             if let Some(rx) = rt_c.borrow().spawn_live_poll() {
                 let rt_done = Rc::clone(&rt_c);
                 let tick_done = Rc::clone(&tick_c);
+                let refresh_done = Rc::clone(&refresh_c);
                 let win_done = win_weak.clone();
                 glib::MainContext::default().spawn_local(async move {
                     if let Ok((down, up)) = rx.recv().await
                         && win_done.upgrade().is_some()
                     {
                         rt_done.borrow_mut().apply_polled_totals(down, up);
-                        tick_done();
+                        if rt_done.borrow().take_ui_refresh_needed() {
+                            refresh_done();
+                        } else {
+                            tick_done();
+                        }
                     }
                 });
             }

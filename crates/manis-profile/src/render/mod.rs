@@ -193,7 +193,10 @@ mod tests {
                 .unwrap();
         assert!(document["dns"].get("fake-ip-filter").is_none());
         assert!(document["dns"].get("nameserver-policy").is_none());
-        assert!(document["tun"].get("route-exclude-address").is_none());
+        assert_eq!(
+            document["tun"]["route-exclude-address"],
+            json!(["224.0.0.0/4", "255.255.255.255/32", "ff00::/8"])
+        );
         assert_eq!(document["proxies"], json!([]));
         assert_eq!(
             document["rules"],
@@ -284,9 +287,43 @@ mod tests {
         assert!(filter.contains(&json!("+.ts.net")));
         assert!(filter.contains(&json!("manis-mac")));
 
-        // TUN must not exclude 100.64.0.0/10 or home subnet CIDRs when built-in Tailscale is on.
-        assert!(document["tun"].get("route-exclude-address").is_none());
+        // TUN excludes LAN multicast/broadcast by default, but must never exclude Tailscale
+        // 100.64.0.0/10 or home subnet CIDRs when built-in Tailscale is on.
+        assert_eq!(
+            document["tun"]["route-exclude-address"],
+            json!(["224.0.0.0/4", "255.255.255.255/32", "ff00::/8"])
+        );
         assert!(document["tun"].get("inet4-route-exclude-address").is_none());
+    }
+
+    #[test]
+    fn custom_tun_route_exclude_addresses_append_after_multicast_defaults() {
+        let mut profile = Profile::managed_empty(17_890).unwrap();
+        profile
+            .set_tun_route_exclude_addresses(vec![
+                "224.0.0.0/4".to_owned(),
+                "192.168.50.12/24".to_owned(),
+                "fd00::1/64".to_owned(),
+            ])
+            .unwrap();
+        let document: Value =
+            serde_saphyr::from_str(&crate::render_mihomo_yaml_with_tun(&profile, true).unwrap())
+                .unwrap();
+        assert_eq!(
+            document["tun"]["route-exclude-address"],
+            json!([
+                "224.0.0.0/4",
+                "255.255.255.255/32",
+                "ff00::/8",
+                "192.168.50.0/24",
+                "fd00::/64",
+            ])
+        );
+        assert!(
+            profile
+                .set_tun_route_exclude_addresses(vec!["not-a-cidr".to_owned()])
+                .is_err()
+        );
     }
 
     #[test]

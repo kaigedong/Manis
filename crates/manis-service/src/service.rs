@@ -27,7 +27,7 @@ use crate::config_jsonc;
 use crate::control_api::{
     ConfigSummaryInput, ConnectionsFilter, ControlRequest, ControlResponse, DnsQueryParams,
     ExplainContext, ExplainParams, LogsFilter, PoliciesData, PolicyCandidateData, PolicyGroupData,
-    RedactedSubscriptionData, ResponseSource, SelectPolicyData, SelectPolicyParams,
+    RedactedSubscriptionData, ReloadData, ResponseSource, SelectPolicyData, SelectPolicyParams,
     SetRoutingModeData, SetRoutingModeParams, StatusData, audit_routes, build_config_summary,
     build_dns_query_data, build_rules_data, build_traffic_data, connection_to_data, explain_route,
     filter_connections, filter_logs, parse_routing_mode, redact_proxy_dns_hosts, redact_url_host,
@@ -570,6 +570,7 @@ pub struct ManisService {
     next_log_sequence: u64,
     subscribers: Vec<async_channel::Sender<u64>>,
     snapshot_cache: Mutex<Option<(SnapshotCacheKey, Arc<ServiceWorkspaceSnapshot>)>>,
+    config_signature: Option<(SystemTime, u64)>,
 }
 
 type SnapshotCacheKey = (
@@ -630,6 +631,7 @@ impl ManisService {
             next_log_sequence: 1,
             subscribers: Vec::new(),
             snapshot_cache: Mutex::new(None),
+            config_signature: None,
         };
         service.reload_from_disk()?;
         Ok(service)
@@ -705,18 +707,145 @@ impl ManisService {
         self.collapsed_groups =
             mihomo::load_collapsed_groups_in(&self.store_dir).unwrap_or_default();
         self.sync_workspace_selections();
+        self.config_signature = read_config_signature(&self.store_dir);
         Ok(())
     }
 
+    /// Reloads portable `config.jsonc` and per-device state if `config.jsonc`'s `(mtime, len)`
+    /// changed on disk since this service last loaded or wrote it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServiceError`] if the modified configuration on disk cannot be parsed.
+    pub fn reload_store_if_changed_on_disk(&mut self) -> Result<bool, ServiceError> {
+        let current = read_config_signature(&self.store_dir);
+        if current == self.config_signature {
+            return Ok(false);
+        }
+        self.reload_from_disk()?;
+        self.bump_revision();
+        Ok(true)
+    }
+
+    /// Validates `config.jsonc` on disk (including JSONC syntax and rule/policy references)
+    /// before reloading this service's in-memory state.
+    ///
+    /// If validation fails, the existing in-memory workspace remains completely untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns a machine-readable `(error_code, message)` pair when `config.jsonc` cannot be
+    /// read, fails validation, or fails to reload.
+    pub fn validate_and_reload_store(&mut self) -> Result<ReloadData, (&'static str, String)> {
+        let config_path = self.store_dir.join("config.jsonc");
+        if config_path.exists() {
+            let content = std::fs::read_to_string(&config_path).map_err(|error| {
+                (
+                    "reload_failed",
+                    format!("failed to read config.jsonc: {error}"),
+                )
+            })?;
+            config_backup::prepare_import(&content)
+                .map_err(|error| ("invalid_configuration", error.to_string()))?;
+        }
+        self.reload_from_disk()
+            .map_err(|error| ("reload_failed", error.to_string()))?;
+        self.bump_revision();
+        let proxy_mode = match self.proxy_mode {
+            ProxyMode::Off => "off",
+            ProxyMode::System => "system",
+            ProxyMode::Tun => "tun",
+        };
+        Ok(ReloadData {
+            reloaded_store: true,
+            applied_kernel: false,
+            proxy_mode: proxy_mode.to_owned(),
+            subscriptions: self.subscriptions.len(),
+            single_nodes: self.single_nodes.len(),
+            policy_groups: self.policy_groups.len(),
+        })
+    }
+
     /// Installs or refreshes a live [`PolicyCatalog`] snapshot while re-applying authoritative
-    /// per-device selections from `local-state.json`.
+    /// per-device selections from `local-state.json`, pushing mismatched manual targets to the
+    /// live Mihomo controller, and pruning stale saved targets that are no longer valid candidates.
     pub fn apply_catalog_snapshot(&mut self, mut catalog: PolicyCatalog) {
-        let group_names: Vec<String> = catalog.iter().map(|group| group.name.clone()).collect();
-        for name in group_names {
-            if let Some(saved_target) = self.node_selections.policy_target(&name) {
-                let _ = catalog.apply_selector_target(&name, saved_target);
+        let mut selections_dirty = false;
+
+        let global_sync = self
+            .node_selections
+            .global()
+            .map(|identity| identity.node_name.clone())
+            .and_then(|global_name| {
+                let global_group = catalog
+                    .iter()
+                    .find(|group| group.name == manis_profile::MANIS_GLOBAL_GROUP_NAME)?;
+                global_group
+                    .nodes
+                    .iter()
+                    .any(|node| node.name == global_name)
+                    .then(|| {
+                        let needs_push =
+                            global_group.target.as_deref() != Some(global_name.as_str());
+                        (global_name, needs_push)
+                    })
+            });
+        if let Some((global_name, needs_push)) = global_sync {
+            if needs_push && let Some(client) = self.live_client.as_ref() {
+                let _ = client
+                    .select_policy_group_node(manis_profile::MANIS_GLOBAL_GROUP_NAME, &global_name);
+            }
+            let _ =
+                catalog.apply_selector_target(manis_profile::MANIS_GLOBAL_GROUP_NAME, &global_name);
+        }
+
+        let group_meta: Vec<(String, bool, Option<String>, Vec<String>)> = catalog
+            .iter()
+            .filter(|group| {
+                group.name != manis_profile::MANIS_GLOBAL_GROUP_NAME
+                    && group.name != manis_profile::MANIS_EXIT_IP_PROBE_GROUP_NAME
+            })
+            .map(|group| {
+                (
+                    group.name.clone(),
+                    group.kind.allows_manual_selection(),
+                    group.target.clone(),
+                    group.nodes.iter().map(|node| node.name.clone()).collect(),
+                )
+            })
+            .collect();
+
+        for (name, allows_manual, current_target, node_names) in group_meta {
+            let Some(saved_target) = self.node_selections.policy_target(&name).map(str::to_owned)
+            else {
+                continue;
+            };
+            if !allows_manual {
+                self.node_selections.remove_policy_target(&name);
+                selections_dirty = true;
+                continue;
+            }
+            if node_names
+                .iter()
+                .any(|candidate| candidate == &saved_target)
+            {
+                if current_target.as_deref() != Some(saved_target.as_str())
+                    && let Some(client) = self.live_client.as_ref()
+                {
+                    let _ = client.select_policy_group_node(&name, &saved_target);
+                }
+                let _ = catalog.apply_selector_target(&name, &saved_target);
+            } else if !node_names.is_empty() {
+                self.node_selections.remove_policy_target(&name);
+                selections_dirty = true;
             }
         }
+
+        if selections_dirty {
+            let _ =
+                mihomo::save_node_selection_preferences_in(&self.store_dir, &self.node_selections);
+        }
+
         self.catalog = Some(catalog);
         self.sync_workspace_selections();
         self.bump_revision();
@@ -825,6 +954,30 @@ impl ManisService {
     /// Handles a standard [`ControlRequest`] against the live in-memory workspace state.
     #[must_use]
     pub fn handle_control_request(&mut self, request: ControlRequest) -> ControlResponse {
+        if matches!(
+            request,
+            ControlRequest::Status
+                | ControlRequest::Policies
+                | ControlRequest::Connections(_)
+                | ControlRequest::Rules
+                | ControlRequest::Explain(_)
+                | ControlRequest::AuditRoutes(_)
+                | ControlRequest::ConfigSummary
+        ) {
+            let _ = self.reload_store_if_changed_on_disk();
+        }
+        if self.live_client.is_some()
+            && matches!(
+                request,
+                ControlRequest::Status
+                    | ControlRequest::Policies
+                    | ControlRequest::Connections(_)
+                    | ControlRequest::Explain(_)
+                    | ControlRequest::AuditRoutes(_)
+            )
+        {
+            let _ = self.handle_sync_live_runtime(None);
+        }
         match request {
             ControlRequest::Status => {
                 ControlResponse::ok(ResponseSource::LiveDaemon, &self.status_data())
@@ -861,6 +1014,12 @@ impl ManisService {
                 ControlResponse::ok(ResponseSource::LiveDaemon, &self.config_summary_data())
             }
             ControlRequest::ValidateConfig(params) => validate_config(&params.content),
+            ControlRequest::Reload => match self.validate_and_reload_store() {
+                Ok(data) => ControlResponse::ok(ResponseSource::LiveDaemon, &data),
+                Err((code, message)) => {
+                    ControlResponse::err(ResponseSource::LiveDaemon, code, message)
+                }
+            },
         }
     }
 
@@ -1082,6 +1241,7 @@ impl ManisService {
 
     fn bump_revision(&mut self) {
         self.revision = self.revision.saturating_add(1);
+        self.config_signature = read_config_signature(&self.store_dir);
         *self
             .snapshot_cache
             .lock()
@@ -2096,10 +2256,17 @@ impl ManisService {
         link: &str,
         enabled: bool,
     ) -> ControlResponse {
-        let result = if let Some(existing_id) = id.filter(|value| !value.trim().is_empty()) {
+        let trimmed_existing_id = id.map(str::trim).filter(|value| !value.is_empty());
+        let previous_name = trimmed_existing_id.and_then(|existing_id| {
+            self.single_nodes
+                .iter()
+                .find(|stored| stored.id == existing_id)
+                .map(|stored| stored.name.clone())
+        });
+        let result = if let Some(existing_id) = trimmed_existing_id {
             mihomo::update_single_node_source_in(
                 &self.store_dir,
-                existing_id.trim(),
+                existing_id,
                 link.trim(),
                 name.trim(),
                 enabled,
@@ -2112,14 +2279,94 @@ impl ManisService {
                 enabled,
             )
         };
-        if let Err(error) = result {
-            return ControlResponse::err(
-                ResponseSource::LiveDaemon,
-                "invalid_single_node",
-                error.to_string(),
-            );
+        let stored = match result {
+            Ok(stored) => stored,
+            Err(error) => {
+                return ControlResponse::err(
+                    ResponseSource::LiveDaemon,
+                    "invalid_single_node",
+                    error.to_string(),
+                );
+            }
+        };
+        if let Some(existing_id) = trimmed_existing_id
+            && let Some(prev_name) = previous_name
+            && prev_name != stored.name
+        {
+            self.sync_renamed_single_node_references(existing_id, &prev_name, &stored.name);
         }
         self.reload_and_snapshot()
+    }
+
+    fn sync_renamed_single_node_references(
+        &mut self,
+        single_node_id: &str,
+        old_name: &str,
+        new_name: &str,
+    ) {
+        for group in &self.policy_groups {
+            let PolicyCandidateMatcher::Explicit(members) = &group.matcher else {
+                continue;
+            };
+            let matches_renamed = members.iter().any(|member| {
+                (member.source_id == "saved" || member.source_id == single_node_id)
+                    && member.node_name == old_name
+            });
+            if !matches_renamed {
+                continue;
+            }
+            let updated_members: BTreeSet<NodeIdentity> = members
+                .iter()
+                .map(|member| {
+                    if (member.source_id == "saved" || member.source_id == single_node_id)
+                        && member.node_name == old_name
+                    {
+                        NodeIdentity {
+                            source_id: "saved".to_owned(),
+                            node_name: new_name.to_owned(),
+                        }
+                    } else {
+                        member.clone()
+                    }
+                })
+                .collect();
+            let mut updated = group.clone();
+            if updated
+                .set_matcher(PolicyCandidateMatcher::Explicit(updated_members))
+                .is_ok()
+            {
+                let _ = mihomo::save_managed_policy_in(&self.store_dir, &updated);
+            }
+        }
+
+        let mut selections_changed = false;
+        if let Some(global) = self.node_selections.global()
+            && (global.source_id == "saved" || global.source_id == single_node_id)
+            && global.node_name == old_name
+            && let Ok(updated_global) = NodeIdentity::new("saved", new_name)
+        {
+            self.node_selections.set_global(updated_global);
+            selections_changed = true;
+        }
+        let matching_policies: Vec<String> = self
+            .node_selections
+            .iter_policy_targets()
+            .filter(|(_, target)| *target == old_name)
+            .map(|(policy, _)| policy.to_owned())
+            .collect();
+        for policy in matching_policies {
+            if self
+                .node_selections
+                .set_policy_target(&policy, new_name)
+                .is_ok()
+            {
+                selections_changed = true;
+            }
+        }
+        if selections_changed {
+            let _ =
+                mihomo::save_node_selection_preferences_in(&self.store_dir, &self.node_selections);
+        }
     }
 
     fn handle_remove_single_node(&mut self, id: &str) -> ControlResponse {
@@ -2177,12 +2424,63 @@ impl ManisService {
                 error.to_string(),
             );
         }
-        if let Some(old_group) = existing_group
-            && old_group.name != group.name
+        let old_name = existing_group.as_ref().map(|old| old.name.clone());
+        if let Some(ref prev) = old_name
+            && prev != &group.name
         {
             self.sync_renamed_policy_member_labels(&group.id, &group.name);
         }
+        self.reconcile_policy_selection_after_group_edit(old_name.as_deref(), &group, &proposed);
         self.reload_and_snapshot()
+    }
+
+    fn reconcile_policy_selection_after_group_edit(
+        &mut self,
+        old_name: Option<&str>,
+        group: &ManagedPolicyGroup,
+        all_groups: &[ManagedPolicyGroup],
+    ) {
+        let mut dirty = false;
+        if let Some(prev_name) = old_name
+            && prev_name != group.name
+            && let Some(prev_target) = self.node_selections.remove_policy_target(prev_name)
+        {
+            dirty = true;
+            if group.strategy == ManagedPolicyStrategy::Manual {
+                let _ = self
+                    .node_selections
+                    .set_policy_target(&group.name, &prev_target);
+            }
+        }
+        if group.strategy == ManagedPolicyStrategy::Manual {
+            let (_, pool) = self.node_sources_and_pool();
+            let candidates = offline_policy_candidates_from_pool(&group.matcher, all_groups, &pool);
+            if !candidates.is_empty()
+                && let Some(saved_target) = self
+                    .node_selections
+                    .policy_target(&group.name)
+                    .map(str::to_owned)
+                && !candidates.iter().any(|cand| cand.name == saved_target)
+            {
+                self.node_selections.remove_policy_target(&group.name);
+                if candidates.len() == 1 {
+                    let _ = self
+                        .node_selections
+                        .set_policy_target(&group.name, &candidates[0].name);
+                }
+                dirty = true;
+            }
+        } else if self
+            .node_selections
+            .remove_policy_target(&group.name)
+            .is_some()
+        {
+            dirty = true;
+        }
+        if dirty {
+            let _ =
+                mihomo::save_node_selection_preferences_in(&self.store_dir, &self.node_selections);
+        }
     }
 
     fn sync_renamed_policy_member_labels(&self, renamed_id: &str, new_name: &str) {
@@ -3119,12 +3417,16 @@ impl ManisService {
                     .filter(|node| {
                         !node.source_id.is_empty() && group.matches(&node.source_id, &node.name)
                     })
-                    .filter_map(|node| NodeIdentity::new(&node.source_id, &node.name).ok())
+                    .filter_map(|node| {
+                        let normalized_source = normalize_member_source_id(&node.source_id);
+                        NodeIdentity::new(&normalized_source, &node.name).ok()
+                    })
                     .collect()
             }
         };
 
-        let target_identity = match NodeIdentity::new(source_id.trim(), node_name.trim()) {
+        let normalized_source_id = normalize_member_source_id(source_id.trim());
+        let target_identity = match NodeIdentity::new(&normalized_source_id, node_name.trim()) {
             Ok(identity) => identity,
             Err(error) => {
                 return ControlResponse::err(
@@ -3192,6 +3494,7 @@ impl ManisService {
                 error.to_string(),
             );
         }
+        self.reconcile_policy_selection_after_group_edit(None, &group, &proposed);
         self.reload_and_snapshot()
     }
 
@@ -3506,6 +3809,17 @@ fn build_policy_matcher(
     }
 }
 
+fn normalize_member_source_id(raw_source: &str) -> String {
+    let trimmed = raw_source.trim();
+    if trimmed.starts_with("source-") {
+        format!("subscription:{trimmed}")
+    } else if trimmed == "saved" || trimmed.starts_with("saved-") {
+        "saved".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn normalize_policy_member(
     item: &PolicyMemberInput,
     existing_groups: &[ManagedPolicyGroup],
@@ -3515,13 +3829,7 @@ fn normalize_policy_member(
     if raw_source.is_empty() || raw_name.is_empty() {
         return Ok(None);
     }
-    let normalized_source = if raw_source.starts_with("source-") {
-        format!("subscription:{raw_source}")
-    } else if raw_source == "saved" || raw_source.starts_with("saved-") {
-        "saved".to_owned()
-    } else {
-        raw_source.to_owned()
-    };
+    let normalized_source = normalize_member_source_id(raw_source);
     let normalized_name = normalized_source
         .strip_prefix("policy:")
         .and_then(|target_id| {
@@ -3644,6 +3952,17 @@ fn enrich_policy_groups_multihop(
             }
         }
     }
+}
+
+/// Returns `(mtime, byte_len)` for `store_dir/config.jsonc` when present on disk.
+#[must_use]
+pub fn config_file_signature(store_dir: &Path) -> Option<(SystemTime, u64)> {
+    read_config_signature(store_dir)
+}
+
+fn read_config_signature(store_dir: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(store_dir.join("config.jsonc")).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 #[cfg(test)]
@@ -4775,6 +5094,230 @@ mod tests {
             .map(|g| g.name)
             .collect();
         assert_eq!(reopened_names, vec!["USA", "Main Proxy", "Japan"]);
+
+        fs::remove_dir_all(&dir).expect("cleanup temp store");
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn renamed_saved_single_node_compiles_for_explicit_policy_and_prunes_stale_selection() {
+        let dir = temp_store("renamed-saved-single-node");
+        let data_dir = dir.join("mihomo-runtime");
+        fs::create_dir_all(&data_dir).expect("create runtime data dir");
+
+        // Write a legacy config.jsonc where the single node has custom display name "东京GCP"
+        // while its raw VLESS URL still has "#GCP-Tokyo-Reality".
+        config_jsonc::update(&dir, |e| e.to_string(), |doc| {
+            doc.nodes.push(config_jsonc::SingleNodeRecord {
+                id: "saved-1".to_owned(),
+                name: Some("233boy-tcp-66.98.118.202".to_owned()),
+                url: "vless://00000000-0000-4000-8000-000000000001@66.98.118.202:443?security=tls#233boy-tcp-66.98.118.202".to_owned(),
+                enabled: true,
+            });
+            doc.nodes.push(config_jsonc::SingleNodeRecord {
+                id: "saved-2".to_owned(),
+                name: Some("东京GCP".to_owned()),
+                url: "vless://00000000-0000-4000-8000-000000000002@34.84.1.1:443?security=tls#GCP-Tokyo-Reality".to_owned(),
+                enabled: true,
+            });
+            doc.groups.push(config_jsonc::PolicyGroupRecord {
+                id: "policy-a1".to_owned(),
+                name: "🤖 AI Platforms".to_owned(),
+                strategy: "manual".to_owned(),
+                icon: None,
+                matcher: None,
+                filter: None,
+                members: vec![config_jsonc::PolicyMemberRecord {
+                    from: "saved".to_owned(),
+                    node: "233boy-tcp-66.98.118.202".to_owned(),
+                }],
+                interval: None,
+                tolerance_ms: None,
+            });
+            Ok(())
+        })
+        .expect("seed legacy config.jsonc");
+
+        let mut service = ManisService::open(dir.clone()).expect("open service");
+        let select_old =
+            service.handle_control_request(ControlRequest::SelectPolicy(SelectPolicyParams {
+                group: "🤖 AI Platforms".to_owned(),
+                node: "233boy-tcp-66.98.118.202".to_owned(),
+            }));
+        assert!(select_old.ok, "{select_old:?}");
+
+        // Edit "🤖 AI Platforms" to select only "东京GCP" (custom name, mismatched legacy #fragment).
+        let upsert_resp = service.dispatch_command(ServiceCommand::UpsertPolicyGroup {
+            id: Some("policy-a1".to_owned()),
+            name: "🤖 AI Platforms".to_owned(),
+            strategy: "manual".to_owned(),
+            icon: None,
+            matcher_kind: "explicit".to_owned(),
+            name_filter: None,
+            members: vec![crate::node_sources::PolicyMemberInput {
+                source_id: "saved".to_owned(),
+                node_name: "东京GCP".to_owned(),
+            }],
+            test_interval_secs: None,
+            switch_tolerance_ms: None,
+        });
+        assert!(upsert_resp.ok, "{upsert_resp:?}");
+
+        // 1. Stale saved_target ("233boy-tcp-66.98.118.202") was reconciled to "东京GCP".
+        assert_eq!(
+            service.node_selections.policy_target("🤖 AI Platforms"),
+            Some("东京GCP")
+        );
+
+        // 2. sync_single_node_provider_files rewrites the #fragment to "东京GCP".
+        crate::mihomo::sync_single_node_provider_files(&dir, &data_dir)
+            .expect("sync single node provider files");
+        let provider_txt =
+            fs::read_to_string(data_dir.join("single_nodes/saved-2.txt")).expect("read saved-2");
+        let parsed = crate::subscription::SingleNodeSource::parse(provider_txt.trim())
+            .expect("parse rewritten single node");
+        assert_eq!(parsed.preview().name, "东京GCP");
+
+        // 3. compile_saved_profile succeeds and binds "🤖 AI Platforms" to Single node 2.
+        let compiled =
+            crate::mihomo::compile_saved_profile(&dir, None).expect("compile saved profile");
+        let ai_group = compiled
+            .groups
+            .iter()
+            .find(|group| group.name.as_str() == "🤖 AI Platforms")
+            .expect("compiled AI Platforms group");
+        let manis_profile::PolicyGroupKind::Select { use_providers, .. } = &ai_group.kind else {
+            panic!("expected Select policy group");
+        };
+        let provider_names: Vec<&str> = use_providers
+            .iter()
+            .map(manis_profile::Name::as_str)
+            .collect();
+        assert_eq!(provider_names, vec!["Single node 2"]);
+
+        // 4. Stale saved_target is also pruned if a live catalog no longer contains it.
+        service
+            .node_selections
+            .set_policy_target("🤖 AI Platforms", "233boy-tcp-66.98.118.202")
+            .expect("seed stale target");
+        let live_catalog = manis_core::PolicyCatalog::try_new(vec![manis_core::PolicyGroup {
+            id: manis_core::PolicyGroupId::new("🤖 AI Platforms"),
+            name: "🤖 AI Platforms".to_owned(),
+            kind: manis_core::PolicyGroupKind::Selector,
+            target: Some("东京GCP".to_owned()),
+            nodes: vec![manis_core::PolicyNode {
+                id: manis_core::ProxyId::new("东京GCP"),
+                name: "东京GCP".to_owned(),
+                detail: "VLESS".to_owned(),
+                kind: manis_core::PolicyCandidateKind::Node,
+                provider: Some("Single node 2".to_owned()),
+                latency_ms: Some(80),
+                alive: Some(true),
+            }],
+            rules: Vec::new(),
+            rules_total: 0,
+        }])
+        .expect("live catalog");
+        service.apply_catalog_snapshot(live_catalog);
+        assert_eq!(
+            service.node_selections.policy_target("🤖 AI Platforms"),
+            None
+        );
+
+        // 5. Renaming "东京GCP" -> "东京直连" via UpsertSingleNode propagates to explicit groups.
+        let rename_resp = service.dispatch_command(ServiceCommand::UpsertSingleNode {
+            id: Some("saved-2".to_owned()),
+            name: "东京直连".to_owned(),
+            link: "vless://00000000-0000-4000-8000-000000000002@34.84.1.1:443?security=tls#GCP-Tokyo-Reality".to_owned(),
+            enabled: true,
+        });
+        assert!(rename_resp.ok, "{rename_resp:?}");
+        let ai_summary = service
+            .snapshot()
+            .managed_policies
+            .into_iter()
+            .find(|g| g.id == "policy-a1")
+            .expect("ai policy summary");
+        assert_eq!(ai_summary.members.len(), 1);
+        assert_eq!(ai_summary.members[0].source_id, "saved");
+        assert_eq!(ai_summary.members[0].node_name, "东京直连");
+
+        fs::remove_dir_all(&dir).expect("cleanup temp store");
+    }
+
+    #[test]
+    fn control_reload_reloads_valid_external_edit_and_rejects_malformed_jsonc_without_mutating() {
+        let dir = temp_store("control-reload");
+        let write_external = |content: &str| {
+            let path = dir.join("config.jsonc");
+            fs::write(&path, content).expect("write external config");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod 0o600");
+            }
+        };
+
+        let mut service = ManisService::open(dir.clone()).expect("open service");
+        assert_eq!(service.routing_mode(), RoutingMode::Rule);
+        let initial_rev = service.revision();
+
+        // Simulate an external editor modifying config.jsonc on disk (mode -> global + single node).
+        let updated_jsonc = r#"{
+  // externally edited config
+  "format": "manis-config-v2",
+  "routing": { "mode": "global" },
+  "nodes": [
+    {
+      "id": "saved-9",
+      "name": "ExternalNode",
+      "url": "vless://00000000-0000-4000-8000-000000000009@203.0.113.9:443?security=tls#ExternalNode",
+      "enabled": true
+    }
+  ],
+  "groups": [
+    {
+      "id": "policy-1",
+      "name": "Proxy",
+      "strategy": "manual"
+    }
+  ],
+  "rules": [],
+  "final": "Proxy"
+}"#;
+        write_external(updated_jsonc);
+
+        let reload_resp = service.handle_control_request(ControlRequest::Reload);
+        assert!(reload_resp.ok, "{reload_resp:?}");
+        let reload_data: protocol::ReloadData =
+            serde_json::from_value(reload_resp.data.expect("reload data")).expect("decode reload");
+        assert!(reload_data.reloaded_store);
+        assert_eq!(reload_data.single_nodes, 1);
+        assert_eq!(reload_data.policy_groups, 1);
+        assert_eq!(service.routing_mode(), RoutingMode::Global);
+        assert!(service.revision() > initial_rev);
+
+        // Corrupt config.jsonc on disk: Reload must fail with invalid_configuration and keep state.
+        let rev_before_bad = service.revision();
+        write_external("{ not valid jsonc !!!");
+        let bad_resp = service.handle_control_request(ControlRequest::Reload);
+        assert!(!bad_resp.ok);
+        assert_eq!(
+            bad_resp.error.as_ref().map(|e| e.code.as_str()),
+            Some("invalid_configuration")
+        );
+        assert_eq!(service.routing_mode(), RoutingMode::Global);
+        assert_eq!(service.revision(), rev_before_bad);
+
+        // Writing a new valid external edit is also picked up automatically by ControlRequest::Policies.
+        let second_edit = updated_jsonc.replace("\"global\"", "\"direct\"");
+        write_external(&second_edit);
+        let policies_resp = service.handle_control_request(ControlRequest::Policies);
+        assert!(policies_resp.ok, "{policies_resp:?}");
+        let policies_data: protocol::PoliciesData =
+            serde_json::from_value(policies_resp.data.expect("policies data"))
+                .expect("decode policies");
+        assert_eq!(policies_data.routing_mode, "direct");
 
         fs::remove_dir_all(&dir).expect("cleanup temp store");
     }

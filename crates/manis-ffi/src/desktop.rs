@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use manis_core::ProxyMode;
 use manis_service::control_api::{
@@ -14,7 +15,7 @@ use manis_service::control_api::{
 use manis_service::core_update::{CoreUpdateCheck, check_for_core_update};
 use manis_service::localization::Language;
 use manis_service::mihomo::{self, ControllerRuntime, ManagedRuntimeHealth, ProxyDelayTarget};
-use manis_service::service::{ManisService, ServiceCommand};
+use manis_service::service::{ManisService, ServiceCommand, config_file_signature};
 use manis_service::single_instance::{self, SingleInstanceGuard};
 use manis_service::system_proxy::{ProxyPorts, SystemProxySession, TunDnsSession};
 use serde_json::Value;
@@ -44,12 +45,18 @@ impl DesktopProxyState {
     }
 }
 
+type ConfigSignature = Option<(SystemTime, u64)>;
+
+const EXTERNAL_CONFIG_DEBOUNCE: Duration = Duration::from_secs(1);
+
 /// Thread-safe desktop runtime owning [`ManisService`], single-instance guard, Control API server,
 /// and managed Mihomo / system proxy / TUN DNS lifecycle.
 pub(crate) struct DesktopRuntime {
     service: Arc<Mutex<ManisService>>,
     store_dir: PathBuf,
-    proxy: Mutex<DesktopProxyState>,
+    proxy: Arc<Mutex<DesktopProxyState>>,
+    observed_config_sig: Arc<Mutex<ConfigSignature>>,
+    pending_config_sig: Arc<Mutex<Option<(ConfigSignature, Instant)>>>,
     activation_pending: Arc<AtomicBool>,
     _single_instance: Option<SingleInstanceGuard>,
     _control_server: Option<ControlServerHandle>,
@@ -76,35 +83,61 @@ impl DesktopRuntime {
 
         let store_dir = if let Some(dir) = store_dir_override {
             dir
-        } else if let Some(env_dir) = std::env::var_os("MANIS_STORE_DIR") {
-            let path = PathBuf::from(env_dir);
-            if path.is_absolute() {
-                path
-            } else {
-                manis_service::brand::config_dir()
-                    .ok_or_else(|| "unable to resolve default Manis config directory".to_owned())?
-            }
         } else {
-            manis_service::brand::config_dir()
+            manis_service::control_api::default_store_dir()
                 .ok_or_else(|| "unable to resolve default Manis config directory".to_owned())?
         };
 
         let service = Arc::new(Mutex::new(
             ManisService::open(store_dir.clone()).map_err(|error| error.to_string())?,
         ));
+        let proxy = Arc::new(Mutex::new(DesktopProxyState::new()));
+        let observed_config_sig = Arc::new(Mutex::new(config_file_signature(&store_dir)));
+        let pending_config_sig = Arc::new(Mutex::new(None));
 
         let service_for_api = Arc::clone(&service);
-        let control_server = start_server(&store_dir, move |request| {
-            let mut guard = service_for_api
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            guard.handle_control_request(request)
+        let proxy_for_api = Arc::clone(&proxy);
+        let store_for_api = store_dir.clone();
+        let observed_for_api = Arc::clone(&observed_config_sig);
+        let pending_for_api = Arc::clone(&pending_config_sig);
+        let control_server = start_server(&store_dir, move |request| match request {
+            ControlRequest::Reload => reload_desktop_config_and_kernel(
+                &service_for_api,
+                &proxy_for_api,
+                &store_for_api,
+                &observed_for_api,
+                &pending_for_api,
+            ),
+            other => {
+                let mutates = matches!(
+                    other,
+                    ControlRequest::SelectPolicy(_) | ControlRequest::SetRoutingMode(_)
+                );
+                let resp = {
+                    let mut guard = service_for_api
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    guard.handle_control_request(other)
+                };
+                if resp.ok && mutates {
+                    *observed_for_api
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) =
+                        config_file_signature(&store_for_api);
+                    *pending_for_api
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = None;
+                }
+                resp
+            }
         });
 
         Ok(Self {
             service,
             store_dir,
-            proxy: Mutex::new(DesktopProxyState::new()),
+            proxy,
+            observed_config_sig,
+            pending_config_sig,
             activation_pending,
             _single_instance: single_instance_guard,
             _control_server: control_server,
@@ -133,6 +166,15 @@ impl DesktopRuntime {
         }
 
         let parsed_command = serde_json::from_str::<ServiceCommand>(command_json).ok();
+        if matches!(parsed_command, Some(ServiceCommand::SyncLiveRuntime { .. })) {
+            maybe_reload_desktop_external_config(
+                &self.service,
+                &self.proxy,
+                &self.store_dir,
+                &self.observed_config_sig,
+                &self.pending_config_sig,
+            );
+        }
         let should_reload = parsed_command.as_ref().is_some_and(command_mutates_profile);
         let should_probe_exits = parsed_command.as_ref().is_some_and(|cmd| {
             matches!(
@@ -143,6 +185,15 @@ impl DesktopRuntime {
         });
 
         let response = if let Some(command) = parsed_command {
+            if matches!(command, ServiceCommand::Control(ControlRequest::Reload)) {
+                return serialize_response(&reload_desktop_config_and_kernel(
+                    &self.service,
+                    &self.proxy,
+                    &self.store_dir,
+                    &self.observed_config_sig,
+                    &self.pending_config_sig,
+                ));
+            }
             let mut guard = self.service.lock().unwrap_or_else(PoisonError::into_inner);
             guard.dispatch_command(command)
         } else {
@@ -151,7 +202,19 @@ impl DesktopRuntime {
         };
 
         if response.ok && should_reload {
-            self.reload_live_controller_if_connected();
+            *self
+                .observed_config_sig
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = config_file_signature(&self.store_dir);
+            *self
+                .pending_config_sig
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            if let Err(error) = self.reload_live_controller_if_connected() {
+                let reload_err =
+                    ControlResponse::err(ResponseSource::LiveDaemon, "kernel_reload_failed", error);
+                return serialize_response(&reload_err);
+            }
         }
         if response.ok && should_probe_exits {
             self.spawn_active_desktop_exits_ip_probe();
@@ -159,7 +222,7 @@ impl DesktopRuntime {
         serialize_response(&response)
     }
 
-    fn reload_live_controller_if_connected(&self) {
+    fn reload_live_controller_if_connected(&self) -> Result<(), String> {
         let controller = {
             let proxy = self.proxy.lock().unwrap_or_else(PoisonError::into_inner);
             if proxy.proxy_mode == ProxyMode::Off {
@@ -168,14 +231,16 @@ impl DesktopRuntime {
                 proxy.controller.clone()
             }
         };
-        if let Some(runtime) = controller
-            && runtime.apply_saved_sources(&self.store_dir).is_ok()
-        {
+        if let Some(runtime) = controller {
+            runtime
+                .apply_saved_sources(&self.store_dir)
+                .map_err(|error| error.to_string())?;
             let mut guard = self.service.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = guard.dispatch_command(ServiceCommand::SyncLiveRuntime {
                 core_log_path: None,
             });
         }
+        Ok(())
     }
 
     fn spawn_active_desktop_exits_ip_probe(&self) {
@@ -527,6 +592,85 @@ impl DesktopRuntime {
             let _ = svc.dispatch_command(ServiceCommand::DetachLiveController);
         }
         proxy.proxy_mode = ProxyMode::Off;
+    }
+}
+
+fn reload_desktop_config_and_kernel(
+    service: &Arc<Mutex<ManisService>>,
+    proxy: &Arc<Mutex<DesktopProxyState>>,
+    store_dir: &std::path::Path,
+    observed_sig: &Arc<Mutex<ConfigSignature>>,
+    pending_sig: &Arc<Mutex<Option<(ConfigSignature, Instant)>>>,
+) -> ControlResponse {
+    let mut data = {
+        let mut guard = service.lock().unwrap_or_else(PoisonError::into_inner);
+        match guard.validate_and_reload_store() {
+            Ok(data) => data,
+            Err((code, message)) => {
+                return ControlResponse::err(ResponseSource::LiveDaemon, code, message);
+            }
+        }
+    };
+    let controller = {
+        let state = proxy.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.proxy_mode == ProxyMode::Off {
+            None
+        } else {
+            state.controller.clone()
+        }
+    };
+    if let Some(runtime) = controller {
+        if let Err(error) = runtime.apply_saved_sources(store_dir) {
+            return ControlResponse::err(
+                ResponseSource::LiveDaemon,
+                "kernel_reload_failed",
+                error.to_string(),
+            );
+        }
+        let mut guard = service.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = guard.dispatch_command(ServiceCommand::SyncLiveRuntime {
+            core_log_path: None,
+        });
+        data.applied_kernel = true;
+    }
+    *observed_sig.lock().unwrap_or_else(PoisonError::into_inner) = config_file_signature(store_dir);
+    *pending_sig.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    ControlResponse::ok(ResponseSource::LiveDaemon, &data)
+}
+
+fn maybe_reload_desktop_external_config(
+    service: &Arc<Mutex<ManisService>>,
+    proxy: &Arc<Mutex<DesktopProxyState>>,
+    store_dir: &std::path::Path,
+    observed_sig: &Arc<Mutex<ConfigSignature>>,
+    pending_sig: &Arc<Mutex<Option<(ConfigSignature, Instant)>>>,
+) {
+    let current = config_file_signature(store_dir);
+    let observed = *observed_sig.lock().unwrap_or_else(PoisonError::into_inner);
+    if current == observed {
+        *pending_sig.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        return;
+    }
+    let ready = {
+        let mut pending = pending_sig.lock().unwrap_or_else(PoisonError::into_inner);
+        match pending.as_ref() {
+            Some((sig, seen_at)) if *sig == current => {
+                seen_at.elapsed() >= EXTERNAL_CONFIG_DEBOUNCE
+            }
+            _ => {
+                *pending = Some((current, Instant::now()));
+                false
+            }
+        }
+    };
+    if !ready {
+        return;
+    }
+    let resp =
+        reload_desktop_config_and_kernel(service, proxy, store_dir, observed_sig, pending_sig);
+    if !resp.ok {
+        *observed_sig.lock().unwrap_or_else(PoisonError::into_inner) = current;
+        *pending_sig.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 

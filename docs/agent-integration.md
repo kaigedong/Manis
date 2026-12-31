@@ -49,6 +49,10 @@ manis config show --json
 
 # Dry-run validate a JSONC configuration file or stdin
 manis config validate ./my-config.jsonc --json
+
+# Validate config.jsonc on disk and hot-reload the running daemon & Mihomo kernel
+manis reload --json
+# (Alias: manis config reload --json)
 ```
 
 On macOS installed builds, the binary is located at:
@@ -86,3 +90,4 @@ Register `manis mcp` in any MCP-compatible AI client (Claude Code, Claude Deskto
 | `manis_set_routing_mode` | Write | Switch routing mode (`rule` / `global` / `direct`) |
 | `manis_config_summary` | Read-only | Redacted configuration overview (no secrets) |
 | `manis_validate_config` | Read-only | Dry-run JSONC config validation + summary |
+| `manis_reload` | Write | Validate `config.jsonc` on disk, reload service workspace, and hot-reload Mihomo kernel |

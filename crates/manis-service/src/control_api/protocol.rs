@@ -19,6 +19,7 @@ pub enum ControlRequest {
     SetRoutingMode(SetRoutingModeParams),
     ConfigSummary,
     ValidateConfig(ValidateConfigParams),
+    Reload,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
@@ -603,4 +604,14 @@ pub struct HostRouteAuditData {
     pub exit: String,
     pub observations: usize,
     pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct ReloadData {
+    pub reloaded_store: bool,
+    pub applied_kernel: bool,
+    pub proxy_mode: String,
+    pub subscriptions: usize,
+    pub single_nodes: usize,
+    pub policy_groups: usize,
 }

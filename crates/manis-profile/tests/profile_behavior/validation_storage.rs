@@ -48,6 +48,7 @@ fn validation_rejects_invalid_names_duplicates_dangling_refs_and_misplaced_match
         proxy_server_nameservers: vec![
             ProxyDnsServer::parse_https("https://223.5.5.5/dns-query").expect("valid DNS"),
         ],
+        tun_route_exclude_addresses: Vec::new(),
         proxies: Vec::new(),
         providers: vec![ProxyProvider {
             name: provider_name.clone(),

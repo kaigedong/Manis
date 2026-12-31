@@ -70,6 +70,10 @@ fn render_with_android_tun(
         tun["mtu"] = json!(ANDROID_TUN_MTU);
         tun["inet4-address"] = json!([ANDROID_TUN_INET4_ADDRESS]);
         tun["inet6-address"] = json!([ANDROID_TUN_INET6_ADDRESS]);
+    } else {
+        // Exclude LAN multicast (mDNS, LocalSend, SSDP/DLNA) and limited broadcast from desktop
+        // TUN auto-route so discovery packets leave directly via the physical interface.
+        tun["route-exclude-address"] = json!(profile.effective_tun_route_exclude_addresses());
     }
     let mut groups = profile.groups.iter().map(group).collect::<Vec<_>>();
     let mut listeners = Vec::new();
