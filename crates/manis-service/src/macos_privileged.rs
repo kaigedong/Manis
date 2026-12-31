@@ -618,7 +618,7 @@ mod tests {
     use super::{
         HelperStatus, MacosPrivilegedProcessSpawner, ManagedCoreStage, is_current_status,
         is_terminal_registration_failure, parse_existing_tun_route, parse_helper_status, parse_pid,
-        stage_core_arguments, stop_arguments,
+        stage_core_arguments, stop_arguments, sync_runtime_arguments,
     };
 
     #[test]
