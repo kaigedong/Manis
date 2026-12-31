@@ -16,7 +16,7 @@ manis-core = { path = "../manis-core" }
 percent-encoding = "2.3.2"
 serde = "1.0.230"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
-serde-saphyr = "2.2.0"
+serde-saphyr = "3.2.0"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 url = "2.5.9"
